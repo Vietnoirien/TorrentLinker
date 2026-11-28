@@ -1049,6 +1049,9 @@ class RangerQueue:
         self, directory: Path, board: Board, tasks: Callable[[], Any], now=time.time
     ) -> None:
         self.board, self.tasks, self.now = board, tasks, now
+        # Called once a batch moved or renamed something: Médias reads the libraries again,
+        # or the films it plays and the facts Ranger names them by stay at the old paths.
+        self.after: Callable[[], None] = lambda: None
         self._lock = threading.RLock()
         self._db = sqlite3.connect(directory / "ranger.sqlite", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -1168,6 +1171,11 @@ class RangerQueue:
                 self.board.settle(prov, libraries)
             except Exception:  # noqa: BLE001 - the ranging itself is done
                 logger.warning("Could not settle %s.", prov, exc_info=True)
+        if rows and not left:
+            try:
+                self.after()
+            except Exception:  # noqa: BLE001 - the ranging itself is done
+                logger.warning("Médias could not be read again.", exc_info=True)
 
     def active(self) -> list[dict[str, Any]]:
         rows = self._db.execute(

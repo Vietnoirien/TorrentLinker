@@ -665,6 +665,16 @@ def create_app(
         lambda old, new: replace_library(service, accounts, old, new),
     )
     ranger = RangerQueue(directory, board, lambda: app.state.file_tasks)
+
+    def read_media_again() -> None:
+        target = service.settings.default_client_id
+        jobs.submit(
+            "media-scan",
+            lambda stop, progress: agent_service.media.scan(target, stop, progress),
+            client_id=target,
+        )
+
+    ranger.after = read_media_again
     app.state.file_tasks.planner = ranger.planner
 
     def read_clients(ids: list[str]) -> None:
