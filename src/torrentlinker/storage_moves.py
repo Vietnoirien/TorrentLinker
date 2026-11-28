@@ -32,8 +32,13 @@ def refusal(torrent: Torrent) -> str | None:
     return None
 
 
-def _found(client: Qbit, hash: str) -> Torrent:
+def _found(client: Qbit, hash: str, timeout: float = 60) -> Torrent:
     torrent = client.torrent(hash)
+    if torrent is not None and "checking" in torrent.state.lower() and refusal(torrent):
+        # A client checks a torrent it has just moved, a moment after saying it is done:
+        # the next step waits for that check instead of failing.
+        _wait(client, hash, lambda t: "checking" not in t.state.lower(), timeout)
+        torrent = client.torrent(hash)
     if torrent is None:
         raise StorageMoveError("The torrent is no longer in the Torrent Client.")
     if (why := refusal(torrent)) is not None:

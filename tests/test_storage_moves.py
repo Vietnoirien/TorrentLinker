@@ -211,3 +211,26 @@ def test_a_long_move_and_its_check_are_waited_for(tmp_path: Path) -> None:
     client = SlowMover(Torrent("a" * 40, "x", tmp_path, {"x": 1}), looks=12)
     move_torrent(client, "a" * 40, tmp_path / "other", timeout=0.15)  # type: ignore[arg-type]
     assert client.looks == 0
+
+
+class LateCheck(FakeClient):
+    """qBittorrent starting its own check a moment after a move."""
+
+    def __init__(self, torrent: Torrent, looks: int) -> None:
+        super().__init__(torrent)
+        self.looks = looks
+
+    def torrent(self, hash: str, with_files: bool = True) -> Torrent | None:
+        from dataclasses import replace
+
+        self.looks -= 1
+        return replace(self.t, state="checkingUP" if self.looks > 0 else "stalledUP")
+
+    def rename_file(self, hash: str, old: str, new: str) -> None:
+        self.log.append("rename")
+
+
+def test_a_step_waits_for_the_check_the_client_started_on_its_own(tmp_path: Path) -> None:
+    client = LateCheck(Torrent("a" * 40, "x", tmp_path, {"x": 1}), looks=4)
+    rename_in_torrent(client, "a" * 40, "x", "y")  # type: ignore[arg-type]
+    assert client.log == ["rename"]
