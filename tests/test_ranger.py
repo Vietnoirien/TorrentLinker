@@ -1016,3 +1016,61 @@ def test_an_oav_is_a_special_of_season_0_whatever_numbered_it(name, body, episod
 
     facts = facts_of(body, name)
     assert (facts["saison"], facts["épisode"]) == ("00", episode)
+
+
+@pytest.mark.parametrize(
+    ("other", "twin"), [("Dune (2021)", True), ("Dune (2021) [tmdbid-1]", False)]
+)
+def test_a_version_named_without_its_tmdb_id_is_the_same_film(
+    tmp_path: Path, monkeypatch, other, twin
+):
+    """ "Poltergeist (2015)" beside "Poltergeist (2015) [tmdbid-243688]": one film, one version
+    stays (at equal picture the seeded one). Two different ids are two films."""
+    from torrentlinker import ranger
+
+    torrent = Torrent(
+        "a" * 40, DUNE, tmp_path / "disk" / "Old", state="uploading", progress=1.0,
+        files={f"{DUNE}/{DUNE}.mkv": 100},
+    )  # fmt: skip
+    world = World(tmp_path, torrent)
+    copy = world.films / other
+    copy.mkdir()
+    (copy / f"{other}.mkv").write_bytes(b"c" * 300)
+    monkeypatch.setattr(ranger, "video_height", lambda path: 1080)
+    world.organise()
+    item = next(i for i in world.board.items(str(world.old)) if i.name == DUNE)
+    world.queue.enqueue(
+        "Ranger", "owner", [{"top": item.path, "prov": str(world.old), "kind": "film"}]
+    )
+    assert world.client.torrents["a" * 40].save_path == world.films  # the seeded one moved in
+    assert copy.exists() is not twin  # its twin went to the trash, another film stays
+
+
+def test_two_versions_already_in_the_library_are_listed_once_and_one_stays(
+    tmp_path: Path, monkeypatch
+):
+    """The seeded "Dune (2021)" ranged into the library beside "Dune (2021) [tmdbid-438631]":
+    the library lists the pair once, and ranging it keeps the seeded one at equal picture."""
+    from torrentlinker import ranger
+
+    torrent = Torrent("a" * 40, "Dune (2021)", tmp_path / "disk" / "Films", state="uploading",
+                      progress=1.0, files={"Dune (2021)/Dune (2021).mkv": 100})  # fmt: skip
+    world = World(tmp_path, torrent)
+    seeded = world.films / "Dune (2021)"
+    seeded.mkdir()
+    (seeded / "Dune (2021).mkv").write_bytes(b"s" * 100)
+    copy = world.films / "Dune (2021) [tmdbid-438631]"
+    copy.mkdir()
+    (copy / "Dune (2021) [tmdbid-438631].mkv").write_bytes(b"c" * 300)
+    monkeypatch.setattr(ranger, "video_height", lambda path: 1080)
+    world.organise()
+    world.board.scan([str(world.films)])
+    listed = world.board.unorganised(str(world.films), compute=True)
+    assert len([i for i in listed if "Dune" in i.path]) == 1
+    rows = [{"top": i.path, "prov": str(world.films), "kind": i.kind} for i in listed]
+    world.queue.enqueue("Ranger", "owner", rows)
+    dunes = [p for p in world.films.iterdir() if p.name.startswith("Dune")]
+    assert len(dunes) == 1  # one version stays
+    kept = world.client.torrents["a" * 40]  # the seeded one, still seeding from it
+    assert all((kept.save_path / n).exists() for n in kept.files)
+    assert next(dunes[0].glob("*.mkv")).stat().st_size == 100

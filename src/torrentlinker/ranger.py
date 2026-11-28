@@ -88,6 +88,29 @@ def same_media(a: Path, b: Path) -> bool:
         return False
 
 
+DB_ID = re.compile(r"\s*\[(?:tmdbid|imdbid|tvdbid)-([^\]]*)\]", re.I)
+
+
+def _twin(lib: Path, landed: Path, top: Path) -> Path | None:
+    """A film folder of the library with the same title and year as `landed`, one of the two
+    without its TMDB id ("Poltergeist (2015)" and "Poltergeist (2015) [tmdbid-243688]");
+    two different ids are two films."""
+    key, ids = folded(DB_ID.sub("", landed.name)), set(DB_ID.findall(landed.name))
+    if not key or not lib.is_dir():
+        return None
+    for other in sorted(lib.iterdir()):
+        if other in (top, landed) or not other.is_dir():
+            continue
+        if folded(DB_ID.sub("", other.name)) != key:
+            continue
+        theirs = set(DB_ID.findall(other.name))
+        if ids and theirs and ids != theirs:
+            continue
+        if any(p.suffix.lower() in VIDEO for p in other.rglob("*") if p.is_file()):
+            return other
+    return None
+
+
 def folded(name: str) -> str:
     """A title compared as people read it: no case, accent, punctuation or spaces, so
     "MONTY PYTHONS-FLYING CIRCUS" is "Monty Python's Flying Circus"."""
@@ -372,6 +395,12 @@ class Board:
                 found.append(item)
                 continue
             plan = self.plan_item(item, library)
+            if plan.get("duplicate"):
+                # Two versions of a film both in the library: listed once, the pair is one
+                # choice of which stays.
+                if plan["duplicate"] not in {i.path for i in found}:
+                    found.append(item)
+                continue
             if plan.get("error") or plan["renames"] or Path(plan["new_top"]) != Path(item.path):
                 found.append(item)
         scan["todo"] = found
@@ -912,11 +941,16 @@ class Board:
         holds_video = landed.is_dir() and any(
             p.suffix.lower() in VIDEO for p in landed.rglob("*") if p.is_file()
         )
-        if item.kind == "film" and holds_video and new_top != landed and top != landed:
-            # Another version of the film is in the library already: the better one stays.
+        version = (
+            landed if holds_video and top != landed
+            else _twin(lib, landed, top)
+        )  # fmt: skip
+        if item.kind == "film" and version is not None:
+            # Another version of the film is in the library already, under this name or the
+            # same title and year with or without its TMDB id: the better one stays.
             return {
                 "renames": renames, "new_top": str(new_top), "dest": str(lib),
-                "duplicate": str(landed), "keep": self.better(top, landed), "error": "",
+                "duplicate": str(version), "keep": self.better(top, version), "error": "",
             }  # fmt: skip
         merge = False
         if os.path.lexists(landed) and new_top != landed:
