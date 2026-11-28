@@ -669,6 +669,19 @@ class Tasks:
         its name changes (the data is the same file: nothing is rechecked). A torrent that does
         not take the new name puts every name back."""
         group = [(info, self.client_of(info["client_id"])) for _, info in seeds]
+        # Only the torrents whose file list really holds this file take part.
+        held = []
+        for info, client in group:
+            save = Path(info["save_path"])
+            listed = client.torrent(info["hash"], with_files=True) if client is not None else None
+            if listed is None or not source.is_relative_to(save):
+                held.append((info, client))
+            elif source.relative_to(save).as_posix() in listed.files or not listed.files:
+                held.append((info, client))
+        group = held or group
+        if len(group) == 1:
+            info, client = group[0]
+            return self._rename_in_client(source, target, info, client, item)
         for info, client in group:
             save = Path(info["save_path"])
             if (

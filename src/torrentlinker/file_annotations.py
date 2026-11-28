@@ -21,12 +21,20 @@ def seeds_of(torrents: list[tuple[str, str, Any]]) -> list[tuple[Path, dict[str,
         # client gives none. Never "no torrent here" for want of a list (the files would be
         # taken for free and renamed or copied away behind the client's back).
         save = Path(torrent.save_path)
-        tops = {save / Path(name).parts[0] for name in torrent.files}
-        if len(tops) == 1 and len(torrent.files) > 1:
-            # Its files share a deeper folder ("Series/Saison 01"): that one is its own, not
-            # the series beside the other seasons' torrents.
-            common = Path(os.path.commonpath(list(torrent.files)))
-            tops = {save / common}
+        # Its own folders: in each first-level folder it touches, the deepest one holding its
+        # files there ("Series/Saison 01"), never the whole series beside the other seasons'
+        # torrents, even once its files sit under two series' names.
+        groups: dict[str, list[str]] = {}
+        for name in torrent.files:
+            groups.setdefault(Path(name).parts[0], []).append(name)
+        tops = set()
+        for first, names in groups.items():
+            if len(names) > 1:
+                tops.add(save / Path(os.path.commonpath(names)))
+            elif len(Path(names[0]).parts) > 1:
+                tops.add(save / Path(names[0]).parent)
+            else:
+                tops.add(save / first)
         if not tops and torrent.content_path is not None:
             content = Path(torrent.content_path)
             inside = content.relative_to(save).parts if content.is_relative_to(save) else ()

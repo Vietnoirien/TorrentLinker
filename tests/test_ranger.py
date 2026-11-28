@@ -1192,3 +1192,16 @@ def test_a_series_filed_by_season_is_one_item_whatever_its_files_are_called(tmp_
             (show / f"Saison 0{n}" / f"{name} S0{n}E0{e}.mkv").write_bytes(bytes([n, e]) * 5)
     items = discover(tmp_path / "Séries", series_folder=True)
     assert [i.path for i in items] == [str(show)]
+
+
+def test_a_season_spread_over_two_series_folders_holds_only_its_season(tmp_path: Path):
+    """S05 half renamed: its files sit under the old and the new series name. It holds its
+    two "Saison 05" folders, never the old series' S04 beside them."""
+    from torrentlinker.file_annotations import seeds_of, seeds_under
+
+    series = tmp_path / "Séries"
+    halves = {"X (1993)/Saison 05/X S05E01.mkv": 9, "X - le film (1993)/Saison 05/X S05E02.mkv": 9}
+    s05 = Torrent("5" * 40, "X.S05", series, state="stalledUP", files=halves)
+    seeds = seeds_of([("c", "qBittorrent", s05)])
+    s04 = series / "X - le film (1993)" / "Saison 04" / "X S04E01.mkv"
+    assert seeds_under(s04, seeds) == []
