@@ -183,3 +183,31 @@ def test_rtorrent_renames_only_its_own_folder(tmp_path: Path) -> None:
     rename_in_torrent(api, h, "Show", "Show (2020)")
     assert (tmp_path / "Show (2020)" / "e1.mkv").exists()
     assert fake.torrents[h.upper()]["d.directory"] == f"{tmp_path}/Show (2020)"
+
+
+class SlowMover(FakeClient):
+    """qBittorrent copying a large pack across disks, then checking it there."""
+
+    def __init__(self, torrent: Torrent, looks: int) -> None:
+        super().__init__(torrent)
+        self.looks, self.to = looks, torrent.save_path
+
+    def set_location(self, hash: str, path: str) -> None:
+        self.to = Path(path)
+
+    def torrent(self, hash: str, with_files: bool = True) -> Torrent | None:
+        from dataclasses import replace
+
+        self.looks -= 1
+        if self.looks > 3:
+            return replace(self.t, state="moving")
+        if self.looks > 0:
+            return replace(self.t, save_path=self.to, state="checkingUP")
+        return replace(self.t, save_path=self.to, state="stalledUP")
+
+
+def test_a_long_move_and_its_check_are_waited_for(tmp_path: Path) -> None:
+    """Longer than the timeout, as long as the client says it is moving or checking."""
+    client = SlowMover(Torrent("a" * 40, "x", tmp_path, {"x": 1}), looks=12)
+    move_torrent(client, "a" * 40, tmp_path / "other", timeout=0.15)  # type: ignore[arg-type]
+    assert client.looks == 0

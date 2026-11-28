@@ -41,12 +41,25 @@ def _found(client: Qbit, hash: str) -> Torrent:
     return torrent
 
 
+BUSY_FOR = 6 * 3600.0
+
+
+def _busy(torrent: Torrent) -> bool:
+    state = torrent.state.lower()
+    return "moving" in state or "checking" in state
+
+
 def _wait(client: Qbit, hash: str, done: Callable[[Torrent], bool], timeout: float) -> bool:
+    """Wait for `done`; the time only runs out while the client is idle: a copy across disks
+    or the check of a large pack can take an hour, and the client says it is at work."""
     deadline = time.monotonic() + timeout
+    cap = time.monotonic() + max(timeout, BUSY_FOR)  # a client frozen at work is given up on
     while True:
         current = client.torrent(hash, with_files=False)
         if current is not None and done(current):
             return True
+        if current is not None and _busy(current):
+            deadline = min(time.monotonic() + timeout, cap)
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.1)
@@ -93,7 +106,9 @@ def move_torrent(
     relocate = getattr(client, "set_location", None)
     if relocate is not None:
         relocate(hash, str(destination))
-        if not _wait(client, hash, lambda t: t.save_path == destination, timeout):
+        # The client reports the new place once its copy is done, then may check the data
+        # there: the move is over when it is at the new place and no longer at work.
+        if not _wait(client, hash, lambda t: t.save_path == destination and not _busy(t), timeout):
             raise StorageMoveError(
                 f"The Torrent Client did not report {destination}; the torrent stays at "
                 f"{torrent.save_path} until it does."
