@@ -102,7 +102,11 @@ def film_title(guessed, path: Path) -> str:
         title += f" Episode {number}"
     if title and subtitle:
         title += f" – {subtitle}"
-    return title or (f"Episode {number}" if isinstance(number, int) else path.stem)
+    if title:
+        from torrentlinker.library_items import bracketed
+
+        return bracketed(path.stem, title)  # "[REC]⁴ – Apocalypse", never "⁴ – Apocalypse"
+    return f"Episode {number}" if isinstance(number, int) else path.stem
 
 
 def genres_of(value) -> list[str]:
@@ -785,6 +789,15 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                             elif body.get("kind") == "video" and "certification" not in body:
                                 # Read before Age Ratings: only the NFO's rating is new.
                                 body.update(self.nfo_age_rating(client_id, path, base))
+                            if (
+                                body.get("kind") == "video"
+                                and not body.get("series")
+                                and body.get("identity_source") == "filename"
+                                and path.name.startswith("[")
+                            ):
+                                # Titled before a bracket opening a title was kept ("[REC]⁴").
+                                guessed = guessit(path.name, {"type": "movie"})
+                                body["title"] = film_title(guessed, path)
                         else:
                             body = self.inspect(path, extension, client_id, base)
                         known = enrichment.get(str(path))
@@ -1083,6 +1096,19 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 )
             return str(value or "").strip()[:limit]
 
+        kind = str(details.get("type") or "").lower()
+        series = bool(body.get("series"))
+        if (series and kind == "movie") or (not series and kind in {"tv", "series", "show"}):
+            # The release links a film's record to a series' episode (or the reverse): an
+            # uploader's mistake, never this item's facts. What it wrote before is undone.
+            if body.get("release_details") == release:
+                if series:
+                    guessed = guessit(str(body.get("release") or ""), {"type": "episode"})
+                    body["series"] = str(guessed.get("title") or body["series"])
+                if body.get("tmdb_id") == text("id", 40):
+                    body.pop("tmdb_id")
+                body.pop("release_details")
+            return
         body["release_details"] = release
         body["anime"] = is_anime_details(details)
         if body.get("series"):

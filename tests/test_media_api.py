@@ -562,3 +562,28 @@ def test_a_move_the_app_makes_is_followed_without_reading_the_disk_again(tmp_pat
         assert media.follow(outside, landed) == 1  # read alone
         assert len(read) == 1
         assert media.db.execute("SELECT COUNT(*) FROM media_items").fetchone()[0] == 2
+
+
+def test_a_films_record_never_names_a_series_episode():
+    """c411's "The X-Files" season releases link the 1998 film's TMDB record: the episodes
+    keep their series' name, and a name it wrote before is undone (#223)."""
+    from torrentlinker.media import MediaLibrary as Media
+
+    film = {"id": "846", "type": "movie", "title": "The X-Files : le film", "year": "1998"}
+    body = {"series": "The X Files", "title": "The X Files", "release": "The X Files S01E01.mkv",
+            "description": "", "identity_source": "filename", "year": ""}  # fmt: skip
+    Media._apply_release_details(body, film, "r")
+    assert body["series"] == "The X Files" and "tmdb_id" not in body
+    stained = {**body, "series": "The X-Files : le film", "tmdb_id": "846",
+               "release_details": "r"}  # fmt: skip
+    Media._apply_release_details(stained, film, "r")
+    assert stained["series"] == "The X Files" and "tmdb_id" not in stained
+
+
+def test_a_bracket_that_opens_a_film_title_stays_in_medias():
+    from guessit import guessit
+
+    from torrentlinker.media import film_title
+
+    name = Path("[REC]⁴ - Apocalypse (2014) [tmdbid-185341].mkv")
+    assert film_title(guessit(name.name, {"type": "movie"}), name).startswith("[REC]⁴")
