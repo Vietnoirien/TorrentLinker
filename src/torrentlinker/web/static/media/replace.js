@@ -89,59 +89,43 @@ function mediaReplaceRuleDialog(onSave) {
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog); dialog.showModal();
 }
-// The card of one better version. `context` says what the old release is and where the new one lands.
+// One line beside Télécharger: a switch and its ⓘ; once sent, where the replacement stands.
+// The banner keeps its height: the details live in the info box, never in a block.
 function mediaReplaceRender(box, context, run) {
-  const old = context.old, started = !!run;
+  const old = context.old, started = !!run, where = context.placement;
   const replace = started ? run.replace : mediaReplaceOptions.replace, wait = started ? run.wait : mediaReplaceOptions.wait;
   box.replaceChildren();
-  box.append(element("header", say("Replace the old version", "Remplacer l'ancienne version")));
-  const compare = element("div", undefined, "media-replace-compare");
-  const version = (cls, title, name, size, score, seed) => {
-    const part = element("div", undefined, `media-replace-version ${cls}`);
-    part.append(element("b", title), element("span", name, "name"));
-    const facts = element("small", `${mediaReplaceSize(size)} · ReleaseScore `);
-    if (score !== undefined && score !== null) facts.append(element("span", String(score), `media-replace-score ${cls ? "" : "low"}`));
-    part.append(facts);
-    if (seed) part.append(seed);
-    return part;
-  };
-  const seed = element("small", old.seeding ? say(`sharing · ${old.hours} h · ratio ${mediaReplaceNumber(old.ratio)}`, `en partage · ${old.hours} h · ratio ${mediaReplaceNumber(old.ratio)}`) : say("no longer sharing", "ne partage plus"), `media-replace-seed ${old.seeding ? "" : "off"}`);
-  seed.prepend(element("i"));
-  compare.append(version("", say("In your library", "Dans votre médiathèque"), old.name, old.size, old.own_score, seed),
-    element("span", "→", "media-replace-arrow"), version("new", say("On the tracker", "Sur le tracker"), context.new.name, context.new.size, context.new_score));
-  box.append(compare);
-  const where = context.placement, dest = element("p", undefined, `media-replace-dest ${where?.fallback ? "warn" : ""}`);
-  if (!where) dest.textContent = context.problem;
-  else if (where.fallback) dest.append(say("Downloaded in ", "Téléchargé dans "), mediaReplaceFolder(where.folder), " ", mediaReplaceTip(`Not enough room beside the old version (${mediaReplaceSize(where.beside_free)} free, ${mediaReplaceSize(context.new.size)} needed): the new version goes to the Download Folder (${mediaReplaceSize(where.free)} free).`, `Pas assez de place à côté de l'ancienne version (${mediaReplaceSize(where.beside_free)} libres, ${mediaReplaceSize(context.new.size)} nécessaires) : la nouvelle version va dans le Dossier de téléchargement (${mediaReplaceSize(where.free)} libres).`));
-  else dest.append(say("Downloaded in ", "Téléchargé dans "), mediaReplaceFolder(where.folder), " ", mediaReplaceTip(`The new version downloads beside the old one (${mediaReplaceSize(where.free)} free).`, `La nouvelle version se télécharge à côté de l'ancienne (${mediaReplaceSize(where.free)} libres).`));
-  box.append(dest);
-  const toggles = element("div", undefined, "media-replace-toggles");
-  toggles.append(mediaReplaceToggle("replace", replace, say("Replace the old version", "Remplacer l'ancienne version"),
-    [old.seeding ? mediaReplaceTip("When the new one is complete, the old one leaves Media, then goes to the Trash.", "Quand la nouvelle est complète, l'ancienne quitte Médias puis part à la corbeille.") : mediaReplaceTip("It no longer shares: it goes to the Trash as soon as the new one is complete.", "Elle ne partage plus : elle part à la corbeille dès que la nouvelle est complète.")], started));
-  if (old.seeding) {
-    const edit = button("⚙", () => mediaReplaceRuleDialog(rule => { mediaReplaceSaveRule(rule); mediaReplaceRender(box, context, run); }), "media-replace-link media-replace-gear");
-    edit.setAttribute("aria-label", say("Set the end of sharing", "Régler la fin du partage")); edit.title = say("Set", "Régler");
-    const rule = mediaReplaceRuleText(started ? run.rule : mediaReplaceOptions.rule);
-    toggles.append(mediaReplaceToggle("wait", replace && wait, say("Wait for its sharing to end", "Attendre la fin de son partage"),
-      [mediaReplaceTip(`Rule: ${rule}. The old version keeps sharing until then.`, `Règle : ${rule}. L'ancienne version reste en partage jusque-là.`), edit], started || !replace));
+  const score = value => value === undefined || value === null ? "" : ` · ReleaseScore ${value}`;
+  const sharing = old.seeding ? say(`sharing (${old.hours} h, ratio ${mediaReplaceNumber(old.ratio)})`, `en partage (${old.hours} h, ratio ${mediaReplaceNumber(old.ratio)})`) : say("no longer sharing", "ne partage plus");
+  const folder = where ? String(where.folder).split("/").filter(Boolean).slice(-2, -1)[0] || where.folder : "";
+  const rule = mediaReplaceRuleText(started ? run.rule : mediaReplaceOptions.rule);
+  const details = [
+    say("Yours", "La vôtre"), old.name, `${mediaReplaceSize(old.size)}${score(old.own_score)} · ${sharing}`, "",
+    say("This one", "Celle-ci"), context.new.name, `${mediaReplaceSize(context.new.size)}${score(context.new_score)}`, "",
+    where ? (where.fallback ? say(`Downloaded in ${folder}: not enough room beside yours.`, `Téléchargée dans ${folder} : pas assez de place à côté de la vôtre.`) : say(`Downloaded in ${folder}, beside yours.`, `Téléchargée dans ${folder}, à côté de la vôtre.`)) : context.problem,
+    old.seeding ? say(`When it is complete, yours leaves Media, ends its sharing (${rule}) and goes to the Trash.`, `Quand elle est complète, la vôtre quitte Médias, finit son partage (${rule}) puis part à la corbeille.`)
+      : say("When it is complete, yours goes to the Trash (restorable 7 days).", "Quand elle est complète, la vôtre part à la corbeille (restaurable 7 jours)."),
+  ].join("\n");
+  if (!started) {
+    const toggle = mediaReplaceToggle("replace", replace, say("Replace the old version", "Remplacer l'ancienne version"), [mediaReplaceTip(details, details)], !where);
+    box.append(toggle);
+    if (old.seeding && replace) {
+      const edit = button("⚙", () => mediaReplaceRuleDialog(rule => { mediaReplaceSaveRule(rule); mediaReplaceRender(box, context, run); }), "media-replace-link media-replace-gear");
+      edit.setAttribute("aria-label", say("Set the end of sharing", "Régler la fin du partage")); edit.title = say("End of sharing", "Fin du partage");
+      box.append(edit);
+    }
+    return;
   }
-  box.append(toggles);
-  if (started) {
-    const list = mediaReplaceSteps(run, old.seeding);
-    const at = {downloading: 1, "seeding-out": list.findIndex(([key]) => key === "fin"), done: list.length, "trash-failed": list.length - 1}[run.state] ?? 1;
-    const timeline = element("div", undefined, "media-replace-timeline");
-    list.forEach(([key, text, why], index) => {
-      const step = element("div", undefined, `media-replace-step ${index < at ? "done" : index === at ? "now" : ""}`);
-      const label = element("span", text);
-      if (why) label.append(" ", mediaReplaceTip(why, why));
-      if (key === "fin" && index === at) label.append(" ", button(say("See in Torrents", "Voir dans Torrents"), () => host("go", {view: "torrents"}), "media-replace-link"));
-      if (key === "trash" && index <= at) label.append(" ", button(say("Restore", "Restaurer"), () => host("go", {view: "files", section: "trash"}), "media-replace-link"));
-      if (run.error && index === at) label.append(" ", element("i", run.error));
-      step.append(element("b", index < at ? "✓" : index === at ? "●" : "○"), label); timeline.append(step);
-    });
-    box.append(timeline);
-    if (at >= list.length) box.append(element("p", say("Done.", "Terminé."), "media-replace-note"));
-  }
+  const list = mediaReplaceSteps(run, old.seeding);
+  const at = {downloading: 1, "seeding-out": list.findIndex(([key]) => key === "fin"), done: list.length, "trash-failed": list.length - 1}[run.state] ?? 1;
+  const now = at >= list.length ? say("done", "terminé") : list[at][1].toLowerCase();
+  const steps = list.map(([, text], index) => `${index < at ? "✓" : index === at ? "●" : "○"} ${text}`).join("\n");
+  const line = element("span", undefined, "media-replace-status");
+  line.append(say(`Replacement: ${now}`, `Remplacement : ${now}`), " ", mediaReplaceTip(`${steps}${run.error ? "\n" + run.error : ""}\n\n${details}`, `${steps}${run.error ? "\n" + run.error : ""}\n\n${details}`));
+  const key = list[at]?.[0];
+  if (key === "fin") line.append(" ", button(say("Torrents", "Torrents"), () => host("go", {view: "torrents"}), "media-replace-link"));
+  if (key === "trash" || at >= list.length && run.replace) line.append(" ", button(say("Restore", "Restaurer"), () => host("go", {view: "files", section: "trash"}), "media-replace-link"));
+  box.append(line);
 }
 async function mediaReplaceCard(row, actions, queue) {
   const hash = row.tracker.hash;
@@ -150,7 +134,7 @@ async function mediaReplaceCard(row, actions, queue) {
   if (!context?.available || !actions.isConnected) return;
   context.new_score = row.tracker.score;
   context.old.own_score ??= row.tracker.own_score;
-  const content = actions.parentElement, view = $("view-media"), box = element("div", undefined, "media-replace");
+  const box = element("div", undefined, "media-replace");
   box.addEventListener("click", event => {
     const toggle = event.target.closest("[data-toggle]");
     if (!toggle || toggle.getAttribute("aria-disabled") === "true" || event.target.closest("button")) return;
@@ -160,21 +144,18 @@ async function mediaReplaceCard(row, actions, queue) {
   box.addEventListener("keydown", event => {
     if ((event.key === " " || event.key === "Enter") && event.target.matches("[data-toggle]")) { event.preventDefault(); event.target.click(); }
   });
-  actions.after(box);
-  // The banner is a fixed height; the card makes it as tall as it needs.
-  const grow = () => view?.style.setProperty("--media-banner-height", `${380 + Math.ceil(box.getBoundingClientRect().height) + 16}px`);
+  actions.append(box);  // one line in the actions row: the banner keeps its height
   let timer = 0;
   const refresh = async () => {
     clearTimeout(timer);
-    if (!box.isConnected) { view?.style.removeProperty("--media-banner-height"); return; }
+    if (!box.isConnected) return;
     let run = null;
     try { run = (await api(`media/replacements?client_id=${encodeURIComponent(mediaClient())}`)).replacements.find(r => r.film === context.film && r.new_hash === hash.toLowerCase()) || null; } catch { /* the card stays as it was */ }
     mediaReplaceRender(box, context, run);
     if (run) { queue.textContent = say("Sent", "Envoyée"); queue.disabled = true; }
-    grow();
     if (!run || ["downloading", "seeding-out"].includes(run.state)) timer = setTimeout(refresh, run ? 10000 : 30000);
   };
-  mediaReplaceRender(box, context, null); grow();
+  mediaReplaceRender(box, context, null);
   mediaReplaceRefresh = refresh;
   await refresh();
 }

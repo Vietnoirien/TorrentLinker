@@ -3,5 +3,5 @@
 .info[aria-expanded=true] { border-color: var(--accent); }
 .tip { position: fixed; z-index: 2147483000; max-width: min(320px, calc(100vw - 16px)); padding: 10px 12px; background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: 9px; box-shadow: 0 12px 40px #0006; font-size: 13px; line-height: 1.4; display: grid; gap: 8px; }
 .tip[hidden] { display: none; }
-.tip span { white-space: pre-line; }
+.tip span { white-space: pre-line; overflow-wrap: anywhere; }
 .tip button { justify-self: start; padding: 4px 10px; }
