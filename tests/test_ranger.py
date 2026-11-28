@@ -1168,3 +1168,14 @@ def test_a_season_already_named_in_its_series_folder_is_not_to_range(world: Worl
     (first / "Monty Python's Flying Circus S01E01.mp4").write_bytes(b"b" * 20)
     world.board.scan([str(world.series)])
     assert world.board.unorganised(str(world.series), compute=True) == []
+
+
+def test_a_fixed_title_on_a_series_folder_keeps_it_a_series(tmp_path: Path):
+    from torrentlinker.library_items import one
+
+    show = tmp_path / "Séries" / "The X-Files - le film (1993)"
+    (show / "Saison 01").mkdir(parents=True)
+    (show / "Saison 01" / "The X-Files - le film S01E01.mkv").write_bytes(b"x")
+    (show / "Saison 01" / "The X-Files - le film S01E02.mkv").write_bytes(b"y")
+    item = one(show, titles={str(show): "The X-Files (1993)"}, series_folder=True)
+    assert item is not None and item.kind == "series" and item.title == "The X-Files (1993)"

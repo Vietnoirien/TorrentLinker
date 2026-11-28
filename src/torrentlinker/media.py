@@ -109,6 +109,18 @@ def film_title(guessed, path: Path) -> str:
     return f"Episode {number}" if isinstance(number, int) else path.stem
 
 
+SEASON_FOLDER = re.compile(r"(?:saison|season)\s*\d{1,3}|specials", re.I)
+
+
+def series_folder(path: Path) -> str:
+    """The series an episode filed as "<Série (Année)>/Saison NN/…" belongs to: its folder's
+    name, without its year or ids. Empty when it is not filed so."""
+    if not SEASON_FOLDER.fullmatch(path.parent.name):
+        return ""
+    name = re.sub(r"\s*\[(?:tmdbid|imdbid|tvdbid)-[^\]]*\]", "", path.parent.parent.name)
+    return re.sub(r"\s*\(\d{4}\)\s*$", "", name).strip()
+
+
 def genres_of(value) -> list[str]:
     """`Horreur, Mystère` -> each genre; release details list several in one field."""
     return [genre.strip() for genre in str(value or "").split(",") if genre.strip()]
@@ -789,6 +801,10 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                             elif body.get("kind") == "video" and "certification" not in body:
                                 # Read before Age Ratings: only the NFO's rating is new.
                                 body.update(self.nfo_age_rating(client_id, path, base))
+                            named = series_folder(path)
+                            if body.get("series") and named and body["series"] != named:
+                                # One series per folder, whatever each season's release says.
+                                body["series"], body["series_from_folder"] = named, True
                             if (
                                 body.get("kind") == "video"
                                 and not body.get("series")
@@ -1141,7 +1157,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         body["release_details"] = release
         body["anime"] = is_anime_details(details)
         if body.get("series"):
-            body["series"] = text("title", 500) or body["series"]
+            if not body.get("series_from_folder"):
+                # An organised library's series is its folder: one name for all its seasons.
+                body["series"] = text("title", 500) or body["series"]
         else:
             body["title"] = text("title", 500) or body["title"]
             body["year"] = (text("year") or text("releaseDate"))[:4] or body["year"]
@@ -1291,6 +1309,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 )
                 body["series"] = body["title"]
                 body["episode_title"] = str(guessed.get("episode_title") or "")
+                if named := series_folder(path):
+                    body["series"], body["series_from_folder"] = named, True
             else:
                 guessed = guessit(path.name, {"type": "movie"})
                 body.update(title=film_title(guessed, path), year=str(guessed.get("year") or ""))

@@ -608,3 +608,22 @@ def test_a_series_stamped_by_a_films_record_gets_its_name_back_from_its_torrent(
     saved = j.loads(media.db.execute("SELECT body FROM media_items").fetchone()[0])
     assert saved["series"] == "The X Files" and "tmdb_id" not in saved
     assert saved["release"] == "The X-Files - le film S01E01.mkv"
+
+
+def test_an_organised_series_is_its_folder_for_every_season():
+    """Rings of Power S01 named "Le Seigneur des anneaux - Les Anneaux de pouvoir S01E01"
+    and S02 named by c411's French record: one folder, one series (#223)."""
+    from torrentlinker.media import MediaLibrary, series_folder
+
+    show = Path("/library/Séries/The Lord of the Rings The Rings of Power (2022) [tmdbid-84773]")
+    first = show / "Saison 01" / "Le Seigneur des anneaux - Les Anneaux de pouvoir S01E01.mkv"
+    assert series_folder(first) == "The Lord of the Rings The Rings of Power"
+    assert series_folder(Path("/x/Some.Release.S01/E01.mkv")) == ""
+    body = {"series": "The Lord of the Rings The Rings of Power", "series_from_folder": True}
+    record = {
+        "id": "84773",
+        "type": "tv",
+        "title": "Le Seigneur des anneaux : Les Anneaux de pouvoir",
+    }
+    MediaLibrary._apply_release_details(body, record, "r")
+    assert body["series"] == "The Lord of the Rings The Rings of Power"

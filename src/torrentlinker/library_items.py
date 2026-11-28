@@ -253,7 +253,13 @@ def fixed_kind(name: str) -> str:
 
 
 def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = False) -> Item:
-    kind = fixed_kind(Path(path).name) if path in titles else kind_of(path, videos, series_folder)
+    # A title the Owner fixed says which work, not which kind: in a series' library a folder
+    # of episodes stays a series ("The X-Files" has no S01E02 in its name).
+    kind = (
+        fixed_kind(Path(path).name)
+        if path in titles and not series_folder
+        else kind_of(path, videos, series_folder)
+    )
     main = _main(videos)
     files = [Path(p) for p, _ in main] or [Path(path)]
     guessed = guessit(

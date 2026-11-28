@@ -434,7 +434,9 @@ class Board:
         item = self._find(path)
         if item is None:
             raise StorageError("This item is not in a folder the board knows.")
-        item.title, item.recognised, item.kind = title, True, fixed_kind(Path(path).name)
+        item.title, item.recognised = title, True
+        if item.kind != "series":  # a series' folder keeps its kind (#223)
+            item.kind = fixed_kind(Path(path).name)
         self.storage.update_board(lambda board: board["titles"].__setitem__(path, title))
 
     def keep(self, path: str) -> None:
