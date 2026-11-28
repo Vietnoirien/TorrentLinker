@@ -336,6 +336,27 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             raise ValueError("Media is outside its registered Library Folder.")
         return checked
 
+    def _progress_follows(self, client_id, before: dict[str, int]) -> None:
+        """Watch state of items that left the index goes to the one item of the same exact
+        size that came in: the same file, moved or renamed. Called under the lock."""
+        now = {
+            r["id"]: r["size"]
+            for r in self.db.execute(
+                "SELECT id, size FROM media_items WHERE client=?", (client_id,)
+            )
+        }
+        arrived: dict[int, list[str]] = {}
+        for identifier, size in now.items():
+            if identifier not in before:
+                arrived.setdefault(size, []).append(identifier)
+        for identifier, size in before.items():
+            if identifier in now or len(arrived.get(size, [])) != 1:
+                continue
+            self.db.execute(
+                "UPDATE OR IGNORE media_progress SET item=? WHERE client=? AND item=?",
+                (arrived[size][0], client_id, identifier),
+            )
+
     def record(self, client_id, identifier):
         self.setup(client_id)
         with self.lock:
@@ -699,16 +720,32 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             progress({"items": len(found)})
         if stop.is_set():
             return {"cancelled": True}
+        registered = [str(f.path.absolute()) for f in setup.settings.library_folders]
         with self.lock, self.db:
-            # Replace only successfully scanned folders. Missing folders retain their cards.
+            # What the index held before: a file Fichiers moved or renamed comes back under a
+            # new id, and its watch state follows it (ADR-0029).
+            before = {
+                r["id"]: r["size"]
+                for r in self.db.execute(
+                    "SELECT id, size FROM media_items WHERE client=?", (client_id,)
+                )
+            }
+            # Replace only successfully scanned folders. Missing folders retain their cards; a
+            # folder no longer registered (replaced after Ranger emptied it) loses them.
             for folder in successful:
                 self.db.execute(
                     "DELETE FROM media_items WHERE client=? AND folder=?",
                     (client_id, folder),
                 )
+            marks = ",".join("?" * len(registered)) or "''"
+            self.db.execute(
+                f"DELETE FROM media_items WHERE client=? AND folder NOT IN ({marks})",
+                (client_id, *registered),
+            )
             self.db.executemany(
                 "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)", found
             )
+            self._progress_follows(client_id, before)
             self.db.execute(
                 "INSERT OR REPLACE INTO media_options VALUES (?,?)",
                 ("errors:" + client_id, json.dumps(errors)),

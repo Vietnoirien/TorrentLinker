@@ -476,3 +476,38 @@ def test_partial_preview_capability_follows_selected_client(tmp_path, kind):
         assert rows[0]["preview_supported"] is (kind == "qbittorrent")
         detail = browser.get(f"/api/media/items/{rows[0]['id']}?client_id=default").json()
         assert detail["preview_supported"] is (kind == "qbittorrent")
+
+
+def test_a_replaced_library_folder_leaves_the_index_and_its_watch_state_follows(tmp_path):
+    """Ranger emptied a Library Folder and Settings now name its organised library: the old
+    folder's cards leave the index (they made the player report "no longer registered"), and
+    a file's watch state follows it to its new place, by its exact size (#223)."""
+    import threading
+
+    app, root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        [(old_id,)] = media.db.execute("SELECT id FROM media_items").fetchall()
+        with media.lock, media.db:
+            media.db.execute(
+                "INSERT INTO media_progress (client, item, position, duration, watched)"
+                " VALUES ('default', ?, 50, 100, 0)",
+                (old_id,),
+            )
+        new_root = tmp_path / "organised"
+        new_root.mkdir()
+        shutil.move(str(root / "track.flac"), new_root / "Track.flac")
+        setup = media.setup("default")
+        setup.settings.library_folders = [LibraryFolder(new_root)]
+        media.setup = lambda client_id: setup
+        setup.roots = (*setup.roots, new_root)
+        media.scan("default", threading.Event(), lambda _p: None)
+        folders = {r[0] for r in media.db.execute("SELECT folder FROM media_items")}
+        assert folders == {str(new_root.absolute())}
+        [(new_id,)] = media.db.execute("SELECT id FROM media_items").fetchall()
+        [(item, position)] = media.db.execute(
+            "SELECT item, position FROM media_progress"
+        ).fetchall()
+        assert (item, position) == (new_id, 50)
