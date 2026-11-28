@@ -15,11 +15,17 @@ def seeds_of(torrents: list[tuple[str, str, Any]]) -> list[tuple[Path, dict[str,
     `torrents` holds (client id, client name, Torrent)."""
     found: list[tuple[Path, dict[str, Any]]] = []
     for client_id, client_name, torrent in torrents:
-        # Without its file list a torrent still says where its content is: its folder and its
-        # name. Never "no torrent here" for want of a list (the files would be taken for free).
-        tops = {Path(torrent.save_path) / Path(name).parts[0] for name in torrent.files} or {
-            Path(torrent.save_path) / torrent.name
-        }
+        # Without its file list a torrent still says where its content is: the client's
+        # content path, which follows every rename inside the torrent; its name only when the
+        # client gives none. Never "no torrent here" for want of a list (the files would be
+        # taken for free and renamed or copied away behind the client's back).
+        save = Path(torrent.save_path)
+        tops = {save / Path(name).parts[0] for name in torrent.files}
+        if not tops and torrent.content_path is not None:
+            content = Path(torrent.content_path)
+            inside = content.relative_to(save).parts if content.is_relative_to(save) else ()
+            tops = {save / inside[0]} if inside else {content}
+        tops = tops or {save / torrent.name}
         for top in sorted(tops):
             found.append(
                 (

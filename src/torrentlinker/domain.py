@@ -127,6 +127,9 @@ class Torrent:
     connected_seeds: int = 0
     connected_peers: int = 0
     swarm_peers: int = -1  # tracker-reported incomplete peers; -1 = not yet known
+    # Where the client says its content is (its top folder, or its file), names inside the
+    # torrent included: known without the file list. None when the client does not say.
+    content_path: Path | None = None
 
     @property
     def total_size(self) -> int:

@@ -1110,3 +1110,17 @@ def test_a_lone_oav_is_a_special_of_its_series(tmp_path: Path):
     oav.write_bytes(b"o")
     item = one(oav)
     assert item is not None and item.kind == "series"
+
+
+def test_a_renamed_torrent_read_without_its_files_is_found_by_its_content_path(tmp_path: Path):
+    """A torrent named "Nope.2022.IMAX…" whose files were renamed to "Nope (2022)/…" inside the
+    client: the quick list gives no files, its content path gives the folder (#223)."""
+    from torrentlinker.file_annotations import seeds_of, seeds_under
+
+    films = tmp_path / "Films"
+    torrent = Torrent(
+        "a" * 40, "Nope.2022.IMAX.2160p.mkv", films, state="stalledUP", progress=1.0,
+        content_path=films / "Nope (2022)" / "Nope (2022).mkv",
+    )  # fmt: skip
+    seeds = seeds_of([("c", "qBittorrent", torrent)])
+    assert [info["hash"] for _, info in seeds_under(films / "Nope (2022)", seeds)] == ["a" * 40]

@@ -397,6 +397,7 @@ class QbitApi:
             swarm_peers=max(int(str(t.get("num_incomplete", -1))), -1),
             seeding_time=float(str(t.get("seeding_time", 0))),
             size=int(str(t.get("total_size", 0) or t.get("size", 0))),
+            content_path=Path(str(t["content_path"])) if t.get("content_path") else None,
         )
 
     def add(self, data: bytes, save_path: str, tags: list[str]) -> str:
