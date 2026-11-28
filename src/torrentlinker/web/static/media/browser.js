@@ -547,7 +547,9 @@ function mediaCard(rows) {
   const title = media.kind === "music" && media.view === "albums" ? row.album || say("Unknown album", "Album inconnu") : media.kind === "music" && media.view === "artists" ? row.artist || say("Unknown artist", "Artiste inconnu") : row.title;
   // A series card unfolds its episodes; any other card opens its details.
   const wall = media.kind === "video" && mediaHorizon("wall");
-  const artwork = button("", () => wall ? mediaSelectFeature(row) : row.film ? filmsShow(row) : row.series_card ? (mediaSelectFeature(row), $("media-feature").scrollIntoView({block: "nearest", behavior: "smooth"})) : mediaDetails(row.id), "media-poster-button"); artwork.setAttribute("aria-label", wall ? title : `${say("Details", "Détails")}: ${title}`);
+  // A video's poster shows it in the banner above, as in the rows; Détails keeps the full sheet.
+  const banner = () => { mediaSelectFeature(row); $("media-feature").scrollIntoView({block: "nearest", behavior: "smooth"}); };
+  const artwork = button("", () => wall ? mediaSelectFeature(row) : row.film ? filmsShow(row) : row.series_card || media.kind === "video" ? banner() : mediaDetails(row.id), "media-poster-button"); artwork.setAttribute("aria-label", wall ? title : `${say("Details", "Détails")}: ${title}`);
   if (wall) { artwork.dataset.id = row.id; artwork.setAttribute("aria-pressed", String(row.id === media.featureId)); artwork.ondblclick = () => guard(() => mediaDetails(row.id)); }
   if (media.kind === "music" && media.view === "artists") {
     const initials = title.split(/\s+/).slice(0, 2).map(part => [...part][0]).join("");
