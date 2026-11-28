@@ -195,6 +195,10 @@ def _is_release(path: str, videos: list[tuple[str, int]]) -> bool:
     inner = {parts[0] for parts in depths if len(parts) > 1}
     if any(SERIES_MARK.search(f" {sub}") and not SEASON_ONLY.match(sub) for sub in inner):
         return False
+    # Only "Saison 01", "Saison 02"… inside: one series filed by season, whatever each
+    # season's files are called (Rings of Power S01 in French, S02 in English).
+    if inner and all(SEASON_ONLY.match(sub) for sub in inner):
+        return True
     # Files that each carry an episode number side by side are one series' episodes.
     if not inner and all(EPISODE.search(Path(p).stem) for p, _ in main):
         return True

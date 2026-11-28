@@ -1179,3 +1179,16 @@ def test_a_fixed_title_on_a_series_folder_keeps_it_a_series(tmp_path: Path):
     (show / "Saison 01" / "The X-Files - le film S01E02.mkv").write_bytes(b"y")
     item = one(show, titles={str(show): "The X-Files (1993)"}, series_folder=True)
     assert item is not None and item.kind == "series" and item.title == "The X-Files (1993)"
+
+
+def test_a_series_filed_by_season_is_one_item_whatever_its_files_are_called(tmp_path: Path):
+    from torrentlinker.library_items import discover
+
+    show = tmp_path / "Séries" / "The Lord of the Rings The Rings of Power"
+    for n, name in ((1, "Le Seigneur des anneaux - Les Anneaux de pouvoir"),
+                    (2, "The Lord of the Rings The Rings of Power")):  # fmt: skip
+        (show / f"Saison 0{n}").mkdir(parents=True)
+        for e in (1, 2):
+            (show / f"Saison 0{n}" / f"{name} S0{n}E0{e}.mkv").write_bytes(bytes([n, e]) * 5)
+    items = discover(tmp_path / "Séries", series_folder=True)
+    assert [i.path for i in items] == [str(show)]

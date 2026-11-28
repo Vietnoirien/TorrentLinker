@@ -254,9 +254,16 @@ class SeedClient:
         self.torrents[hash] = replace(self.torrents[hash], save_path=Path(path))
 
     def rename_file(self, hash, old, new):
+        """As qBittorrent: the file moves on disk when it is there; the name always follows."""
         self.calls.append(("rename_file", old, new))
-        save = self.torrents[hash].save_path
-        (save / old).rename(save / new)
+        from dataclasses import replace
+
+        found = self.torrents[hash]
+        if (found.save_path / old).exists():
+            (found.save_path / new).parent.mkdir(parents=True, exist_ok=True)
+            (found.save_path / old).rename(found.save_path / new)
+        files = {(new if n == old else n): size for n, size in found.files.items()}
+        self.torrents[hash] = replace(found, files=files)
 
     def remove(self, hash, *, delete_files=False):
         self.calls.append(("remove", hash, delete_files))
@@ -369,3 +376,27 @@ def test_every_move_and_rename_is_told_once_seeded_or_free_file_or_folder(world)
     tasks.followed = lambda old, new: heard.append((old, new))
     one(tasks, "rename", root / "Films" / "Dune.mkv", root / "Films" / "Dune (2021).mkv")
     assert heard == [(root / "Films" / "Dune.mkv", root / "Films" / "Dune (2021).mkv")]
+
+
+def test_a_file_a_season_and_the_whole_series_share_is_renamed_in_both(world):
+    """The X Files' episodes belong to their season's torrent and to the INTEGRALE, each from
+    its own folder: renamed once on disk, then inside the other, never rechecked (#223)."""
+    from torrentlinker.domain import Torrent
+
+    root, storage, tasks, client = seeded_world(world)
+    show = root / "Films" / "X"
+    (show / "Saison 01").mkdir(parents=True)
+    (show / "Saison 01" / "x S01E01.mkv").write_bytes(b"e" * 30)
+    (show / "Saison 02").mkdir()
+    (show / "Saison 02" / "x S02E01.mkv").write_bytes(b"f" * 30)
+    season = Torrent("b" * 40, "X.S01", root / "Films", state="stalledUP",
+                     files={"X/Saison 01/x S01E01.mkv": 30})  # fmt: skip
+    episodes = {"X/Saison 01/x S01E01.mkv": 30, "X/Saison 02/x S02E01.mkv": 30}
+    whole = Torrent("c" * 40, "X.INTEGRALE", root / "Films", state="stalledUP", files=episodes)
+    client.torrents.update({season.hash: season, whole.hash: whole})
+    old, new = show / "Saison 01" / "x S01E01.mkv", show / "Saison 01" / "X S01E01.mkv"
+    _, item = one(tasks, "rename", old, new)
+    assert item["state"] == "done" and new.exists() and not old.exists()
+    for torrent in (season, whole):
+        assert "X/Saison 01/X S01E01.mkv" in client.torrents[torrent.hash].files
+    assert not any(call[0] in {"recheck", "set_location"} for call in client.calls)

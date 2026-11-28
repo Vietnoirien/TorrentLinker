@@ -652,6 +652,8 @@ class Tasks:
         seeds = list({info["hash"]: (top, info) for top, info in seeds}.values())
         if len(seeds) > 1 and all(top == source for top, _ in seeds):
             return self._shared(kind, source, target, seeds, item, cancelled)
+        if len(seeds) > 1 and kind == "rename" and source.is_file():
+            return self._shared_names(source, target, seeds, item)
         top, info, client = self._owner(source, seeds, kind)
         try:
             if kind == "rename":
@@ -660,6 +662,57 @@ class Tasks:
                 self._move_in_client(source, target, top, info, client, item, cancelled)
         except StorageMoveError as error:
             raise StorageError(str(error)) from error
+
+    def _shared_names(self, source: Path, target: Path, seeds, item) -> None:
+        """A file several torrents hold, each from its own folder (a season's torrent and the
+        whole series'): renamed on disk through the first, then inside every other, where only
+        its name changes (the data is the same file: nothing is rechecked). A torrent that does
+        not take the new name puts every name back."""
+        group = [(info, self.client_of(info["client_id"])) for _, info in seeds]
+        for info, client in group:
+            save = Path(info["save_path"])
+            if (
+                client is None
+                or getattr(client, "repoint", None) is not None  # renames only its own folder
+                or not (source.is_relative_to(save) and target.is_relative_to(save))
+            ):
+                raise StorageError(
+                    f"{source.name} holds the files of {len(group)} torrents: "
+                    "rename them one by one."
+                )
+        (first, client), others = group[0], group[1:]
+        self._rename_in_client(source, target, first, client, item)
+        done: list[tuple[dict[str, Any], Any, str, str]] = []
+        try:
+            for info, other in others:
+                save = Path(info["save_path"])
+                old, new = source.relative_to(save).as_posix(), target.relative_to(save).as_posix()
+                other.rename_file(info["hash"], old, new)
+                done.append((info, other, old, new))
+                deadline = time.monotonic() + RENAME_WITHIN
+                while time.monotonic() < deadline:
+                    now = other.torrent(info["hash"], with_files=True)
+                    if now is not None and new in now.files:
+                        break
+                    time.sleep(0.2)
+                else:
+                    raise StorageError(
+                        f"{info['client']} did not take the new name in {info['name']}."
+                    )
+        except BaseException:
+            for info, other, old, new in reversed(done):
+                with contextlib.suppress(Exception):
+                    other.rename_file(info["hash"], new, old)
+            with contextlib.suppress(Exception):
+                save = Path(first["save_path"])
+                client.rename_file(
+                    first["hash"],
+                    target.relative_to(save).as_posix(),
+                    source.relative_to(save).as_posix(),
+                )
+            raise
+        item["undo"] = None
+        item["note"] = f"Renommé dans les {len(group)} torrents qui partagent ce fichier"
 
     def _rename_in_client(self, source: Path, target: Path, info, client, item) -> None:
         from torrentlinker.storage_moves import rename_in_torrent
