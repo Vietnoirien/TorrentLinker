@@ -627,3 +627,22 @@ def test_an_organised_series_is_its_folder_for_every_season():
     }
     MediaLibrary._apply_release_details(body, record, "r")
     assert body["series"] == "The Lord of the Rings The Rings of Power"
+
+
+def test_a_series_folder_renamed_by_the_app_renames_the_series_in_medias(tmp_path):
+    import json as j
+
+    app, root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    old = root / "The X-Files - le film (1993)" / "Saison 01"
+    old.mkdir(parents=True)
+    body = {"kind": "video", "series": "The X-Files - le film", "series_from_folder": True}
+    with media.lock, media.db:
+        media.db.execute(
+            "INSERT INTO media_items VALUES ('i','default',?,?,1,1,1,?)",
+            (str(old / "E01.mkv"), str(root.absolute()), j.dumps(body)),
+        )
+    (root / "The X-Files - le film (1993)").rename(root / "The X-Files (1993)")
+    media.follow(root / "The X-Files - le film (1993)", root / "The X-Files (1993)")
+    saved = j.loads(media.db.execute("SELECT body FROM media_items").fetchone()[0])
+    assert saved["series"] == "The X-Files"

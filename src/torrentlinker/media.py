@@ -570,6 +570,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     new_id = identity(str(there))
                     if body.get("content_id") == identity(str(here)):
                         body["content_id"] = new_id
+                    if body.get("series") and (named := series_folder(there)):
+                        body["series"], body["series_from_folder"] = named, True
                     self.db.execute(
                         "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)",
                         (new_id, row["client"], str(there), folder, row["size"],
