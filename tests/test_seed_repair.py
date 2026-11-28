@@ -186,3 +186,17 @@ def test_what_was_left_is_never_a_library_folder(tmp_path: Path):
     )  # fmt: skip
     repair = plan(torrent, library_index([films, series]), [films, series])
     assert repair is not None and repair.left == []
+
+
+def test_a_check_frozen_in_the_client_is_given_up_on(tmp_path: Path):
+    films, series = library(tmp_path)
+    torrent = Torrent(
+        "4" * 40, "Gourou.2026.mkv", tmp_path / "windocs", files={"Gourou.2026.mkv": 300}
+    )
+    repair = plan(torrent, library_index([films, series]), [films, series])
+    assert repair is not None
+    client = Client(torrent)
+    client.recheck = lambda hash: setattr(
+        client, "t", replace(client.t, state="checkingResumeData")
+    )
+    assert "froze" in apply(client, repair, wait=lambda s: None)

@@ -133,6 +133,9 @@ def apply(
         torrent = client.torrent(repair.hash, with_files=False)
         if torrent is None:
             return "failed: the torrent left the client"
+        if torrent.state == "checkingResumeData" and waited >= 300.0:
+            # qBittorrent sometimes freezes there after a check: only its restart frees it.
+            return "failed: the client froze while checking it (restart it, then repair again)"
         busy = "check" in torrent.state.lower() or "moving" in torrent.state.lower()
         # A small torrent may be checked between two looks: after a while its state is it.
         started = started or busy or torrent.progress < 1.0 or waited >= 20.0
