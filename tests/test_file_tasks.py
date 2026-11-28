@@ -311,6 +311,21 @@ def test_a_seeded_file_is_renamed_inside_its_client(world):
     assert item["state"] == "done" and (root / "Films" / "Dune (2021).mkv").exists()
 
 
+def test_a_rename_the_client_does_on_disk_a_moment_later_is_waited_for(world):
+    import threading
+
+    root, storage, tasks, client = seeded_world(world)
+    rename = client.rename_file
+
+    def later(hash, old, new):  # qBittorrent answers, then renames on disk
+        client.calls.append(("rename_file", old, new))
+        threading.Timer(0.5, lambda: rename(hash, old, new)).start()
+
+    client.rename_file = later
+    _, item = one(tasks, "rename", root / "Films" / "Dune.mkv", root / "Films" / "Dune (2021).mkv")
+    assert item["state"] == "done" and (root / "Films" / "Dune (2021).mkv").exists()
+
+
 def test_trashing_a_seeded_file_removes_its_torrent_without_the_data(world):
     root, storage, tasks, client = seeded_world(world)
     _, item = one(tasks, "trash", root / "Films" / "Dune.mkv")

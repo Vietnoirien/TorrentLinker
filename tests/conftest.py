@@ -152,3 +152,6 @@ def _checks_start_at_once(monkeypatch):
     from torrentlinker import storage_moves
 
     monkeypatch.setattr(storage_moves, "CHECK_STARTS_WITHIN", 0.3)
+    from torrentlinker import file_tasks
+
+    monkeypatch.setattr(file_tasks, "RENAME_WITHIN", 3.0)

@@ -27,6 +27,7 @@ from torrentlinker.file_storage import FileStorage, StorageError
 
 logger = logging.getLogger(__name__)
 CHUNK = 1024 * 1024
+RENAME_WITHIN = 60.0  # seconds a client takes to rename a file on disk after it answered
 CONFLICTS = ("skip", "replace", "rename", "keep-one")
 
 
@@ -661,6 +662,10 @@ class Tasks:
             raise StorageError("A seeded file is renamed inside its torrent's folder.")
         old, new = source.relative_to(save).as_posix(), target.relative_to(save).as_posix()
         rename_in_torrent(client, info["hash"], old, new)
+        # The client renames on disk a moment after it answers.
+        deadline = time.monotonic() + RENAME_WITHIN
+        while (source.exists() or not target.exists()) and time.monotonic() < deadline:
+            time.sleep(0.2)
         self._prune(source.parent, target)
         item.update(
             verified=target.exists() and not source.exists(), final=str(target),
