@@ -220,7 +220,12 @@ def kind_of(path: str, videos: list[tuple[str, int]], series_folder: bool = Fals
         episode_number(p) is not None for p, _ in main
     )
     episode = guessed.get("type") == "episode" and (marked or series_folder)
-    return "series" if episode or numbered else "film"
+    # An OAV is a special of its series, even alone and read by guessit as a film.
+    special = any(
+        (found := EPISODE.search(Path(p).stem)) and re.search(r"o[av]{2}", found.group(0), re.I)
+        for p, _ in main
+    )
+    return "series" if episode or numbered or special else "film"
 
 
 def readable(name: str, guessed: dict[str, Any]) -> bool:

@@ -96,8 +96,8 @@ def _twin(lib: Path, landed: Path, top: Path) -> Path | None:
     without its TMDB id ("Poltergeist (2015)" and "Poltergeist (2015) [tmdbid-243688]");
     two different ids are two films."""
     key, ids = folded(DB_ID.sub("", landed.name)), set(DB_ID.findall(landed.name))
-    if not key or not lib.is_dir():
-        return None
+    if not key or not lib.is_dir() or not re.search(r"\(\d{4}\)", landed.name):
+        return None  # without a year, one title may be several films ("Monty Python")
     for other in sorted(lib.iterdir()):
         if other in (top, landed) or not other.is_dir():
             continue
@@ -533,6 +533,13 @@ class Board:
 
     def _body(self, item: Item, video: str) -> dict[str, Any]:
         body: dict[str, Any] = next((b[video] for b in self._bodies.values() if video in b), {})
+        if not body.get("tmdb_id"):
+            # Médias reads a renamed folder again a while later: until then the TMDB id the
+            # name already carries is kept, never dropped.
+            for name in (Path(item.path).name, Path(video).name):
+                if found := re.search(r"\[tmdbid-(\d+)\]", name):
+                    body = {**body, "tmdb_id": found.group(1)}
+                    break
         if item.title:
             # A title picked from the suggestions carries its year: "Titre (2011)".
             dated = re.fullmatch(r"(.+?)\s*\((\d{4})\)", item.title)

@@ -1074,3 +1074,39 @@ def test_two_versions_already_in_the_library_are_listed_once_and_one_stays(
     kept = world.client.torrents["a" * 40]  # the seeded one, still seeding from it
     assert all((kept.save_path / n).exists() for n in kept.files)
     assert next(dunes[0].glob("*.mkv")).stat().st_size == 100
+
+
+def test_a_film_without_a_year_is_never_another_ones_twin(tmp_path: Path):
+    """ "MONTY PYTHON" and "Monty Python": two films, 84 and 120 minutes; no year, no twin."""
+    from torrentlinker.ranger import _twin
+
+    lib = tmp_path / "Films"
+    for name in ("Monty Python", "MONTY PYTHON", "Dune (2021) [tmdbid-438631]"):
+        (lib / name).mkdir(parents=True)
+        (lib / name / f"{name}.mkv").write_bytes(b"v")
+    assert _twin(lib, lib / "Monty Python", lib / "Monty Python") is None
+    assert (
+        _twin(lib, lib / "Dune (2021)", lib / "Dune (2021)") == lib / "Dune (2021) [tmdbid-438631]"
+    )
+
+
+def test_a_tmdb_id_in_the_name_is_kept_until_medias_reads_the_folder_again(world: World):
+    """Right after a rename Médias has no facts for the new path: the id the name carries
+    stays, the folder is not renamed without it."""
+    world.organise()
+    film = world.films / "Gourou (2026) [tmdbid-1259983]"
+    film.mkdir()
+    (film / "Gourou (2026) [tmdbid-1259983].mkv").write_bytes(b"g" * 10)
+    world.board.scan([str(world.films)])
+    listed = world.board.unorganised(str(world.films), compute=True)
+    assert str(film) not in [i.path for i in listed]
+
+
+def test_a_lone_oav_is_a_special_of_its_series(tmp_path: Path):
+    from torrentlinker.library_items import one
+
+    oav = tmp_path / "Films" / "tenjo tenge oav01m.mkv"
+    oav.parent.mkdir()
+    oav.write_bytes(b"o")
+    item = one(oav)
+    assert item is not None and item.kind == "series"
