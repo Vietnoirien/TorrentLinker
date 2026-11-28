@@ -123,6 +123,22 @@ def embedded_title(path: str) -> str:
     return str((general[0].title or general[0].movie_name or "") if general else "")
 
 
+LEADING_BRACKET = re.compile(r"^\[([^\]]+)\](\S)?")
+
+
+def bracketed(name: str, title: str) -> str:
+    """ "[REC]⁴ - Apocalypse", "[REC] 2": a bracket that opens a title is part of it. guessit
+    takes it for a release group, as in "[HorribleSubs] Naruto - 01"; there the bracket stands
+    apart and a title with letters follows, here it is glued to the title or none follows."""
+    found = LEADING_BRACKET.match(name)
+    if not found or title.casefold().startswith(f"[{found.group(1)}]".casefold()):
+        return title
+    glued = found.group(2) is not None and found.group(2) not in "([{"
+    if glued or not re.search(r"[^\W\d_]", title):
+        return f"[{found.group(1)}]{'' if glued else ' '}{title}".strip()
+    return title
+
+
 def plain_title(text: str) -> str:
     """The work a name gives, without its release words: its title, and the number and the
     subtitle that tell a saga's films apart; empty when it gives none."""
@@ -271,6 +287,8 @@ def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = Fa
         # "Episode 50 (2011)": guessit takes the title for an episode number.
         guessed_title = re.sub(r"\s*[\[(]\d{4}[\])].*$", "", files[0].stem).strip()
     title = fixed or str(known or "") or str(named or guessed_title)
+    if not fixed:
+        title = bracketed(Path(path).name if Path(path).is_dir() else files[0].stem, title)
     if kind == "series" and not (fixed or known):
         # "tenjo tenge e01m", "Cowboy Bebop Session": the series' name stops at the episode.
         title = EPISODE.split(f" {title}", maxsplit=1)[0].strip() or title

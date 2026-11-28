@@ -968,3 +968,36 @@ def test_an_unfinished_download_is_never_ranged(tmp_path: Path):
     [task] = world.tasks.snapshot()
     assert "Téléchargement en cours" in task["items"][0]["reason"]
     assert (world.old / DUNE).is_dir() and world.client.calls == []
+
+
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [
+        ("[REC]⁴ - Apocalypse (2014) [tmdbid-185341]", "[REC]⁴ - Apocalypse"),
+        ("[REC] 2 (2009)", "[REC] 2"),
+        ("[REC] (2007)", "[REC]"),
+        ("[REC]³ Genesis (2012)", "[REC]³ Genesis"),
+        ("[HorribleSubs] Naruto - 01 [1080p]", "Naruto"),
+        ("[Kaerizaki-Fansub] One Piece 1000 VOSTFR", "One Piece"),
+    ],
+)
+def test_a_bracket_that_opens_a_title_is_part_of_it(name: str, title: str):
+    from guessit import guessit
+
+    from torrentlinker.library_items import bracketed
+
+    guessed = str(guessit(name).get("title") or "")
+    subtitle = guessit(name).get("alternative_title")
+    if subtitle and " - " in name:
+        guessed = f"{guessed} - {subtitle}"
+    assert bracketed(name, guessed) == title
+
+
+def test_rec_4_keeps_its_name_in_the_library(tmp_path: Path):
+    film = tmp_path / "Films" / "[REC]⁴ - Apocalypse (2014) [tmdbid-185341]"
+    film.mkdir(parents=True)
+    (film / f"{film.name}.mkv").write_bytes(b"r" * 10)
+    from torrentlinker.library_items import one
+
+    item = one(film)
+    assert item is not None and item.title == "[REC]⁴ - Apocalypse"
