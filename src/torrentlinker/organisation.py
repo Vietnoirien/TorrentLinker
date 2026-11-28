@@ -68,15 +68,17 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
     languages = guessed.get("language") or []
     languages = languages if isinstance(languages, list) else [languages]
     series = bool(body.get("series"))
+    from torrentlinker.library_items import EPISODE
+
     season = body.get("season") or guessed.get("season") or 1
     episode = body.get("episode") or guessed.get("episode")
+    found = EPISODE.search(Path(filename).stem)
     if not episode:  # "tenjo.tenge.e01m", "oav02": a number guessit misses
-        from torrentlinker.library_items import EPISODE
-
-        found = EPISODE.search(Path(filename).stem)
         episode = int(found.group(1)) if found else 1
-        if found and re.search(r"o[av]{2}", found.group(0), re.I):
-            season = 0  # an OAV is a special: season 0, as Jellyfin files them
+    if found and re.search(r"o[av]{2}", found.group(0), re.I):
+        # An OAV is a special: season 0, as Jellyfin files them, even when Médias or guessit
+        # numbered it as an episode of the first season.
+        season, episode = 0, int(found.group(1))
     return {
         "titre": str(
             (body.get("series") if series else body.get("title")) or guessed.get("title") or ""

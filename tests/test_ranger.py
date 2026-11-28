@@ -1001,3 +1001,18 @@ def test_rec_4_keeps_its_name_in_the_library(tmp_path: Path):
 
     item = one(film)
     assert item is not None and item.title == "[REC]⁴ - Apocalypse"
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "episode"),
+    [
+        ("tenjo tenge oav01m.mkv", {"series": "tenjo tenge", "season": 1, "episode": 1}, "01"),
+        ("Tenjo Tenge OAV 02.mkv", {}, "02"),
+        ("Hellsing OVA 03.mkv", {}, "03"),
+    ],
+)
+def test_an_oav_is_a_special_of_season_0_whatever_numbered_it(name, body, episode):
+    from torrentlinker.organisation import facts_of
+
+    facts = facts_of(body, name)
+    assert (facts["saison"], facts["épisode"]) == ("00", episode)
