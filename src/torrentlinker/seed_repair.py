@@ -74,24 +74,32 @@ def plan(torrent: Torrent, index: dict[int, list[Path]], roots: list[Path]) -> R
     root = next((r for r in roots if found[0].is_relative_to(r)), None)
     if root is None:
         return None
-    home = found[0].parent
+    # The other files are looked for in the series' or the film's folder (a pack holds every
+    # season), then anywhere in the libraries when their size is found once (a bonus Ranger
+    # filed as a film of its own).
+    home = root / found[0].relative_to(root).parts[0]
     tops = {Path(torrent.save_path) / PurePosixPath(n).parts[0] for n in torrent.files}
-    repair = Repair(torrent.hash, torrent.name, root, [p for p in sorted(tops) if p.exists()])
+    old = [p for p in sorted(tops) if p.exists() and not any(p.is_relative_to(r) for r in roots)]
+    repair = Repair(torrent.hash, torrent.name, root, old)
     used = {found[0]}
     for name, size in sorted(torrent.files.items()):
         if name == main:
             target = found[0]
         else:
-            near = [p for p in index.get(size, []) if p not in used and p.is_relative_to(home)]
-            if len(near) != 1:  # an nfo or a subtitle the library does not hold: fetched again
+            free = [p for p in index.get(size, []) if p not in used]
+            near = [p for p in free if p.is_relative_to(home)]
+            if len(near) == 1 or (not near and len(free) == 1):
+                target = (near or free)[0]
+            else:  # an nfo or a subtitle the library does not hold: fetched again
                 repair.unmatched.append(name)
-                target = home / PurePosixPath(name).name
-            else:
-                target = near[0]
+                target = found[0].parent / PurePosixPath(name).name
         used.add(target)
         new = target.relative_to(root).as_posix()
         if new != name:
             repair.renames.append((name, new))
+    lacking = sum(torrent.files[name] for name in repair.unmatched)
+    if lacking > sum(torrent.files.values()) / 100:
+        return None  # videos the library does not hold: another release, nothing is guessed
     return repair
 
 
@@ -104,6 +112,10 @@ def apply(
 ) -> str:
     """Point the torrent at its library copy and check it: "seeding", "partial" (paused,
     some pieces to fetch again) or "failed: …". The files themselves are never written."""
+    now = client.torrent(repair.hash, with_files=False)
+    if now is not None and now.state == "checkingResumeData":
+        # The client is still loading it and ignores a new place or new names until then.
+        return "failed: the client is still loading it"
     client.pause(repair.hash)
     client.set_location(repair.hash, str(repair.save_path))
     for old, new in repair.renames:

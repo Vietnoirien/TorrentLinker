@@ -41,7 +41,7 @@ class Client:
             self.checks -= 1
             return replace(self.t, state="checkingUP")
         there = sum(s for n, s in self.t.files.items() if (self.t.save_path / n).exists())
-        return replace(self.t, progress=there / sum(self.t.files.values()), state="pausedUP")
+        return replace(self.t, progress=there / sum(self.t.files.values()))
 
     def start(self, hash):
         self.calls.append(("start",))
@@ -80,7 +80,7 @@ def test_a_season_pack_is_reattached_file_by_file(tmp_path: Path):
     torrent = Torrent(
         "b" * 40, "Black.Mirror.S03", tmp_path / "windocs" / "Séries",
         files={"Black.Mirror.S03/E01.mkv": 201, "Black.Mirror.S03/E02.mkv": 202,
-               "Black.Mirror.S03/info.nfo": 7},
+               "Black.Mirror.S03/info.nfo": 2},
         progress=1.0,
     )  # fmt: skip
     repair = plan(torrent, library_index([films, series]), [films, series])
@@ -90,8 +90,7 @@ def test_a_season_pack_is_reattached_file_by_file(tmp_path: Path):
     )
     assert repair.unmatched == ["Black.Mirror.S03/info.nfo"]  # fetched again, nothing more
     client = Client(torrent)
-    # The nfo (7 bytes of 410) is missing: 98 %, too much to trust, left paused.
-    assert apply(client, repair, wait=lambda s: None) == "paused"
+    assert apply(client, repair, wait=lambda s: None) == "partial"  # 403 of 405 bytes there
 
 
 def test_nothing_is_guessed_when_the_copy_is_not_found_or_found_twice(tmp_path: Path):
@@ -121,3 +120,69 @@ def test_a_torrent_fetching_again_what_the_library_holds_is_reattached(tmp_path:
     repair = plan(torrent, library_index([films, series]), [films, series])
     assert repair is not None and repair.left == [old / "Gourou.2026.mkv"]
     assert apply(Client(torrent), repair, wait=lambda s: None) == "seeding"
+
+
+def test_a_pack_of_every_season_and_a_bonus_filed_apart_are_found(tmp_path: Path):
+    """An Intégrale's seasons sit in their own folders of the series, and a bonus Ranger
+    filed as a film of its own is found where it is, by its size found once."""
+    films, series = library(tmp_path)
+    (series / "Black Mirror" / "Saison 04").mkdir()
+    (series / "Black Mirror" / "Saison 04" / "Black Mirror S04E01.mkv").write_bytes(b"4" * 250)
+    (films / "A propos de Gourou").mkdir()
+    (films / "A propos de Gourou" / "A propos de Gourou.mkv").write_bytes(b"b" * 90)
+    pack = Torrent(
+        "f" * 40, "Black.Mirror.INTEGRALE", tmp_path / "windocs",
+        files={"Black.Mirror.INTEGRALE/S03/E01.mkv": 201,
+               "Black.Mirror.INTEGRALE/S04/E01.mkv": 250},
+        progress=1.0,
+    )  # fmt: skip
+    index = library_index([films, series])
+    repair = plan(pack, index, [films, series])
+    assert repair is not None and repair.unmatched == []
+    assert dict(repair.renames)["Black.Mirror.INTEGRALE/S03/E01.mkv"] == (
+        "Black Mirror/Saison 03/Black Mirror S03E01.mkv"
+    )
+    film = Torrent(
+        "9" * 40, "Gourou.DVDRip", tmp_path / "windocs",
+        files={"Gourou.DVDRip/Gourou.mkv": 300, "Gourou.DVDRip/A propos.mkv": 90},
+        progress=1.0,
+    )  # fmt: skip
+    repair = plan(film, index, [films, series])
+    assert repair is not None and repair.unmatched == []
+    assert (
+        dict(repair.renames)["Gourou.DVDRip/A propos.mkv"]
+        == "A propos de Gourou/A propos de Gourou.mkv"
+    )
+
+
+def test_a_torrent_the_client_is_still_loading_is_left_alone(tmp_path: Path):
+    films, series = library(tmp_path)
+    torrent = Torrent(
+        "1" * 40, "Gourou.2026.mkv", tmp_path / "windocs", files={"Gourou.2026.mkv": 300},
+        state="checkingResumeData",
+    )  # fmt: skip
+    repair = plan(torrent, library_index([films, series]), [films, series])
+    assert repair is not None
+    client = Client(torrent)
+    assert apply(client, repair, wait=lambda s: None).startswith("failed")
+    assert client.calls == []
+
+
+def test_a_torrent_whose_videos_the_library_lacks_is_not_reattached(tmp_path: Path):
+    """Another release of some episodes: reattaching it would fetch them all again."""
+    films, series = library(tmp_path)
+    torrent = Torrent(
+        "2" * 40, "Black.Mirror.S03", tmp_path / "saves",
+        files={"Black.Mirror.S03/E01.mkv": 201, "Black.Mirror.S03/E02.PROPER.mkv": 180},
+    )  # fmt: skip
+    assert plan(torrent, library_index([films, series]), [films, series]) is None
+
+
+def test_what_was_left_is_never_a_library_folder(tmp_path: Path):
+    films, series = library(tmp_path)
+    torrent = Torrent(
+        "3" * 40, "x", series, files={"Black Mirror/Saison 03/Black Mirror S03E01.mkv": 201,
+                                     "Black Mirror/Saison 03/x.nfo": 1},
+    )  # fmt: skip
+    repair = plan(torrent, library_index([films, series]), [films, series])
+    assert repair is not None and repair.left == []
