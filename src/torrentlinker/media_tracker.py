@@ -460,7 +460,19 @@ class TrackerRows:
             try:  # the library film's own poster, while it is where the list last saw it
                 found = self.artwork(client_id, entry["library_id"])  # type: ignore[attr-defined]
             except (KeyError, ValueError, LookupError):
-                found = None  # renamed or moved since: its id changed, the release's poster shows
+                found = None  # renamed or moved since: its id changed
+            if not found and (sizes := [f.get("size") for f in entry.get("files") or []]):
+                # The same file under its new name: found again by its exact size.
+                with self.lock:  # type: ignore[attr-defined]
+                    rows = self.db.execute(  # type: ignore[attr-defined]
+                        "SELECT id FROM media_items WHERE client=? AND size=?",
+                        (client_id, sizes[0]),
+                    ).fetchall()
+                if len(rows) == 1:
+                    try:
+                        found = self.artwork(client_id, rows[0][0])  # type: ignore[attr-defined]
+                    except (KeyError, ValueError, LookupError):
+                        found = None
             if found:
                 return found
         poster = (entry.get("facts") or {}).get("poster_url") or ""

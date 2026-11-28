@@ -675,3 +675,25 @@ def test_an_upgrade_whose_library_film_was_renamed_still_gets_a_poster():
 
     entry = {"library_id": "gone", "facts": {"poster_url": "http://elsewhere/p.jpg"}}
     assert Library.tracker_artwork(Library.__new__(Library), "default", "h", entry) is None
+
+
+def test_an_upgrade_finds_its_renamed_library_film_by_its_size(tmp_path):
+    import sqlite3
+    import threading
+
+    from torrentlinker.media_tracker import TrackerRows
+
+    class Library(TrackerRows):
+        lock = threading.RLock()
+
+        def artwork(self, client_id, identifier):
+            if identifier == "gone":
+                raise ValueError("Media item is unavailable.")
+            return tmp_path / f"{identifier}.webp"
+
+    library = Library.__new__(Library)
+    library.db = sqlite3.connect(":memory:")
+    library.db.execute("CREATE TABLE media_items (id, client, size)")
+    library.db.execute("INSERT INTO media_items VALUES ('renamed', 'default', 3389744672)")
+    entry = {"library_id": "gone", "files": [{"name": "Nope.mkv", "size": 3389744672}]}
+    assert library.tracker_artwork("default", "h", entry) == tmp_path / "renamed.webp"
