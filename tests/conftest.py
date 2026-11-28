@@ -144,3 +144,11 @@ def no_proxy_left_over():  # type: ignore[no-untyped-def]
 
     yield
     net.configure(None)
+
+
+@pytest.fixture(autouse=True)
+def _checks_start_at_once(monkeypatch):
+    """Fake clients check a torrent before anyone looks: no 20 s wait for a start."""
+    from torrentlinker import storage_moves
+
+    monkeypatch.setattr(storage_moves, "CHECK_STARTS_WITHIN", 0.3)

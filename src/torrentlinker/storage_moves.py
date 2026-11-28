@@ -70,6 +70,25 @@ def _wait(client: Qbit, hash: str, done: Callable[[Torrent], bool], timeout: flo
         time.sleep(0.1)
 
 
+CHECK_STARTS_WITHIN = 20.0  # seconds a client takes to start a requested check
+
+
+def check(client: Qbit, hash: str, timeout: float = 600) -> bool:
+    """Recheck the torrent and wait for that check to end. A client starts it a moment after
+    the request: until it is seen (checking, or a progress below 100 %) the old state says
+    nothing. False when it did not end in time."""
+    client.recheck(hash)
+    started = _wait(
+        client,
+        hash,
+        lambda t: "checking" in t.state.lower() or t.progress < 1,
+        CHECK_STARTS_WITHIN,
+    )
+    if not started:
+        return True  # a small torrent checked between two looks
+    return _wait(client, hash, lambda t: "checking" not in t.state.lower(), timeout)
+
+
 def _roots(torrent: Torrent) -> list[str]:
     """The top-level names the torrent owns inside its save path."""
     return sorted({PurePosixPath(name).parts[0] for name in torrent.files})
@@ -130,8 +149,7 @@ def move_torrent(
     try:
         moved = _relocate_on_disk(torrent, destination)
         repoint(hash, str(destination), data)
-        client.recheck(hash)
-        if not _wait(client, hash, lambda t: "checking" not in t.state.lower(), timeout):
+        if not check(client, hash, timeout):
             raise StorageMoveError("The recheck did not finish in time.")
         after = client.torrent(hash, with_files=False)
         if after is None or after.progress < 1:
@@ -196,8 +214,7 @@ def rename_in_torrent(
             else getattr(client, "export_torrent", lambda h: None)(hash)
         )
         client.repoint(hash, str(torrent.save_path), data, new_parts[0])  # type: ignore[attr-defined]
-        client.recheck(hash)
-        _wait(client, hash, lambda t: "checking" not in t.state.lower(), timeout)
+        check(client, hash, timeout)
     except Exception as error:
         if done and os.path.lexists(target) and not os.path.lexists(source):
             os.rename(target, source)

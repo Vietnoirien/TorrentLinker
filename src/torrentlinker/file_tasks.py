@@ -604,12 +604,11 @@ class Tasks:
             client.set_location(hash, str(folder))
 
     def _repoint_checked(self, client, hash: str, folder: Path) -> None:
-        from torrentlinker.storage_moves import _wait
+        from torrentlinker.storage_moves import check
 
         client.pause(hash)
         self._point(client, hash, folder)
-        client.recheck(hash)
-        _wait(client, hash, lambda t: "checking" not in t.state.lower(), 600)
+        check(client, hash)
         after = client.torrent(hash, with_files=False)
         if after is None or after.progress < 1:
             raise StorageError("The client does not find all the pieces at the new place.")
@@ -715,12 +714,10 @@ class Tasks:
 
     @staticmethod
     def _recheck(client, hash: str, source: Path, target: Path, save: Path) -> None:
-        from torrentlinker.storage_moves import StorageMoveError, _wait, move_torrent
+        from torrentlinker.storage_moves import StorageMoveError, check, move_torrent
 
-        recheck = getattr(client, "recheck", None)
-        if recheck is not None:
-            recheck(hash)
-            _wait(client, hash, lambda t: "checking" not in t.state.lower(), 300)
+        if getattr(client, "recheck", None) is not None:
+            check(client, hash)
         after = client.torrent(hash, with_files=False)
         if after is None or after.progress < 1:
             try:
@@ -732,7 +729,7 @@ class Tasks:
     def _copy_then_repoint(self, source, target, info, client, item, cancelled) -> None:
         """Copy and verify, point the client at the copy and recheck; only then does the
         source go to its disk's trash. Any failure leaves the torrent seeding at the source."""
-        from torrentlinker.storage_moves import StorageMoveError, _found, _wait
+        from torrentlinker.storage_moves import StorageMoveError, _found, check
 
         torrent = _found(client, info["hash"])
         data = getattr(client, "export_torrent", lambda h: None)(info["hash"])
@@ -740,8 +737,7 @@ class Tasks:
         client.pause(info["hash"])
         try:
             client.repoint(info["hash"], str(target.parent), data)
-            client.recheck(info["hash"])
-            _wait(client, info["hash"], lambda t: "checking" not in t.state.lower(), 600)
+            check(client, info["hash"])
             after = client.torrent(info["hash"], with_files=False)
             if after is None or after.progress < 1:
                 raise StorageMoveError("The client does not find all the pieces at the copy.")
