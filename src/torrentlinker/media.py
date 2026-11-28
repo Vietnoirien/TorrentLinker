@@ -121,6 +121,12 @@ def series_folder(path: Path) -> str:
     return re.sub(r"\s*\(\d{4}\)\s*$", "", name).strip()
 
 
+def wrong_kind(body: dict, details: dict) -> bool:
+    """A film's record for a series' episode, or a series' record for a film."""
+    kind, series = str(details.get("type") or "").lower(), bool(body.get("series"))
+    return (series and kind == "movie") or (not series and kind in {"tv", "series", "show"})
+
+
 def genres_of(value) -> list[str]:
     """`Horreur, Mystère` -> each genre; release details list several in one field."""
     return [genre.strip() for genre in str(value or "").split(",") if genre.strip()]
@@ -1062,6 +1068,15 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     )
             for identifier, body, exact in items:
                 release = exact or match["hash"]
+                if exact and match["hash"] and match["hash"] != exact:
+                    with self.lock:
+                        own = self.db.execute(
+                            "SELECT body FROM media_options WHERE key=?", ("c411-details:" + exact,)
+                        ).fetchone()
+                    if own and wrong_kind(body, json.loads(own[0])):
+                        # Its own release links another kind of record (The X Files' seasons
+                        # link the 1998 film): the series found by its title describes it.
+                        release = match["hash"]
                 if not release:
                     continue
                 details_key = "c411-details:" + release
@@ -1181,13 +1196,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 )
             return str(value or "").strip()[:limit]
 
-        kind = str(details.get("type") or "").lower()
-        series = bool(body.get("series"))
-        if (series and kind == "movie") or (not series and kind in {"tv", "series", "show"}):
+        if wrong_kind(body, details):
             # The release links a film's record to a series' episode (or the reverse): an
             # uploader's mistake, never this item's facts. What it wrote before is undone.
             if body.get("release_details") == release:
-                if series:
+                if body.get("series"):
                     guessed = guessit(str(body.get("release") or ""), {"type": "episode"})
                     body["series"] = str(guessed.get("title") or body["series"])
                 if body.get("tmdb_id") == text("id", 40):
