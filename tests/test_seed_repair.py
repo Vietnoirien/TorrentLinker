@@ -119,7 +119,35 @@ def test_a_torrent_fetching_again_what_the_library_holds_is_reattached(tmp_path:
     assert missing(torrent)
     repair = plan(torrent, library_index([films, series]), [films, series])
     assert repair is not None and repair.left == [old / "Gourou.2026.mkv"]
-    assert apply(Client(torrent), repair, wait=lambda s: None) == "seeding"
+    assert apply(Client(torrent), repair, wait=lambda s: None).startswith("failed")
+    gone: list[Path] = []
+    client = Client(torrent)
+    assert apply(client, repair, wait=lambda s: None, discard=gone.append) == "seeding"
+    assert gone == [old / "Gourou.2026.mkv"] and client.calls[1][0] == "set_location"
+
+
+def test_a_partial_copy_the_client_moved_into_the_library_is_left_over(tmp_path: Path):
+    """A new place made the client carry its partial copy along, under the old names."""
+    films, series = library(tmp_path)
+    moved = series / "Black.Mirror.S03"
+    moved.mkdir()
+    (moved / "E01.mkv").write_bytes(b"x" * 50)
+    torrent = Torrent(
+        "5" * 40, "Black.Mirror.S03", series,
+        files={"Black.Mirror.S03/E01.mkv": 201, "Black.Mirror.S03/E02.mkv": 202},
+    )  # fmt: skip
+    repair = plan(torrent, library_index([films, series]), [films, series])
+    assert repair is not None and repair.left == [moved]
+
+
+def test_names_the_client_refused_fail_the_repair(tmp_path: Path):
+    films, series = library(tmp_path)
+    torrent = Torrent("6" * 40, "Gourou.2026.mkv", tmp_path / "w", files={"Gourou.2026.mkv": 300})
+    repair = plan(torrent, library_index([films, series]), [films, series])
+    assert repair is not None
+    client = Client(torrent)
+    client.rename_file = lambda hash, old, new: None
+    assert "names" in apply(client, repair, wait=lambda s: None)
 
 
 def test_a_pack_of_every_season_and_a_bonus_filed_apart_are_found(tmp_path: Path):

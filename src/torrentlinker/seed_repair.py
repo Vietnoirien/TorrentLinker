@@ -79,8 +79,7 @@ def plan(torrent: Torrent, index: dict[int, list[Path]], roots: list[Path]) -> R
     # filed as a film of its own).
     home = root / found[0].relative_to(root).parts[0]
     tops = {Path(torrent.save_path) / PurePosixPath(n).parts[0] for n in torrent.files}
-    old = [p for p in sorted(tops) if p.exists() and not any(p.is_relative_to(r) for r in roots)]
-    repair = Repair(torrent.hash, torrent.name, root, old)
+    repair = Repair(torrent.hash, torrent.name, root)
     used = {found[0]}
     for name, size in sorted(torrent.files.items()):
         if name == main:
@@ -97,6 +96,15 @@ def plan(torrent: Torrent, index: dict[int, list[Path]], roots: list[Path]) -> R
         new = target.relative_to(root).as_posix()
         if new != name:
             repair.renames.append((name, new))
+    # What the client fetched again at the old place (or moved into a library under the old
+    # names): every top folder or file of the torrent that is not where its data now is.
+    targets = [root / new for _, new in repair.renames] + [
+        root / n for n in torrent.files if n not in dict(repair.renames)
+    ]
+    repair.left = [
+        p for p in sorted(tops)
+        if p.exists() and p not in roots and not any(t.is_relative_to(p) for t in targets)
+    ]  # fmt: skip
     lacking = sum(torrent.files[name] for name in repair.unmatched)
     if lacking > sum(torrent.files.values()) / 100:
         return None  # videos the library does not hold: another release, nothing is guessed
@@ -109,17 +117,29 @@ def apply(
     *,
     wait: Callable[[float], None] = time.sleep,
     timeout: float = 3600.0,
+    discard: Callable[[Path], None] | None = None,
 ) -> str:
-    """Point the torrent at its library copy and check it: "seeding", "partial" (paused,
-    some pieces to fetch again) or "failed: …". The files themselves are never written."""
+    """Point the torrent at its library copy and check it: "seeding", "partial" (an nfo or a
+    subtitle to fetch again), "paused" or "failed: …". The library's files are never written;
+    what was fetched again at the old place is handed to `discard` first (the caller deletes
+    it once no other torrent uses it)."""
     now = client.torrent(repair.hash, with_files=False)
     if now is not None and now.state == "checkingResumeData":
         # The client is still loading it and ignores a new place or new names until then.
         return "failed: the client is still loading it"
     client.pause(repair.hash)
+    # The partial copy goes first: a new place makes the client move what it holds there, and
+    # a rename onto the library's file then fails because that file exists.
+    for left in repair.left:
+        if discard is None:
+            return f"failed: {left} is still there"
+        discard(left)
     client.set_location(repair.hash, str(repair.save_path))
     for old, new in repair.renames:
         client.rename_file(repair.hash, old, new)
+    named = client.torrent(repair.hash, with_files=True)
+    if named is not None and not all(new in named.files for _, new in repair.renames):
+        return "failed: the client did not take the library names"
     for old, new in repair.renames:  # the names point at files that are really there
         if not (repair.save_path / new).exists() and old not in repair.unmatched:
             return f"failed: {new} is not in the library"
