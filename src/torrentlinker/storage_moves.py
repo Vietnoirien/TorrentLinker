@@ -188,7 +188,14 @@ def rename_in_torrent(
     torrent = _found(client, hash)
     if getattr(client, "repoint", None) is None:
         client.rename_file(hash, old, new)
-        return
+        # The client applies it a moment later: the next rename in this torrent waits for it.
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            now = client.torrent(hash, with_files=True)
+            if now is None or new in now.files or not now.files:
+                return
+            time.sleep(0.2)
+        raise StorageMoveError(f"The Torrent Client did not take the new name {new}.")
     old_parts, new_parts = PurePosixPath(old).parts, PurePosixPath(new).parts
     if len(old_parts) != len(new_parts) or old_parts[1:] != new_parts[1:]:
         raise StorageMoveError(

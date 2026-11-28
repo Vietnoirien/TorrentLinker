@@ -22,6 +22,8 @@ from torrentlinker.domain import Torrent, TorrentFile
 from torrentlinker.login_guard import LoginGuard
 from torrentlinker.torrent_meta import read_torrent
 
+RENAME_TRIES, RENAME_PAUSE = 20, 0.5  # a refused rename is tried again for 10 s
+
 
 class Qbit(Protocol):
     @property
@@ -446,7 +448,16 @@ class QbitApi:
         raise RuntimeError("Torrent did not appear in qBittorrent")
 
     def rename_file(self, hash: str, old: str, new: str) -> None:
-        self._client.torrents_rename_file(torrent_hash=hash, old_path=old, new_path=new)
+        # qBittorrent refuses a rename ("file not found") while it has not yet applied the
+        # previous one in the same torrent: a pack renamed file by file waits for it.
+        for attempt in range(RENAME_TRIES):
+            try:
+                self._client.torrents_rename_file(torrent_hash=hash, old_path=old, new_path=new)
+                return
+            except qbittorrentapi.Conflict409Error:
+                if attempt == RENAME_TRIES - 1:
+                    raise
+                time.sleep(RENAME_PAUSE)
 
     def set_file_priority(self, hash: str, indexes: list[int], priority: int) -> None:
         self._client.torrents_file_priority(torrent_hash=hash, file_ids=indexes, priority=priority)

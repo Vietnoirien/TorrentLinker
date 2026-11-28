@@ -143,3 +143,27 @@ def test_listings_from_several_tasks_never_overlap() -> None:
 
     assert not sync.overlapped
     assert len(sync.rids) == 6
+
+
+def test_a_rename_refused_while_the_previous_one_is_applied_is_tried_again(monkeypatch) -> None:
+    """qBittorrent answers 409 "file not found" until it has applied the last rename in the
+    same torrent (The X Files' INTEGRALE renamed file by file)."""
+    import qbittorrentapi
+
+    from torrentlinker import qbit
+
+    monkeypatch.setattr(qbit, "RENAME_PAUSE", 0)
+
+    class Busy:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def torrents_rename_file(self, **kwargs: object) -> None:
+            self.calls += 1
+            if self.calls < 3:
+                raise qbittorrentapi.Conflict409Error("Fichier introuvable")
+
+    api = QbitApi("http://127.0.0.1:1", "", "")
+    api._client = busy = Busy()
+    api.rename_file("a" * 40, "old.mkv", "new.mkv")
+    assert busy.calls == 3

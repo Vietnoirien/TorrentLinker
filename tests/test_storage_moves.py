@@ -227,7 +227,10 @@ class LateCheck(FakeClient):
         return replace(self.t, state="checkingUP" if self.looks > 0 else "stalledUP")
 
     def rename_file(self, hash: str, old: str, new: str) -> None:
+        from dataclasses import replace
+
         self.log.append("rename")
+        self.t = replace(self.t, files={new if n == old else n: v for n, v in self.t.files.items()})
 
 
 def test_a_step_waits_for_the_check_the_client_started_on_its_own(tmp_path: Path) -> None:
