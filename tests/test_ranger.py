@@ -407,6 +407,33 @@ def test_auto_ranges_only_what_finishes_after_it_was_seen_downloading(world: Wor
     assert (world.films / "Gourou (2026)" / "Gourou (2026).mkv").exists()
 
 
+def test_auto_ranges_what_the_app_downloaded_from_a_snapshot_without_files(world: World):
+    """The app tags its own downloads, and the loop's snapshot of the client has no file
+    lists: Auto still ranges them, reading the files from the client."""
+    downloads = world.root / "Downloads"
+    release = downloads / "Gourou.2026.1080p.WEB.x264-GRP"
+    release.mkdir(parents=True)
+    (release / f"{release.name}.mkv").write_bytes(b"g" * 10)
+    world.board.download_folders = lambda: [downloads]
+    world.organise()
+    world.board.set_role(str(downloads), "prov")
+    queued: list = []
+    tidy = AutoTidy(world.data, lambda label, actor, rows: queued.append(rows))
+    files = {f"{release.name}/{release.name}.mkv": 10}
+    torrent = Torrent(
+        "c" * 40, release.name, downloads, state="downloading", progress=0.4,
+        tags=frozenset({"torrentlinker:search", "torrentlinker:category:Films"}),
+    )  # fmt: skip
+    roots = world.board.auto_roots()
+    assert tidy.tick("c", [torrent], roots, lambda h: files) == []
+    done = replace(torrent, progress=1.0, state="uploading")
+    assert tidy.tick("c", [done], roots, lambda h: files) == ["queued"]
+    assert queued[0][0]["top"] == str(release)
+    linked = replace(done, hash="d" * 40, tags=frozenset({"torrentlinker:links"}))
+    assert tidy.tick("c", [replace(linked, progress=0.2)], roots, lambda h: files) == []
+    assert tidy.tick("c", [linked], roots, lambda h: files) == []  # a Link Folder: kept
+
+
 def test_the_old_per_folder_switches_become_the_provenance_auto(world: World):
     (world.data / "files-settings.json").write_text(
         json.dumps({"auto_tidy": {str(world.old): True}}), encoding="utf-8"

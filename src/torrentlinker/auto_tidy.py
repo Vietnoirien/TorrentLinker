@@ -13,12 +13,14 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from guessit import guessit
 
 from torrentlinker.media import VIDEO
+from torrentlinker.storage_moves import refusal
 
 ACTOR = "Rangement automatique"
 
@@ -44,8 +46,16 @@ class AutoTidy:
         rows = self._db.execute("SELECT * FROM tidied ORDER BY at DESC LIMIT 50").fetchall()
         return [dict(r) for r in rows]
 
-    def tick(self, client_id: str, torrents, roots: list[Path]) -> list[str]:
-        """Remember what is still downloading in an Auto provenance; range what finished."""
+    def tick(
+        self,
+        client_id: str,
+        torrents,
+        roots: list[Path],
+        files: Callable[[str], dict[str, int]] | None = None,
+    ) -> list[str]:
+        """Remember what is still downloading in an Auto provenance; range what finished.
+        `files(hash)` reads a finished torrent's files from its client: the snapshot the
+        loop gets is read without them."""
         queued = []
         for torrent in torrents:
             where = Path(torrent.save_path)
@@ -65,8 +75,15 @@ class AutoTidy:
                 ).fetchone()
             if not known or tidied or "check" in torrent.state.lower():
                 continue
-            if any(t.startswith("torrentlinker:") for t in torrent.tags):
+            if refusal(torrent):
                 continue  # under Reseed Verification or a Link Folder: never moved
+            if not torrent.files and files is not None:
+                try:
+                    torrent = replace(torrent, files=files(torrent.hash))
+                except Exception:  # noqa: BLE001 - the client did not answer: next minute
+                    continue
+            if not torrent.files:
+                continue  # its files are not known yet: tried again next minute
             queued.append(self._queue(client_id, torrent, root))
         return queued
 
