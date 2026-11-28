@@ -115,6 +115,8 @@ async function mediaRenderEpisodes(row) {
   const detail = await api(`media/items/${encodeURIComponent(row.id)}?${mediaQuery({})}`);
   if (media.featureId !== row.id || version!==media.request) return;
   const previousSeason=root.dataset.owner===row.id?Number(root.querySelector("[data-season][aria-pressed=true]")?.dataset.season):row.season;
+  // A redraw of the same series keeps where its episodes were scrolled to.
+  const previousScroll=root.dataset.owner===row.id?root.querySelector(".media-episode-track")?.scrollLeft||0:0;
   const episodes = detail.episodes || [];
   root.hidden = !episodes.length; root.replaceChildren();root.dataset.owner=row.id;
   if (!episodes.length) return;
@@ -153,7 +155,9 @@ async function mediaRenderEpisodes(row) {
   const arrows = element("span", undefined, "media-episode-arrows"); arrows.append(back, forward);
   header.append(arrows);
   root.append(header, list);
-  show(seasons.includes(previousSeason) ? previousSeason : seasons.includes(detail.season) ? detail.season : seasons[0]);
+  const season = seasons.includes(previousSeason) ? previousSeason : seasons.includes(detail.season) ? detail.season : seasons[0];
+  show(season);
+  if (season === previousSeason && previousScroll) list.scrollLeft = previousScroll;
 }
 function mediaFileSize(value) {
   const bytes = Number(value);
