@@ -930,7 +930,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             videos = [name for name in files if Path(name).suffix.lower() in VIDEO]
             for name in videos:
                 path = Path(mapper.to_local(str(torrent.save_path))) / name
-                result[str(path.absolute())] = (torrent.hash.lower(), len(videos) == 1)
+                result[str(path.absolute())] = (
+                    torrent.hash.lower(),
+                    len(videos) == 1,
+                    torrent.name,
+                )
         return result
 
     @staticmethod
@@ -984,6 +988,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         wanted: dict[tuple[str, str, bool], list[tuple[str, dict, str]]] = {}
         for row in rows:
             body = json.loads(row["body"])
+            if body.get("kind") == "video" and body.get("series") and body.get("release_details"):
+                # Stamped before a film's record was refused for a series' episode: the cached
+                # record says so, without asking c411 again.
+                found = downloads.get(str(Path(row["path"]).absolute()))
+                self._unstain(client_id, row["id"], body, found[2] if found else "")
             if body.get("kind") != "video" or body.get("release_details"):
                 continue
             if body.get("description") and body.get("identity_source") != "filename":
@@ -1085,6 +1094,26 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         "UPDATE media_items SET body=? WHERE client=? AND id=?",
                         (json.dumps(body), client_id, row["id"]),
                     )
+
+    def _unstain(self, client_id: str, identifier: str, body: dict, torrent: str) -> None:
+        release = str(body["release_details"])
+        with self.lock:
+            saved = self.db.execute(
+                "SELECT body FROM media_options WHERE key=?", ("c411-details:" + release,)
+            ).fetchone()
+        details = json.loads(saved[0]) if saved else {}
+        if str(details.get("type") or "").lower() != "movie":
+            return
+        shown = body.get("release")
+        if torrent:  # the torrent kept the release's own name ("The.X.Files.1993.S01…")
+            body["release"] = torrent
+        self._apply_release_details(body, details, release)
+        body["release"] = shown
+        with self.lock, self.db:
+            self.db.execute(
+                "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                (json.dumps(body), client_id, identifier),
+            )
 
     @staticmethod
     def _apply_release_details(body, details, release):

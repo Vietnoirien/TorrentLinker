@@ -3,6 +3,7 @@ that seeds them (ADR-0029, #207, #208)."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +22,17 @@ def seeds_of(torrents: list[tuple[str, str, Any]]) -> list[tuple[Path, dict[str,
         # taken for free and renamed or copied away behind the client's back).
         save = Path(torrent.save_path)
         tops = {save / Path(name).parts[0] for name in torrent.files}
+        if len(tops) == 1 and len(torrent.files) > 1:
+            # Its files share a deeper folder ("Series/Saison 01"): that one is its own, not
+            # the series beside the other seasons' torrents.
+            common = Path(os.path.commonpath(list(torrent.files)))
+            tops = {save / common}
         if not tops and torrent.content_path is not None:
             content = Path(torrent.content_path)
             inside = content.relative_to(save).parts if content.is_relative_to(save) else ()
-            tops = {save / inside[0]} if inside else {content}
+            # The save folder itself is never one torrent's content (files in several
+            # folders): its file list says which, or its name at worst.
+            tops = {save / inside[0]} if inside else set()
         tops = tops or {save / torrent.name}
         for top in sorted(tops):
             found.append(

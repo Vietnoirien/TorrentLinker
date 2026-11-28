@@ -70,8 +70,16 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
     series = bool(body.get("series"))
     from torrentlinker.library_items import EPISODE
 
-    season = body.get("season") or guessed.get("season") or 1
-    episode = body.get("episode") or guessed.get("episode")
+    def first(*values: Any) -> Any:  # season 0 (the specials) is a season, not a gap
+        return next((v for v in values if v is not None and v != ""), None)
+
+    # "S00E01" spelled out in the name wins over a fact Médias read under an older name.
+    spelled = re.search(r"\bS(\d{1,2})[ ._-]?E(\d{1,3})\b", Path(filename).name, re.I)
+    if spelled:
+        season, episode = int(spelled.group(1)), int(spelled.group(2))
+    else:
+        season = first(body.get("season"), guessed.get("season"), 1)
+        episode = first(body.get("episode"), guessed.get("episode"))
     found = EPISODE.search(Path(filename).stem)
     if not episode:  # "tenjo.tenge.e01m", "oav02": a number guessit misses
         episode = int(found.group(1)) if found else 1

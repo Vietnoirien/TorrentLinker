@@ -8,7 +8,7 @@ import threading
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 from html import escape
 from ipaddress import IPv4Network, IPv6Network
@@ -534,6 +534,8 @@ def create_app(
         """What each torrent puts on disk, read from the clients themselves every few seconds.
         Fichiers moves a seeded file through its client and copies a free one: a client that
         cannot answer stops the move rather than have its files taken for free."""
+        from collections import Counter
+
         from torrentlinker.file_annotations import seeds_of
         from torrentlinker.file_storage import StorageError
         from torrentlinker.paths import MappedQbit, PathMapper
@@ -549,6 +551,20 @@ def create_app(
                     continue  # no client set up: nothing seeds
                 mapped = MappedQbit(target.client(), PathMapper(target.settings.path_mappings))
                 live = mapped.torrents(with_files=False)
+                # A torrent whose files sit in several folders says its save folder is its
+                # content: only its file list tells which folders are its own.
+                # Several torrents in one folder (a series' seasons) each say that folder too.
+                shared = Counter(t.content_path for t in live if t.content_path)
+                live = [
+                    replace(torrent, files=mapped.files(torrent.hash))
+                    if not torrent.files
+                    and (
+                        torrent.content_path == torrent.save_path
+                        or shared[torrent.content_path] > 1
+                    )
+                    else torrent
+                    for torrent in live
+                ]
             except Exception as error:  # noqa: BLE001 - any client failure stops the moves
                 raise StorageError(
                     f"{name} ne répond pas : rien n'est déplacé tant qu'on ne sait pas "

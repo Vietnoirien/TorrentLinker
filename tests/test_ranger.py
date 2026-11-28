@@ -1124,3 +1124,47 @@ def test_a_renamed_torrent_read_without_its_files_is_found_by_its_content_path(t
     )  # fmt: skip
     seeds = seeds_of([("c", "qBittorrent", torrent)])
     assert [info["hash"] for _, info in seeds_under(films / "Nope (2022)", seeds)] == ["a" * 40]
+
+
+def test_a_torrent_spread_over_two_folders_never_claims_the_whole_library(tmp_path: Path):
+    """Forces Occultes and its bonus in two folders: the client's content path is the save
+    folder; that torrent must not hold every film beside them (#223)."""
+    from torrentlinker.file_annotations import seeds_of, seeds_under
+
+    films = tmp_path / "Films"
+    spread = Torrent("a" * 40, "Forces Occultes 1943", films, state="stalledUP",
+                     content_path=films)  # fmt: skip
+    seeds = seeds_of([("c", "qBittorrent", spread)])
+    assert seeds_under(films / "Sick (2022)", seeds) == []
+
+
+def test_each_seasons_torrent_holds_its_season_not_the_whole_series(tmp_path: Path):
+    from torrentlinker.file_annotations import seeds_of, seeds_under
+
+    series = tmp_path / "Séries"
+    seasons = [
+        Torrent(str(n) * 40, f"RoP.S0{n}", series, state="stalledUP",
+                files={f"RoP/Saison 0{n}/RoP S0{n}E0{e}.mkv": 9 for e in (1, 2)})
+        for n in (1, 2, 3)
+    ]  # fmt: skip
+    seeds = seeds_of([("c", "qBittorrent", t) for t in seasons])
+    assert [i["hash"] for _, i in seeds_under(series / "RoP" / "Saison 01", seeds)] == ["1" * 40]
+
+
+def test_a_special_spelled_s00e01_stays_in_season_0_whatever_medias_read_before():
+    from torrentlinker.organisation import facts_of
+
+    facts = facts_of({"series": "tenjo tenge", "season": 1, "episode": 1}, "tenjo tenge S00E01.mkv")
+    assert (facts["saison"], facts["épisode"]) == ("00", "01")
+
+
+def test_a_season_already_named_in_its_series_folder_is_not_to_range(world: World):
+    world.organise()
+    season = world.series / "Monty Python's Flying Circus" / "Saison 02"
+    season.mkdir(parents=True)
+    (season / "Monty Python's Flying Circus S02E01.mp4").write_bytes(b"a" * 20)
+    first = world.series / "Monty Python's Flying Circus" / "Saison 01"
+    first.mkdir()
+    (first / "Monty Python's Flying Circus S01E01.mp4").write_bytes(b"b" * 20)
+    world.board.scan([str(world.series)])
+    assert world.board.unorganised(str(world.series), compute=True) == []

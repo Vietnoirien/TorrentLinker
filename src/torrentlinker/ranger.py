@@ -959,6 +959,11 @@ class Board:
                 "renames": renames, "new_top": str(new_top), "dest": str(lib),
                 "duplicate": str(version), "keep": self.better(top, version), "error": "",
             }  # fmt: skip
+        if not renames and top.is_relative_to(lib):
+            # Every file is already where its name says (a season in its series' folder):
+            # nothing to do, never a merge with itself.
+            return {"renames": [], "new_top": str(top), "dest": str(lib), "merge": False,
+                    "error": ""}  # fmt: skip
         merge = False
         if os.path.lexists(landed) and new_top != landed:
             # Another season, or another part of a season, of a series already in the library

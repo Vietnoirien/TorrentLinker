@@ -587,3 +587,24 @@ def test_a_bracket_that_opens_a_film_title_stays_in_medias():
 
     name = Path("[REC]⁴ - Apocalypse (2014) [tmdbid-185341].mkv")
     assert film_title(guessit(name.name, {"type": "movie"}), name).startswith("[REC]⁴")
+
+
+def test_a_series_stamped_by_a_films_record_gets_its_name_back_from_its_torrent(tmp_path):
+    """Renamed after the stamp, the file says "The X-Files - le film S01E01": its torrent,
+    "The.X.Files.1993.S01…", still names the series."""
+    import json as j
+
+    app, _root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    film = {"id": "846", "type": "movie", "title": "The X-Files : le film"}
+    body = {"kind": "video", "series": "The X-Files : le film", "tmdb_id": "846",
+            "release_details": "r", "release": "The X-Files - le film S01E01.mkv"}  # fmt: skip
+    with media.lock, media.db:
+        media.db.execute("INSERT INTO media_options VALUES ('c411-details:r', ?)", (j.dumps(film),))
+        media.db.execute(
+            "INSERT INTO media_items VALUES ('i','default','/x.mkv','/',1,1,1,?)", (j.dumps(body),)
+        )
+    media._unstain("default", "i", body, "The.X.Files.1993.S01.MULTI.1080p.WEB-TyHD")
+    saved = j.loads(media.db.execute("SELECT body FROM media_items").fetchone()[0])
+    assert saved["series"] == "The X Files" and "tmdb_id" not in saved
+    assert saved["release"] == "The X-Files - le film S01E01.mkv"
