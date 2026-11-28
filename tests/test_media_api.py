@@ -646,3 +646,32 @@ def test_a_series_folder_renamed_by_the_app_renames_the_series_in_medias(tmp_pat
     media.follow(root / "The X-Files - le film (1993)", root / "The X-Files (1993)")
     saved = j.loads(media.db.execute("SELECT body FROM media_items").fetchone()[0])
     assert saved["series"] == "The X-Files"
+
+
+def test_a_films_poster_and_synopsis_leave_a_series_episode():
+    """The X Files' episodes kept the 1998 film's poster and synopsis after their name was
+    given back: they go too (#223)."""
+    from torrentlinker.media import MediaLibrary
+
+    film = {"id": "846", "type": "movie", "title": "The X-Files : le film",
+            "overview": "Pour le grand écran.", "posterUrl": "https://p/x.jpg"}  # fmt: skip
+    body = {"series": "The X-Files", "description": film["overview"], "genre": "Thriller",
+            "remote_artwork": film["posterUrl"], "artwork": "asset:1"}  # fmt: skip
+    assert MediaLibrary._strip_record(body, film)
+    assert body["description"] == "" and body["remote_artwork"] == "" and body["artwork"] == ""
+    assert "genre" not in body
+    other = {"series": "Lost", "description": "Its own.", "remote_artwork": "https://p/lost.jpg"}
+    assert not MediaLibrary._strip_record(other, film)
+
+
+def test_an_upgrade_whose_library_film_was_renamed_still_gets_a_poster():
+    """The tracker list keeps the library film's id; renamed since, that id is gone: the
+    release's own poster shows instead of nothing (#223)."""
+    from torrentlinker.media_tracker import TrackerRows
+
+    class Library(TrackerRows):
+        def artwork(self, client_id, identifier):
+            raise ValueError("Media item is unavailable. Refresh the media library.")
+
+    entry = {"library_id": "gone", "facts": {"poster_url": "http://elsewhere/p.jpg"}}
+    assert Library.tracker_artwork(Library.__new__(Library), "default", "h", entry) is None

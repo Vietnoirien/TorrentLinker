@@ -457,7 +457,12 @@ class TrackerRows:
         """An upgrade shows the library film's poster; a new film its c411 poster, once."""
         entry = entry if entry is not None else self.tracker_entry(client_id, infohash)
         if entry.get("library_id"):
-            return self.artwork(client_id, entry["library_id"])  # type: ignore[attr-defined]
+            try:  # the library film's own poster, while it is where the list last saw it
+                found = self.artwork(client_id, entry["library_id"])  # type: ignore[attr-defined]
+            except (KeyError, ValueError, LookupError):
+                found = None  # renamed or moved since: its id changed, the release's poster shows
+            if found:
+                return found
         poster = (entry.get("facts") or {}).get("poster_url") or ""
         if not poster.startswith("https://image.tmdb.org/"):
             return None

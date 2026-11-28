@@ -1004,8 +1004,26 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             ).fetchall()
         downloads = self._release_hashes(setup, observed)
         wanted: dict[tuple[str, str, bool], list[tuple[str, dict, str]]] = {}
+        with self.lock:
+            films = {}
+            for (saved,) in self.db.execute(
+                "SELECT body FROM media_options WHERE key LIKE 'c411-details:%'"
+            ):
+                record = json.loads(saved)
+                if str(record.get("type") or "").lower() == "movie" and record.get("posterUrl"):
+                    films[record["posterUrl"]] = record
         for row in rows:
             body = json.loads(row["body"])
+            film = films.get(body.get("remote_artwork") or "")
+            if body.get("kind") == "video" and body.get("series") and film:
+                # A series' episode wearing a film's poster and synopsis (written before a
+                # film's record was refused for a series): they go.
+                if self._strip_record(body, film):
+                    with self.lock, self.db:
+                        self.db.execute(
+                            "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                            (json.dumps(body), client_id, row["id"]),
+                        )
             if body.get("kind") == "video" and body.get("series") and body.get("release_details"):
                 # Stamped before a film's record was refused for a series' episode: the cached
                 # record says so, without asking c411 again.
@@ -1113,6 +1131,26 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         (json.dumps(body), client_id, row["id"]),
                     )
 
+    @staticmethod
+    def _strip_record(body: dict, details: dict) -> bool:
+        """Remove from a series' episode what a film's record wrote into it (synopsis, poster,
+        genre, cast…): the series shows its own, or none. True when something was removed."""
+        said = {
+            "description": details.get("overview"), "remote_artwork": details.get("posterUrl"),
+            "tagline": details.get("tagline"), "original_title": details.get("originalTitle"),
+        }  # fmt: skip
+        changed = False
+        for field, value in said.items():
+            if value and body.get(field) and str(body[field]).strip() == str(value).strip():
+                if field == "remote_artwork":
+                    body["artwork"] = ""  # the poster downloaded from it
+                body[field] = ""
+                changed = True
+        if changed:
+            for field in ("genre", "director", "actors", "rating"):
+                body.pop(field, None)
+        return changed
+
     def _unstain(self, client_id: str, identifier: str, body: dict, torrent: str) -> None:
         release = str(body["release_details"])
         with self.lock:
@@ -1155,6 +1193,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 if body.get("tmdb_id") == text("id", 40):
                     body.pop("tmdb_id")
                 body.pop("release_details")
+                MediaLibrary._strip_record(body, details)
             return
         body["release_details"] = release
         body["anime"] = is_anime_details(details)

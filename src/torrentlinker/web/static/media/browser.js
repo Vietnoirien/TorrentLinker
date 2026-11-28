@@ -118,6 +118,12 @@ async function mediaRenderEpisodes(row) {
   // A redraw of the same series keeps where its episodes were scrolled to.
   const previousScroll=root.dataset.owner===row.id?root.querySelector(".media-episode-track")?.scrollLeft||0:0;
   const episodes = detail.episodes || [];
+  // A long series comes in pages (The X Files: 218 episodes): its last seasons too.
+  for (let next = detail.episodes_next_offset, more = detail.episodes_has_more; more;) {
+    const page = await api(`media/items/${encodeURIComponent(row.id)}?${mediaQuery({episodes_offset: next, limit: 200})}`);
+    if (media.featureId !== row.id || version!==media.request) return;
+    episodes.push(...(page.episodes || [])); next = page.episodes_next_offset; more = page.episodes_has_more && (page.episodes || []).length > 0;
+  }
   root.hidden = !episodes.length; root.replaceChildren();root.dataset.owner=row.id;
   if (!episodes.length) return;
   const header = element("div", undefined, "media-episodes-header"), list = element("div", undefined, "media-row-track media-episode-track");
