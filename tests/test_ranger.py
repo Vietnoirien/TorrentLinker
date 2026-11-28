@@ -1124,14 +1124,3 @@ def test_a_renamed_torrent_read_without_its_files_is_found_by_its_content_path(t
     )  # fmt: skip
     seeds = seeds_of([("c", "qBittorrent", torrent)])
     assert [info["hash"] for _, info in seeds_under(films / "Nope (2022)", seeds)] == ["a" * 40]
-
-
-def test_medias_reads_the_libraries_again_once_a_batch_ranged_something(world: World):
-    world.organise()
-    called: list[bool] = []
-    world.queue.after = lambda: called.append(True)
-    alien = next(i for i in world.board.items(str(world.old)) if i.name.startswith("Alien"))
-    world.queue.enqueue(
-        "Ranger", "owner", [{"top": alien.path, "prov": str(world.old), "kind": "film"}]
-    )
-    assert called == [True]

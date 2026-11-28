@@ -466,6 +466,17 @@ class Tasks:
         return free_name(target.parent, target.name)
 
     def _transfer(self, kind: str, source: Path, target: Path, item, cancelled) -> None:
+        self._transfer_files(kind, source, target, item, cancelled)
+        if kind != "copy" and item.get("verified"):
+            # Every move and rename, free or seeded, file or folder, is told once: what keeps
+            # track of paths (settings, grants, Médias) follows it without reading the disk.
+            final = Path(item.get("final") or target)
+            try:
+                self.followed(source, final)
+            except Exception:  # noqa: BLE001 - the files moved; a stale index is read again later
+                logger.warning("Could not follow %s to %s.", source, final, exc_info=True)
+
+    def _transfer_files(self, kind: str, source: Path, target: Path, item, cancelled) -> None:
         if kind != "copy" and (seeds := self.seeds(source)):
             return self._seeded(kind, source, target, seeds, item, cancelled)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -474,16 +485,12 @@ class Tasks:
             os.rename(source, target)
             if kind == "rename":
                 self._prune(source.parent, target)
-            if target.is_dir():
-                self.followed(source, target)
             item.update(verified=target.exists() and not source.exists(), final=str(target),
                         undo={"rename": [str(target), str(source)]}, note="instantané")  # fmt: skip
             return
         self._copy(source, target, item, cancelled)
         item.update(final=str(target), verified=True)
         if kind == "move":  # copied and verified: only now does the source go to its trash
-            if target.is_dir():
-                self.followed(source, target)
             try:
                 stored = self.storage.trash(source, "system", "Déplacé vers un autre disque")
             except StorageError as error:

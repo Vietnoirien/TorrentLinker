@@ -360,3 +360,12 @@ def test_a_seeded_move_across_disks_copies_verifies_repoints_then_trashes_the_so
     assert not (root / "Films" / "Dune.mkv").exists()  # in the trash
     assert ("repoint", "a" * 40, str(root / "Downloads")) in client.calls
     assert client.calls[-1] == ("start", "a" * 40)  # seeding again, whatever happened
+
+
+def test_every_move_and_rename_is_told_once_seeded_or_free_file_or_folder(world):
+    """What keeps track of paths (Médias) hears of each one, never reading the disk (#223)."""
+    root, storage, tasks, client = seeded_world(world)
+    heard: list = []
+    tasks.followed = lambda old, new: heard.append((old, new))
+    one(tasks, "rename", root / "Films" / "Dune.mkv", root / "Films" / "Dune (2021).mkv")
+    assert heard == [(root / "Films" / "Dune.mkv", root / "Films" / "Dune (2021).mkv")]

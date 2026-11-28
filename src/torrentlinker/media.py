@@ -124,6 +124,21 @@ def identity(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:32]
 
 
+def _rebased(value: Any, old: Path, new: Path) -> Any:
+    """Every path in a stored body that is `old` or under it, set under `new`."""
+    if isinstance(value, dict):
+        return {k: _rebased(v, old, new) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rebased(v, old, new) for v in value]
+    if isinstance(value, str) and value.startswith(str(old)):
+        here = Path(value)
+        if here == old:
+            return str(new)
+        if here.is_relative_to(old):
+            return str(new / here.relative_to(old))
+    return value
+
+
 def bounded_number(value, maximum=8640000):
     number = float(value)
     if not math.isfinite(number) or not 0 <= number <= maximum:
@@ -508,6 +523,105 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             return target.setup.client().files(torrent.hash)
         except Exception:
             return {}
+
+    def follow(self, old: Path, new: Path) -> int:
+        """The app moved or renamed `old` to `new` (a file or a folder): Médias follows it
+        without reading the disk again. Each item at or under `old` keeps its facts, its
+        progress and its playlists under its new path; a path its facts hold (a subtitle
+        renamed beside its video) follows too. A video Médias did not know yet that landed in
+        a Library Folder is read alone. Returns the items followed or added."""
+        old, new = Path(old), Path(new)
+        escaped = json.dumps(str(old))[1:-1]
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM media_items WHERE path=? OR substr(path, 1, ?)=? OR instr(body, ?)",
+                (str(old), len(str(old)) + 1, str(old) + "/", escaped),
+            ).fetchall()
+        followed = 0
+        for row in rows:
+            body = _rebased(json.loads(row["body"]), old, new)
+            here = Path(row["path"])
+            if here == old or here.is_relative_to(old):
+                there = new if here == old else new / here.relative_to(old)
+                folder = self._library_folder(row["client"], there)
+                with self.lock, self.db:
+                    self.db.execute(
+                        "DELETE FROM media_items WHERE client=? AND id=?",
+                        (row["client"], row["id"]),
+                    )
+                    if folder is None:  # it left the libraries
+                        continue
+                    new_id = identity(str(there))
+                    if body.get("content_id") == identity(str(here)):
+                        body["content_id"] = new_id
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)",
+                        (new_id, row["client"], str(there), folder, row["size"],
+                         row["modified"], row["added"], json.dumps(body)),
+                    )  # fmt: skip
+                    self._carry(row["client"], row["id"], new_id)
+                followed += 1
+            else:
+                with self.lock, self.db:
+                    self.db.execute(
+                        "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                        (json.dumps(body), row["client"], row["id"]),
+                    )
+        if not any(Path(r["path"]) == old or Path(r["path"]).is_relative_to(old) for r in rows):
+            followed += self._read_new(new)
+        return followed
+
+    def _library_folder(self, client_id: str, path: Path) -> str | None:
+        for folder in self.setup(client_id).settings.library_folders:
+            base = folder.path.absolute()
+            if path.absolute().is_relative_to(base):
+                return str(base)
+        return None
+
+    def _carry(self, client_id: str, old_id: str, new_id: str) -> None:
+        """Progress and playlists of an item follow it to its new id (lock held)."""
+        if old_id == new_id:
+            return
+        self.db.execute(
+            "UPDATE OR REPLACE media_progress SET item=? WHERE client=? AND item=?",
+            (new_id, client_id, old_id),
+        )
+        for row in self.db.execute(
+            "SELECT id, items FROM media_playlists WHERE client=?", (client_id,)
+        ).fetchall():
+            items = json.loads(row["items"])
+            if old_id in items:
+                swapped = list(dict.fromkeys(new_id if i == old_id else i for i in items))
+                self.db.execute(
+                    "UPDATE media_playlists SET items=? WHERE id=?",
+                    (json.dumps(swapped), row["id"]),
+                )
+
+    def _read_new(self, new: Path) -> int:
+        """Read the videos at `new` alone, for each client whose Library Folders hold it."""
+        with self.lock:
+            clients = [r[0] for r in self.db.execute("SELECT DISTINCT client FROM media_items")]
+        files = [new] if new.is_file() else sorted(p for p in new.rglob("*") if p.is_file())
+        added = 0
+        for client_id in clients:
+            folder = self._library_folder(client_id, new)
+            if folder is None:
+                continue
+            for path in files:
+                extension = path.suffix.lower()
+                if extension not in VIDEO | AUDIO or path.is_symlink():
+                    continue
+                stat = path.stat()
+                body = self.inspect(path, extension, client_id, folder)
+                body["missing"], body["incomplete"] = False, False
+                with self.lock, self.db:
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)",
+                        (identity(str(path)), client_id, str(path), folder, stat.st_size,
+                         stat.st_mtime_ns, time.time(), json.dumps(body)),
+                    )  # fmt: skip
+                added += 1
+        return added
 
     def scan(self, client_id, stop, progress):
         setup = self.setup(client_id)

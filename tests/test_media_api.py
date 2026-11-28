@@ -1,5 +1,6 @@
 """Media behavior through authenticated owner APIs and generated local fixtures."""
 
+import json
 import shutil
 import time
 from pathlib import Path
@@ -511,3 +512,53 @@ def test_a_replaced_library_folder_leaves_the_index_and_its_watch_state_follows(
             "SELECT item, position FROM media_progress"
         ).fetchall()
         assert (item, position) == (new_id, 50)
+
+
+def test_a_move_the_app_makes_is_followed_without_reading_the_disk_again(tmp_path, monkeypatch):
+    """Ranger renames a folder: its items keep their facts, progress and playlists under the
+    new path, no file is read again; a file arriving from outside the libraries is read
+    alone (#223)."""
+    app, root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    album = root / "Album"
+    album.mkdir()
+    shutil.move(str(root / "track.flac"), album / "track.flac")
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        [(old_id, body)] = media.db.execute("SELECT id, body FROM media_items").fetchall()
+        with media.lock, media.db:
+            media.db.execute(
+                "INSERT INTO media_progress (client, item, position, duration, watched)"
+                " VALUES ('default', ?, 50, 100, 0)",
+                (old_id,),
+            )
+            media.db.execute(
+                "INSERT INTO media_playlists (id, client, name, items) VALUES ('p', 'default',"
+                " 'Mine', ?)",
+                (f'["{old_id}"]',),
+            )
+        read: list = []
+        inspect = media.inspect
+        monkeypatch.setattr(media, "inspect", lambda *a: read.append(a) or inspect(*a))
+        (root / "Album").rename(root / "Album (2026)")
+        assert media.follow(root / "Album", root / "Album (2026)") == 1
+        [(path, new_id, new_body)] = media.db.execute(
+            "SELECT path, id, body FROM media_items"
+        ).fetchall()
+        assert path == str(root / "Album (2026)" / "track.flac") and read == []
+        assert json.loads(new_body)["title"] == json.loads(body)["title"]
+        assert [tuple(r) for r in media.db.execute("SELECT item FROM media_progress")] == [
+            (new_id,)
+        ]
+        assert json.loads(media.db.execute("SELECT items FROM media_playlists").fetchone()[0]) == [
+            new_id
+        ]
+        outside = tmp_path / "downloads" / "new.flac"
+        outside.parent.mkdir()
+        shutil.copy(root / "Album (2026)" / "track.flac", outside)
+        landed = root / "new.flac"
+        outside.rename(landed)
+        assert media.follow(outside, landed) == 1  # read alone
+        assert len(read) == 1
+        assert media.db.execute("SELECT COUNT(*) FROM media_items").fetchone()[0] == 2
