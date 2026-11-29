@@ -1280,6 +1280,9 @@ def test_cinematic_home_keeps_the_banner_and_menu_pinned_while_rows_scroll(tmp_p
                 f for f in page.frames if f.url.endswith("/media/view.html") or "media" in f.url
             )
             track = media_locator(page, ".media-row-track").first
+            # The scan publishes partial shelves. Wait for enough cards to overflow
+            # the 1280px viewport before exercising horizontal wheel navigation.
+            expect(track.locator(".media-row-card").nth(9)).to_be_attached(timeout=15000)
             assert track.evaluate("node => node.scrollWidth > node.clientWidth")
             # The wheel over a row scrolls the row, not the page.
             track.hover()
