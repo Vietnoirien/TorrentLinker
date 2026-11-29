@@ -29,7 +29,7 @@ function reviewState(row) {
       loading: true,
       message: "",
       provenance: null,
-      evidence: null,
+      evidence: null, // Local Item measurements survive Candidate list refreshes.
       details: new Map(),
       pending: new Set(),
       signature: candidateSignature(row),
@@ -45,7 +45,6 @@ function reviewState(row) {
     candidateReview.signature = signature;
     const state = candidateReview;
     state.provenance = null;
-    state.evidence = null;
     state.details.clear();
     queueMicrotask(async () => {
       await reviewRequest(state, "review");
