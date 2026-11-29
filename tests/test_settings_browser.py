@@ -147,9 +147,9 @@ def test_connection_drafts_survive_section_changes_and_failed_save(
                         page.wait_for_timeout(20)
                     assert pending
                     stale_save.evaluate("button => button.click()")
-                    expect(panel.locator("#settings-error")).to_contain_text(
-                        "Wait for the selected client"
-                    )
+                    expect(
+                        panel.get_by_role("alert").filter(has_text="Wait for the selected client")
+                    ).to_be_visible()
                     assert setup.settings.profile(second).name == "Seedbox"
                     pending[0][0].fulfill(response=pending[0][1])
                     expect(panel.get_by_label("Client name", exact=True)).to_have_value("Seedbox")

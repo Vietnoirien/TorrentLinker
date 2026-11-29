@@ -71,9 +71,9 @@ def test_rss_preview_sidebar_unread_and_saved_selection(tmp_path):
             expect(page.frame_locator("#feeds-frame").locator("#feeds-sidebar")).to_contain_text(
                 "Films"
             )
-            expect(
-                page.frame_locator("#feeds-frame").locator("#feeds-sidebar .feed-row-badge").nth(1)
-            ).to_have_text("1")
+            badge = films.locator(".feed-row-badge")
+            expect(badge).to_have_text("2")
+            expect(badge).to_have_attribute("title", "1 unread")
             expect(page.frame_locator("#feeds-frame").locator("#feeds-actions")).to_be_hidden()
             row = (
                 page.frame_locator("#feeds-frame")
