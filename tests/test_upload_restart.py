@@ -256,6 +256,7 @@ def test_browser_reconciles_interrupted_upload_only_after_confirmation(tmp_path,
             page.frame_locator("#shell-navigation-frame").locator("#language").select_option("fr")
             shell_navigate(page, "upload")
             frame = page.frame_locator("#upload-frame")
+            expect(frame.locator("#tracking-count")).to_have_text("1")
             frame.locator("[data-tab=tracking]").click()
             expect(frame.locator(".track")).to_contain_text("Envoi lancé · vérifier sur c411")
             store = app.state.agent_service.setup.store

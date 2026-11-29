@@ -31,6 +31,7 @@ function queueControls() {
 async function loadQueue() {
   const value = await request("state");
   queueActive = value.active;
+  showQueueCount(value.rows.length);
   const snapshot = JSON.stringify([value, language]);
   if (snapshot !== queueSnapshot) {
     queueSnapshot = snapshot;
