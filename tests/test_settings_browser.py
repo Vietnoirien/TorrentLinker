@@ -154,6 +154,15 @@ def test_connection_drafts_survive_section_changes_and_failed_save(
                     pending[0][0].fulfill(response=pending[0][1])
                     expect(panel.get_by_label("Client name", exact=True)).to_have_value("Seedbox")
                     page.unroute(pattern, delay_client)
+                    refreshes = []
+
+                    def record_refresh(req):
+                        if req.method == "POST" and req.url.endswith("/api/jobs"):
+                            body = req.post_data_json
+                            if body["kind"] == "refresh":
+                                refreshes.append(body["client_id"])
+
+                    page.on("request", record_refresh)
                     page.frame_locator("#shell-header-frame").locator(
                         "#target-client"
                     ).select_option("default")
@@ -164,6 +173,14 @@ def test_connection_drafts_survive_section_changes_and_failed_save(
                 page.once("dialog", lambda dialog: dialog.accept())
                 card.get_by_role("button", name="Remove client", exact=True).click()
                 expect(panel.locator(".client-card")).to_have_count(1)
+                if configured:
+                    expect(
+                        page.frame_locator("#shell-header-frame").locator("#target-client")
+                    ).to_be_enabled()
+                    assert not refreshes, (
+                        "Switching profiles in Settings must allow immediate edits"
+                    )
+                    page.remove_listener("request", record_refresh)
                 panel.get_by_role("button", name="General", exact=True).click()
                 panel.get_by_label("Theme", exact=True).select_option("light")
                 panel.get_by_label("Media interface", exact=True).select_option("focus")

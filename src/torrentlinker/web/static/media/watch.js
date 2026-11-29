@@ -223,7 +223,7 @@ function watchSetUp() {
   addEventListener("resize", watchReport);
   document.addEventListener("keydown", event => {
     if (!watchPlayback() || event.target.closest?.("input, select, textarea, dialog, [contenteditable]")) return;
-    if (event.key === "Escape" && environment.playback.full) { event.preventDefault(); guard(() => watchSend("fullscreen")); }
+    if (event.key === "Escape" && environment.mode !== "web" && environment.playback.full) { event.preventDefault(); guard(() => watchSend("fullscreen")); }
     else if (event.key === "f" || event.key === "F") { event.preventDefault(); guard(() => watchSend("fullscreen")); }
     else if (event.key === " " && !event.target.closest?.("button")) { event.preventDefault(); watchReveal(); guard(() => watchSend("toggle")); }
     else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {

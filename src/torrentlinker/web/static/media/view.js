@@ -91,9 +91,12 @@ document.addEventListener("keydown",event=>{
 });
 
 document.addEventListener("keydown", event => {
-  if (event.key !== "Escape" || $("media-details").open || environment.playback?.full) return;
-  if (environment.mode === "web") guard(() => host("exit-center"));
-  else if (environment.center_mode) guard(() => host("center"));
+  if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
+  if (environment.mode === "web") {
+    if (!event.repeat) guard(() => host("escape-fullscreen"));
+  } else if (!environment.playback?.full && environment.center_mode) {
+    guard(() => host("center"));
+  }
 });
 
 // Extra navigation stays accessible without filling the theatre bar.

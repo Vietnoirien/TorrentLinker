@@ -494,11 +494,14 @@ document.addEventListener("fullscreenchange", () => {
   if (!document.fullscreenElement) { document.body.classList.remove("media-player-full"); media.fullOwned = false; mediaCenterAppearance(false); }
   mediaPlayerEnvironment();
 });
+async function mediaEscapeFullscreen() {
+  if (mediaFull()) await mediaLeaveFull();
+  else if (document.body.classList.contains("media-center-mode") ||
+           document.fullscreenElement === document.documentElement) await mediaExitCenter();
+}
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && mediaFull()) {
-    guard(mediaLeaveFull);
-  } else if (event.key === "Escape" && document.body.classList.contains("media-center-mode")) {
-    guard(mediaExitCenter);
+  if (event.key === "Escape" && !event.repeat && !document.querySelector("dialog[open]")) {
+    guard(mediaEscapeFullscreen);
   }
 });
 mediaSetLayout(media.layout);

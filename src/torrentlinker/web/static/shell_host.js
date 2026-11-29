@@ -181,7 +181,7 @@ async function shellSelectClient(identifier) {
     if (
       generation === shellState.clientGeneration &&
       state.setup.configured &&
-      state.view !== "media"
+      !["media", "setup"].includes(state.view)
     )
       await job(
         { kind: "refresh" },

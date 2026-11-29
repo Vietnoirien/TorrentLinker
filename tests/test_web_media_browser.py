@@ -596,6 +596,20 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             )
             player_action(page, "#media-fullscreen")
             page.wait_for_function("() => document.fullscreenElement !== null")
+            # Escape can arrive before the panel receives the host's fullscreen update.
+            # The button keeps keyboard focus inside the embedded media controls.
+            media_locator(page, "#watch-full").evaluate("""node => {
+                const latest = environment;
+                environment = {...latest, playback: {...latest.playback, full: false}};
+                try {
+                    node.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+                } finally {
+                    environment = latest;
+                }
+            }""")
+            page.wait_for_function("() => document.fullscreenElement === null", timeout=3000)
+            player_action(page, "#media-fullscreen")
+            page.wait_for_function("() => document.fullscreenElement !== null")
             page.keyboard.press("Escape")
             page.wait_for_function("() => document.fullscreenElement === null", timeout=3000)
             expect(media_locator(page, "#view-media")).to_have_attribute("data-full", "false")
