@@ -149,3 +149,67 @@ def test_anime_series_are_listed_only_in_the_anime_tab_under_the_anime_permissio
     member(app, "ser", Permission.SERIES, Permission.REQUEST)
     assert sign_in(browser, "ser").status_code == 200
     assert browser.get("/api/media/tracker-series/tv-209867").status_code == 403
+
+
+def test_shared_integrale_preview_claim_and_retry_on_original_client(server, monkeypatch):
+    app, browser = server
+    media = app.state.agent_service.media
+    with media.lock, media.db:
+        add(media.db, 4, "Severance.Integrale", "complete", [1, 2], size=20 * GB)
+    media._series_changed()
+    lea(app, browser)
+    made = browser.post("/api/requests/series", json={"series": "tv-95396", "seasons": [1, 2]})
+    ids = [r["id"] for r in made.json()["requests"]]
+    browser.cookies.clear()
+    login(browser)
+    setup = media.agent.setup
+    other = setup.settings.add_client("Second client").id
+    review = browser.get("/api/requests/review", params={"client_id": other}).json()
+    row = review["requests"][0]
+    pack = next(r for r in row["releases"] if r["kind"] == "integrale")
+    assert set(pack["covered_request_ids"]) == set(ids)
+    assert pack["torrent_note"] is not None and pack["estimated_zen_per_day"] is not None
+    assert row["catalogue"]["title"] == "Severance"
+
+    sends = []
+
+    def send(infohash, client, destination):
+        sends.append((infohash, client))
+        if len(sends) == 1:
+            raise ValueError("Connection lost")
+
+    monkeypatch.setattr(app.state.request_approval, "send", send)
+    path = f"/api/requests/{ids[0]}"
+    assert browser.post(path + "/accept", json={"infohash": f"{3:040x}"}).status_code == 409
+    assert (
+        browser.post(
+            path + "/accept", json={"infohash": pack["hash"], "covered_request_ids": [ids[0]]}
+        ).status_code
+        == 409
+    )
+    result = browser.post(
+        path + "/accept",
+        json={
+            "client_id": other,
+            "infohash": pack["hash"],
+            "covered_request_ids": ids,
+        },
+    )
+    assert result.json()["state"] == "send_failed"
+    assert all(app.state.requests.get(i)["size"] == 10 * GB for i in ids)
+    assert browser.post(path + "/retry", json={"client_id": "default"}).status_code == 409
+    assert browser.post(path + "/retry", json={}).json()["state"] == "sent"
+    assert all(app.state.requests.get(i)["state"] == "sent" for i in ids)
+    assert sends == [(pack["hash"], other)] * 2
+
+
+def test_single_season_can_request_the_only_covering_integrale(server):
+    app, browser = server
+    media = app.state.agent_service.media
+    with media.lock, media.db:
+        media.db.execute("DELETE FROM series_release")
+        add(media.db, 8, "Severance.Integrale", "complete", [1, 2, 3], size=50 * GB)
+    media._series_changed()
+    lea(app, browser)
+    made = browser.post("/api/requests/series", json={"series": "tv-95396", "seasons": [1]})
+    assert made.status_code == 200 and made.json()["requests"][0]["size"] == 50 * GB

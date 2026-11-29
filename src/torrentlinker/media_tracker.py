@@ -515,7 +515,7 @@ class TrackerRows:
 
         best = self.tracker_entry(client_id, infohash)["release"]
         category = best.get("category")
-        if setup.download_folder(category) is None:
+        if folder is None and setup.download_folder(category) is None:
             raise ValueError(
                 "Choose a Download Folder for this category in Settings before queueing."
             )
@@ -536,7 +536,7 @@ class TrackerRows:
             candidate,
             folder or setup.verified_download_folder(category),
         )
-        return {"queued": bool(added), "title": best["name"]}
+        return {"queued": bool(added), "title": best["name"], "tracker": site}
 
     def tracker_download(
         self, client_id, setup, infohash: str, folder: Path | None = None

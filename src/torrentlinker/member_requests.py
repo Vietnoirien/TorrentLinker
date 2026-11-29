@@ -103,7 +103,14 @@ class Requests:
                 )
                 self.db.execute("UPDATE requests SET origin_kind=kind")
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(requests)")}
-            for name, kind in (("film", "TEXT"), ("quoted", "INTEGER"), ("chosen_size", "INTEGER")):
+            for name, kind in (
+                ("film", "TEXT"),
+                ("quoted", "INTEGER"),
+                ("chosen_size", "INTEGER"),
+                ("client_id", "TEXT"),
+                ("destination", "TEXT"),
+                ("send_group", "TEXT"),
+            ):
                 if name not in columns:
                     self.db.execute(f"ALTER TABLE requests ADD COLUMN {name} {kind}")
             self.db.execute("CREATE INDEX IF NOT EXISTS requests_film ON requests(film, state)")
@@ -242,8 +249,8 @@ class Requests:
             return [row]
         return self.db.execute(
             "SELECT * FROM requests WHERE film=? AND state=? AND infohash IS ? "
-            "ORDER BY created, id",
-            (row["film"], row["state"], row["infohash"]),
+            "AND send_group IS ? ORDER BY created, id",
+            (row["film"], row["state"], row["infohash"], row["send_group"]),
         ).fetchall()
 
     def link_films(self, resolve: Callable[[str], str]) -> None:
@@ -325,36 +332,39 @@ class Requests:
     ) -> None:
         """Change a Request's state and note it in its timeline. A change the Member did not
         make is new to them until they have seen it."""
+        with self.lock, self.db:
+            self._move(identifier, state, actor, note, now)
+
+    def _move(self, identifier, state, actor, note="", now=None):
         if state not in STATES:
             raise ValueError(f"Unknown Request state: {state}")
         now = time.time() if now is None else now
-        with self.lock, self.db:
-            row = self.db.execute(
-                "SELECT account, accepted FROM requests WHERE id=?", (identifier,)
-            ).fetchone()
-            if row is None:
-                raise KeyError(identifier)
-            answered = actor != row["account"]
-            self.db.execute(
-                "UPDATE requests SET state=?, updated=?, seen=?, accepted=?, "
-                "answered_by=CASE WHEN ? THEN ? ELSE answered_by END, "
-                "answer=CASE WHEN ? THEN ? ELSE answer END WHERE id=?",
-                (
-                    state,
-                    now,
-                    int(not answered),
-                    row["accepted"] if row["accepted"] or state not in ACCEPTED else now,
-                    answered and actor != "",
-                    actor,
-                    answered and bool(note),
-                    note,
-                    identifier,
-                ),
-            )
-            self.db.execute(
-                "INSERT INTO request_events VALUES (?,?,?,?,?)",
-                (identifier, now, state, actor, note),
-            )
+        row = self.db.execute(
+            "SELECT account, accepted FROM requests WHERE id=?", (identifier,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(identifier)
+        answered = actor != row["account"]
+        self.db.execute(
+            "UPDATE requests SET state=?, updated=?, seen=?, accepted=?, "
+            "answered_by=CASE WHEN ? THEN ? ELSE answered_by END, "
+            "answer=CASE WHEN ? THEN ? ELSE answer END WHERE id=?",
+            (
+                state,
+                now,
+                int(not answered),
+                row["accepted"] if row["accepted"] or state not in ACCEPTED else now,
+                answered and actor != "",
+                actor,
+                answered and bool(note),
+                note,
+                identifier,
+            ),
+        )
+        self.db.execute(
+            "INSERT INTO request_events VALUES (?,?,?,?,?)",
+            (identifier, now, state, actor, note),
+        )
 
     def review(self, group: bool = True) -> list[dict]:
         """Approvers see all Requests, their requesters, quotas and event history. Members
@@ -367,7 +377,7 @@ class Requests:
             entries: dict[tuple, dict] = {}
             for row in rows:
                 key = (
-                    (row["film"], row["state"], row["infohash"])
+                    (row["film"], row["state"], row["infohash"], row["send_group"])
                     if group and row["film"]
                     else (row["id"],)
                 )
@@ -380,6 +390,8 @@ class Requests:
                     continue
                 entries[key] = {
                     **self._public(row),
+                    "client_id": row["client_id"] or "",
+                    "destination": row["destination"] or "",
                     "account": row["account"],
                     "requester": self.accounts.display_name(row["account"]),
                     "requesters": [self.accounts.display_name(row["account"])],
@@ -423,6 +435,9 @@ class Requests:
         *,
         release: Release | None = None,
         note: str = "",
+        client_id: str = "",
+        destination: str = "",
+        covered_ids: tuple[str, ...] = (),
         retry: bool = False,
         refuse: bool = False,
     ) -> dict:
@@ -440,10 +455,28 @@ class Requests:
             if row["state"] != expected:
                 raise ValueError("This Request has already been answered or is being sent.")
             group = self._group(row)
+            groups = [group]
+            if retry and row["send_group"]:
+                group = self.db.execute(
+                    "SELECT * FROM requests WHERE send_group=? AND state=?",
+                    (row["send_group"], expected),
+                ).fetchall()
+            elif covered_ids and not refuse:
+                films = {row["film"]}
+                for other_id in covered_ids:
+                    other = self.db.execute(
+                        "SELECT * FROM requests WHERE id=?", (other_id,)
+                    ).fetchone()
+                    if not other or other["state"] != expected:
+                        raise ValueError("The covered season requests changed. Refresh the review.")
+                    if other["film"] not in films:
+                        groups.append(self._group(other))
+                        films.add(other["film"])
+                group = [member for season in groups for member in season]
             said = {member["id"]: note for member in group}
             if refuse:
                 for member in group:
-                    self.move(member["id"], "refused", actor, note)
+                    self._move(member["id"], "refused", actor, note)
             else:
                 if release is None:
                     if not row["infohash"]:
@@ -455,11 +488,16 @@ class Requests:
                         row["title"],
                         row["year"],
                     )
-                quoted = row["quoted"]
-                charged = release.size if quoted is None else min(quoted, release.size)
-                share = -(-charged // len(group))
+                group_size = -(-release.size // len(groups))
+                shares = {}
+                for season in groups:
+                    quoted = season[0]["quoted"]
+                    charged = group_size if quoted is None else min(quoted, group_size)
+                    shares.update({m["id"]: -(-charged // len(season)) for m in season})
+                batch = row["send_group"] if retry else identifier
                 start, _ = week(time.time())
                 for member in group:
+                    share = member["size"] if retry else shares[member["id"]]
                     # The pending Request already reserves its original count and size.
                     owner = member["account"] == OWNER
                     caps = Caps() if owner else self.accounts.caps(member["account"])
@@ -480,18 +518,22 @@ class Requests:
                         ).strip()
                     self.db.execute(
                         "UPDATE requests SET kind='request',infohash=?,release=?,size=?,"
-                        "chosen_size=?,title=?,year=? WHERE id=?",
+                        "chosen_size=?,title=?,year=?,client_id=?,destination=?,send_group=? "
+                        "WHERE id=?",
                         (
                             release.infohash,
                             release.name,
                             share,
                             release.size,
-                            release.title,
+                            member["title"] if covered_ids or retry else release.title,
                             release.year,
+                            client_id or member["client_id"],
+                            destination or member["destination"],
+                            batch or identifier,
                             member["id"],
                         ),
                     )
-                    self.move(member["id"], "accepted", actor, said[member["id"]])
+                    self._move(member["id"], "accepted", actor, said[member["id"]])
             for member in group:
                 self.db.execute(
                     "UPDATE requests SET answered_by=?,answer=?,seen=0 WHERE id=?",
@@ -501,12 +543,29 @@ class Requests:
 
     def move_group(self, identifier: str, state: str, actor: str, note: str = "") -> None:
         """Move the Request and every Member's row answered with it (same film and release)."""
-        with self.lock:
+        with self.lock, self.db:
             row = self.db.execute("SELECT * FROM requests WHERE id=?", (identifier,)).fetchone()
             if row is None:
                 raise KeyError(identifier)
-            for member in self._group(row):
-                self.move(member["id"], state, actor, note)
+            group = (
+                self.db.execute(
+                    "SELECT * FROM requests WHERE send_group=? AND state=?",
+                    (row["send_group"], row["state"]),
+                ).fetchall()
+                if row["send_group"]
+                else self._group(row)
+            )
+            for member in group:
+                self._move(member["id"], state, actor, note)
+
+    def send_target(self, identifier):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT client_id,destination FROM requests WHERE id=?", (identifier,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(identifier)
+        return row[0] or "", row[1] or ""
 
     def cancel(self, account: str, identifier: str) -> dict:
         """The Member cancels their own Request or Wish while it is pending."""

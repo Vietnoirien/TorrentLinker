@@ -104,7 +104,9 @@ def test_client_handoff_requires_receipt(monkeypatch, confirmed):
     )
     media = SimpleNamespace(
         setup=lambda _client: setup,
-        tracker_enqueue=lambda client, setup, infohash: sent.append(infohash),
+        tracker_enqueue=lambda client, setup, infohash: (
+            sent.append(infohash) or {"tracker": "c411"}
+        ),
         agent=SimpleNamespace(
             setup=SimpleNamespace(settings=SimpleNamespace(default_client_id="default")),
             for_client=lambda _client: operations,
@@ -130,6 +132,7 @@ def test_wish_search_caches_authoritative_releases(monkeypatch, query):
 
     import torrentlinker.torrent_search as search
     from torrentlinker.request_approval import RequestApproval
+    from torrentlinker.zen import ZenProfile
 
     @dataclass
     class Facts:
@@ -155,18 +158,27 @@ def test_wish_search_caches_authoritative_releases(monkeypatch, query):
     cache = {}
     setup = SimpleNamespace(
         indexer=lambda: object(),
-        settings=SimpleNamespace(default_client_id="default", release_score={}),
+        settings=SimpleNamespace(default_client_id="default", release_score={}, zen=ZenProfile()),
     )
     media = SimpleNamespace(
         setup=lambda client: setup,
         agent=SimpleNamespace(setup=setup),
         _tracker_cache=lambda client, kind: cache if kind == "tracker-new" else {},
+        tracker_films=lambda *args, **kwargs: {"rows": []},
         _tracker_save=lambda client, kind, key, entry: cache.update({key: entry}),
         _score=lambda *args: {"score": 87},
     )
     choices = RequestApproval(media).choices(query)
     assert seen == [{"name": query, "category": "1"}]
-    assert choices == [{"hash": RELEASE.infohash, "name": RELEASE.name, "size": 100, "score": 87}]
+    [choice] = choices
+    assert (choice["hash"], choice["name"], choice["size"], choice["score"]) == (
+        RELEASE.infohash,
+        RELEASE.name,
+        100,
+        87,
+    )
+    assert choice["torrent_note"] is not None and choice["estimated_zen_per_day"] is not None
+    assert choice["catalogue"]["title"] == "Example"
     assert next(iter(cache.values()))["releases"][0]["category"] == 1
 
 
@@ -207,3 +219,49 @@ def test_restart_requires_retry_and_completed_media_becomes_available(tmp_path):
     approval.refresh(requests)
     assert requests.get(row["id"])["state"] == "available"
     accounts.close()
+
+
+def test_c411_margin_across_clients_distinguishes_unknown_and_zero():
+    from types import SimpleNamespace
+
+    from torrentlinker.request_approval import RequestApproval
+
+    settings = SimpleNamespace(
+        default_client_id="a",
+        client_profiles=[SimpleNamespace(id=k, enabled=True) for k in ("a", "b")],
+    )
+    setup = SimpleNamespace(
+        settings=settings,
+        profile_workspace=lambda: SimpleNamespace(
+            state=lambda: {
+                "api": {"uploaded_actual": 80, "downloaded_actual": 100},
+                "api_stale": True,
+                "api_updated_at": 123,
+            }
+        ),
+    )
+
+    def torrent(site):
+        return SimpleNamespace(
+            hash="a" * 40, size=100, name="Example", progress=0.5, tracker=site, trackers=()
+        )
+
+    rows = {
+        "a": [torrent("https://tr4ker.net/announce")],
+        "b": [torrent("https://tk.c411.tw/announce")],
+    }
+    media = SimpleNamespace(
+        agent=SimpleNamespace(setup=setup),
+        setup=lambda k: SimpleNamespace(
+            client=lambda: SimpleNamespace(torrents=lambda **_: rows[k])
+        ),
+    )
+    approval = RequestApproval(media)
+    margin = approval.margin(0)
+    assert margin["capacity"] == 0 and margin["stale"] and margin["updated_at"] == 123
+    assert margin["downloading"] == 50 and [r["client_id"] for r in margin["transfers"]] == ["b"]
+    rows["a"] = [torrent("")]
+    assert approval.margin(0)["unattributed_bytes"] == 50
+    assert approval.margin(0)["downloading"] is None
+    del rows["a"]
+    assert approval.margin(0)["unavailable_clients"] == ["a"]
