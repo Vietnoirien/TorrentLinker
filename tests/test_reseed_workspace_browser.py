@@ -216,8 +216,27 @@ def test_shared_list_expands_packs_filters_children_and_combines_without_copying
             frame.get_by_label("Select Show.S01E02.mkv", exact=True).check()
             frame.get_by_role("button", name="Combine selection", exact=True).click()
             frame.get_by_label("Group name").fill("My series")
+            # A poll already sent before submission may return after the group is saved.
+            frame.locator("body").evaluate("""async () => {
+                const transport = await window.reseedTransport;
+                let received;
+                const ready = new Promise(resolve => { received = resolve; });
+                window.reseedTransport = async (action, data) => {
+                    if (action !== "state") return transport(action, data);
+                    window.reseedTransport = transport;
+                    const old = await transport(action, data);
+                    await new Promise(resolve => {
+                        window.releaseOldGroupPoll = resolve;
+                        received();
+                    });
+                    return {...old, progress: {...old.progress, completed: 1}};
+                };
+                refresh();
+                await ready;
+            }""")
             frame.get_by_role("button", name="Create group", exact=True).click()
             expect(frame.locator("#dialog")).not_to_be_visible(timeout=15000)
+            frame.locator("body").evaluate("() => window.releaseOldGroupPoll()")
             expect(frame.locator(".inspector h2")).to_have_text("My series")
             page.reload()
             expect(frame.locator(".torrent").filter(has_text="My series")).to_have_count(1)
