@@ -313,8 +313,12 @@ def test_candidate_inspector_reviews_files_imports_and_rejects_in_place(tmp_path
             frame.get_by_role("tab", name="NFO", exact=True).click()
             expect(frame.locator(".review-content pre")).to_have_text("Fixture NFO <plain>")
             frame.get_by_role("tab", name="Evidence", exact=True).click()
-            expect(frame.locator("#provenance-file")).to_be_enabled()
-            frame.locator("#provenance-file").set_input_files(historical)
+            picker = frame.get_by_role("button", name="Import a historical .torrent")
+            with page.expect_file_chooser() as opened_picker:
+                picker.click()
+            # The periodic refresh can redraw the inspector while the OS picker is open.
+            frame.locator("body").evaluate("() => render()")
+            opened_picker.value.set_files(historical)
             expect(frame.locator(".review-content")).to_contain_text(
                 "Verified association", timeout=15000
             )
