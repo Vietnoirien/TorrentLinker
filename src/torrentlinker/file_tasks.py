@@ -1182,6 +1182,11 @@ class Tasks:
         for path in (item["from"], item.get("final")):
             if path:
                 self._guard(Path(path), allowed)
+        if "ranger_mixed" in action:
+            from torrentlinker import ranger_links
+
+            ranger_links.undo_mixed(self, item, actor, allowed)
+            return str(item["from"])
         if "ranger_steps" in action:
             ranger_undo.reverse(self, action["ranger_steps"], actor, allowed)
             return str(item["from"])
