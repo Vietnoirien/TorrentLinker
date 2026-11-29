@@ -56,7 +56,7 @@ function requestMembers() {
     const text = requestNode("span");
     text.append(requestNode("strong", m.name), requestNode("small", [
       requestRemaining(m.bytes_limit, m.bytes_used, requestBytes),
-      `${requestRemaining(m.count_limit, m.count_used, String)} ${say("requests left", "demandes restantes")}`,
+      `${requestRemaining(m.count_limit, m.count_used, String)} ${say(m.count_limit - m.count_used === 1 ? "request left" : "requests left", m.count_limit - m.count_used === 1 ? "demande restante" : "demandes restantes")}`,
       `${m.pending} ${say("pending", "en attente")}`,
     ].join(" · ")), requestGauge(m.bytes_used, m.bytes_limit));
     card.append(avatar, text); group.append(card);
@@ -75,11 +75,9 @@ async function loadRequests() {
 }
 function renderRequests() {
   const root = $("view-requests"); root.replaceChildren();
-  const header = requestNode("header", undefined, "request-heading");
-  header.append(requestNode("h2", say("Requests", "Demandes")), requestNode("span", (state.setup?.clients || []).find(c => c.id === requestReview.client)?.name || requestReview.client));
   const stats = requestNode("section", undefined, "request-stats"); stats.id = "request-capacity";
   const storage = requestNode("div"); storage.id = "request-storage";
-  root.append(header, stats, storage, requestMembers());
+  root.append(stats, storage, requestMembers());
   const controls = requestNode("div", undefined, "toolbar");
   const search = requestNode("input"); search.type = "search"; search.placeholder = say("Find a title", "Rechercher un titre"); search.value = requestReview.query;
   search.setAttribute("aria-label", search.placeholder);
@@ -113,7 +111,8 @@ function requestInspector(panel, row) {
   const image = requestCover(row); if (image) hero.append(image);
   const text = requestNode("div"), catalogue = row.catalogue || {};
   text.append(requestNode("small", `${row.requester} · ${requestState(row.state)}`), requestNode("h3", [row.title, row.year].filter(Boolean).join(" ")));
-  const meta = [row.year, catalogue.genre, catalogue.age_rating].filter(Boolean).join(" · ");
+  const age = catalogue.age_rating?.rating || (typeof catalogue.age_rating === "string" ? catalogue.age_rating : "");
+  const meta = [catalogue.genre, catalogue.duration && `${catalogue.duration} min`, age].filter(Boolean).join(" · ");
   if (meta) text.append(requestNode("small", meta));
   if (catalogue.description) text.append(requestNode("p", catalogue.description));
   if (row.note) text.append(requestNode("p", row.note));
@@ -203,7 +202,7 @@ function requestInspector(panel, row) {
         if (card.description) info.append(requestNode("p", card.description));
         match.append(info); releases.prepend(match);
       }
-      if (selected) {
+      if (selected && selected.tracker === "c411") {
         const read = requestButton(say("Read the torrent description", "Lire la description du torrent"), e => guard(async () => {
           const result = await api(`requests/releases/${selected.hash}/description?client_id=${encodeURIComponent(requestReview.client)}`);
           if (chosen()?.hash === selected.hash) description.textContent = result.unavailable ? say("Description unavailable.", "Description indisponible.") : result.text;
@@ -227,7 +226,7 @@ function requestInspector(panel, row) {
       requestCapacity(active); requestImpact(impact, active);
       if (accept) accept.disabled = !selected || (seasons.length > 0 && active.length !== seasons.length) ||
         (requestReview.destinationId && (!requestReview.destination || !requestReview.storage)) ||
-        requestDiskImpact(active).some(d => !d.stale && d.free != null && d.bytes != null && d.bytes > d.free);
+        requestDiskImpact(active).some(d => d.stale || d.free == null || d.bytes == null || d.bytes > d.free);
     };
     for (const b of buttons.children) b.disabled = false;
     requestReview.updateImpact();

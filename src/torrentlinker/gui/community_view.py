@@ -191,6 +191,7 @@ class BundledView(QWidget):
                         assets.parent / "panel" / name
                         for name in (
                             "base.css",
+                            "profile-cards.css",
                             "toast.js",
                             "toast.css",
                             "info.js",

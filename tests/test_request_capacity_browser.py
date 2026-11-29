@@ -22,6 +22,12 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
     from playwright.sync_api import expect, sync_playwright
 
     config, setup, _, _ = prepared(tmp_path)
+    movies = setup.download_folder()
+    assert movies is not None
+    archive = movies / "archive"
+    archive.mkdir()
+    setup.settings.download_folders.by_category[7000] = str(archive)
+    setup.settings.capture_client()
     app = create_app(
         config, password="test-password-long", members_enabled=True, service_override=setup
     )
@@ -42,25 +48,29 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
             app.state.requests.ask_film(account, FilmAsk("tmdb-1", "Dune", "2021", 8 * GB))
             app.state.accounts.set_caps(account, Caps(requests_per_week=2, bytes_per_week=6 * GB))
     app.state.request_approval.refresh = lambda requests: None
+    capacity = 3 * GB
     app.state.request_approval.margin = lambda pending, client_id="": {
-        "capacity": 3 * GB,
+        "capacity": capacity,
         "downloading": 0,
         "pending": pending,
         "stale": True,
     }
 
+    stale_disk = False
+    verified = True
+
     def snapshot(client_id="", category=None, destination_id=""):
         disks = [
             {
                 "id": id,
-                "folders": ["/" + id],
+                "folders": [str(movies if id == "movies" else archive)],
                 "available_bytes": free,
                 "total_bytes": 20 * GB,
                 "free_bytes": free,
                 "reserved_bytes": 0,
                 "margin_bytes": 0,
                 "source": "fixture",
-                "stale": False,
+                "stale": stale_disk,
             }
             for id, free in (("movies", 10 * GB), ("archive", 20 * GB))
         ]
@@ -74,7 +84,7 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                     "disk_id": d["id"],
                     "client_path": d["folders"][0],
                     "local_path": d["folders"][0],
-                    "verified": True,
+                    "verified": verified,
                 }
                 for d in disks
             ],
@@ -118,6 +128,7 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                 page.get_by_label("Destination", exact=True).select_option("archive")
                 expect(warnings).to_have_count(0)
                 expect(panel.locator(".request-impact")).to_contain_text("8.0 Go")
+                page.screenshot(path=str(tmp_path / "requests-desktop.png"), full_page=True)
                 page.get_by_role("button", name="Zoe", exact=False).click()
                 expect(page.get_by_text("No Requests here.")).to_be_visible()
                 for name in ("Lea", "Hugo"):
@@ -126,7 +137,10 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                 page.set_viewport_size({"width": 390, "height": 844})
                 expect(page.locator(".request-row")).to_be_visible()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                assert "[object Object]" not in panel.inner_text()
+                page.screenshot(path=str(tmp_path / "requests-mobile.png"), full_page=True)
                 # Match an unquoted Wish and preview an override affecting only its member.
+                capacity = 30 * GB
                 app.state.requests.wish(ids["Zoe"], "Dune")
                 app.state.accounts.set_caps(ids["Zoe"], Caps(bytes_per_week=GB))
                 sent = []
@@ -183,6 +197,16 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                 panel.get_by_role("button", name="Accept", exact=True).click()
                 expect(page.get_by_text("No Requests here.")).to_be_visible()
                 assert len(sent) == 2 and sent[-1][0] == f"{3:040x}"
+                # The same destination can become stale or lose its verified mapping.
+                page.get_by_role("button", name="All members").click()
+                stale_disk = True
+                page.get_by_role("button", name="Refresh", exact=True).click()
+                expect(panel).to_contain_text("A current verified destination is required.")
+                expect(panel.get_by_role("button", name="Accept", exact=True)).to_be_disabled()
+                stale_disk, verified, capacity = False, False, 0
+                page.get_by_role("button", name="Refresh", exact=True).click()
+                expect(page.locator("#request-capacity")).to_contain_text("Capacity 0.0 Go")
+                expect(panel).to_contain_text("Unavailable")
                 assert not errors
                 browser.close()
         finally:

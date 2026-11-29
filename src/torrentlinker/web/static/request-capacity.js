@@ -78,6 +78,7 @@ function requestImpact(panel, selection) {
     const after = free != null && bytes != null ? free - bytes : null;
     const disk = requestStat(say("Destination after acceptance", "Destination après acceptation"), requestBytes(after),
       [...paths, `${say("Selection", "Sélection")} ${requestBytes(bytes)}`, stale && say("Stale", "Ancienne")].filter(Boolean).join(" · "));
+    if (after == null || stale) disk.append(requestNode("small", say("A current verified destination is required.", "Une mesure vérifiée et à jour est requise.")));
     if (after != null && after < 0) disk.classList.add("request-warning");
     panel.append(disk);
   }
@@ -156,10 +157,6 @@ function requestStorageCards(root) {
   detail.replaceChildren();
   if (!s) return;
   const controls = requestNode("div", undefined, "toolbar");
-  const client = requestNode("select"); client.setAttribute("aria-label", say("Target client", "Client cible"));
-  for (const option of s.clients) client.append(new Option(option.name, option.id));
-  client.value = requestReview.client;
-  client.onchange = e => guard(() => shellSelectClient(e.target.value), client);
   const destination = requestNode("select"); destination.setAttribute("aria-label", say("Destination", "Destination"));
   destination.append(new Option(say("Automatic destination", "Destination automatique"), ""));
   for (const d of s.destinations) {
@@ -168,9 +165,10 @@ function requestStorageCards(root) {
   destination.value = requestReview.destinationId || "";
   destination.onchange = () => {
     requestReview.destinationId = destination.value; requestReview.destination = "";
-    requestReview.updateImpact?.();
+    if (requestReview.updateImpact) requestReview.updateImpact();
+    else { void loadRequestStorage(); requestCapacity([]); }
   };
-  if (s.clients.length) controls.append(client);
+
   if (s.destinations.length) controls.append(destination);
   const details = requestNode("details", undefined, "request-disks"); details.open = !!wasOpen;
   details.append(requestNode("summary", say("Disks, folders and transfers", "Disques, dossiers et transferts")));

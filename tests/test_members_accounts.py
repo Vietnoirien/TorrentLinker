@@ -207,6 +207,7 @@ def test_every_existing_route_without_a_declaration_is_the_owners(server):
         "/api/wishes",
         # Approvals, scoped workspaces, private Assistant and notifications.
         "/api/requests/review",
+        "/api/requests/storage-options",
         "/api/requests/releases",
         "/api/requests/{identifier}/accept",
         "/api/requests/{identifier}/resolve",
