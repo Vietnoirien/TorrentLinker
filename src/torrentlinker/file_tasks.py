@@ -671,7 +671,7 @@ class Tasks:
             raise
 
     @staticmethod
-    def _whole_torrent(torrent, source: Path, info, destination: Path | None = None) -> None:
+    def _whole_torrent(torrent, source: Path, info) -> None:
         """Check the client's full file list before acting on an entire registration."""
         from torrentlinker.reseed_links import relative_path
 
@@ -682,10 +682,19 @@ class Tasks:
             file = torrent.save_path / relative
             if not file.is_relative_to(source):
                 raise StorageError(f"{source.name} is part of a torrent: select the whole torrent.")
-            if destination is not None and destination.parent / relative != (
-                destination / file.relative_to(source)
-            ):
-                raise StorageError("The torrent's layout does not fit the selected destination.")
+
+    @staticmethod
+    def _save_for_move(source: Path, target: Path, save: Path) -> Path:
+        """Preserve the paths recorded in the torrent, including series and season folders."""
+        if not source.is_relative_to(save) or source == save:
+            raise StorageError("The torrent's save path does not contain the selected layout.")
+        suffix = source.relative_to(save)
+        if (
+            len(target.parts) <= len(suffix.parts)
+            or target.parts[-len(suffix.parts) :] != suffix.parts
+        ):
+            raise StorageError("The torrent's layout does not fit the selected destination.")
+        return target.parents[len(suffix.parts) - 1]
 
     def _plan_other(self, kind, source: Path, target: Path, primary, member):
         """Where another torrent of the group points after the move: (client, info, folder, the
@@ -703,7 +712,7 @@ class Tasks:
         same = (
             kind == "move" and Path(info["save_path"]) == Path(first["save_path"]) == source.parent
         )
-        self._whole_torrent(torrent, source, info, target if same else None)
+        self._whole_torrent(torrent, source, info)
         if same:
             return client, info, target.parent, None
         root = self.link_root_of(info["client_id"])
@@ -946,23 +955,31 @@ class Tasks:
             raise StorageError(
                 f"A seeded torrent keeps its name: {target.name} is taken. Skip it or replace it."
             )
-        self._whole_torrent(client.torrent(info["hash"], with_files=True), source, info, target)
-        destination, save = target.parent, Path(info["save_path"])
-        destination.mkdir(parents=True, exist_ok=True)
-        if same_device(source, destination):
+        self._whole_torrent(client.torrent(info["hash"], with_files=True), source, info)
+        save = Path(info["save_path"])
+        destination = self._save_for_move(source, target, save)
+        nested = source.parent != save
+        if nested and getattr(client, "set_location", None) is None:
+            raise StorageError(
+                "This client cannot move this nested layout without moving its parent."
+            )
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        same = same_device(source, target.parent)
+        if same or getattr(client, "repoint", None) is None:
             move_torrent(client, info["hash"], destination)
+            if nested or not same:
+                self._recheck(client, info["hash"], source, target, save, destination)
             item.update(
-                final=str(target), verified=target.exists() and not os.path.lexists(source),
+                final=str(target),
+                verified=target.exists() and not os.path.lexists(source),
                 undo={"client": {"id": info["client_id"], "hash": info["hash"], "back": str(save)}},
-                note=f"Déplacé par {info['client']} : instantané, il continue de partager",
-            )  # fmt: skip
-        elif getattr(client, "repoint", None) is None:
-            # The client copies across disks itself; the app rechecks what it wrote.
-            move_torrent(client, info["hash"], destination)
-            self._recheck(client, info["hash"], source, target, save)
-            name = info["client"]
-            item.update(final=str(target), verified=True,
-                        note=f"Copié par {name}, revérifié : il partage depuis ici")  # fmt: skip
+                note=(
+                    f"Déplacé par {info['client']} : il continue de partager"
+                    if same
+                    else f"Copié par {info['client']}, revérifié : il partage depuis ici"
+                ),
+            )
         else:
             self._copy_then_repoint(source, target, info, client, item, cancelled)
         if not item["verified"]:
@@ -980,11 +997,13 @@ class Tasks:
             folder = folder.parent
 
     @staticmethod
-    def _recheck(client, hash: str, source: Path, target: Path, save: Path) -> None:
+    def _recheck(
+        client, hash: str, source: Path, target: Path, save: Path, destination: Path
+    ) -> None:
         from torrentlinker.storage_moves import move_torrent, verify_at
 
         try:
-            verify_at(client, hash, target.parent)
+            verify_at(client, hash, destination)
             if not target.exists() or os.path.lexists(source):
                 raise StorageError(f"The move to {target} was not confirmed on disk.")
         except Exception as error:
@@ -1156,8 +1175,7 @@ class Tasks:
         try:
             if "back" in action:
                 if (
-                    save != current.parent
-                    or original.parent != Path(action["back"])
+                    save != self._save_for_move(original, current, Path(action["back"]))
                     or top != current
                     or not all(p.is_relative_to(current) for p in files)
                 ):
