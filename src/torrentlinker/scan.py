@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 class ScanError:
     path: Path
     message: str
+    errno: int | None = None
 
 
 class ScanResult(list[LocalItem]):
@@ -29,7 +30,7 @@ class ScanResult(list[LocalItem]):
         self.errors: list[ScanError] = []
 
     def failed(self, path: Path, error: OSError) -> None:
-        self.errors.append(ScanError(path, str(error)))
+        self.errors.append(ScanError(path, str(error), error.errno))
 
     def require_complete(self) -> ScanResult:
         """Planning must not mistake unreadable contents for absent downloads."""

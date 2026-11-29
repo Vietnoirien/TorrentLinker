@@ -7,6 +7,7 @@ never change planning inputs.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -15,6 +16,7 @@ import math
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -270,7 +272,7 @@ class ProfileWorkspace:
         with self.lock:
             if self.data.get("binding") != binding:
                 self.data = {"binding": binding, "source": source}
-                self.avatar_path.unlink(missing_ok=True)
+                self._discard_avatar()
                 self._code, self._pair, self._client = "", None, None
                 self.downloads.clear()
                 self.error = None
@@ -302,6 +304,7 @@ class ProfileWorkspace:
                 )
             old_id = (self.data.get("api") or {}).get("account_id")
             if old_id and old_id != profile.account_id:
+                self._discard_avatar()
                 self.disconnect()
             api = asdict(profile)
             api.pop("zen_class")
@@ -313,15 +316,25 @@ class ProfileWorkspace:
         self._update_avatar(binding, profile)
         return profile
 
+    def _discard_avatar(self) -> None:
+        self.data.pop("avatar", None)
+        # A locked image can remain on disk. Only published metadata allows it to be served.
+        with contextlib.suppress(OSError):
+            self.avatar_path.unlink(missing_ok=True)
+
     def _update_avatar(self, binding: str, profile: UserProfile) -> None:
         """Keep the account's avatar on disk; a failure only leaves the initial shown."""
         with self.lock:
+            if (
+                self.data.get("binding") != binding
+                or self.data["api"]["account_id"] != profile.account_id
+            ):
+                return
             url = avatar_url(str(self.data.get("source") or ""), profile.avatar_url)
             known = self.data.get("avatar") or {}
             if url is None:
                 if known:
-                    self.data.pop("avatar", None)
-                    self.avatar_path.unlink(missing_ok=True)
+                    self._discard_avatar()
                     self._save()
                 return
             if known.get("url") == url and (
@@ -330,17 +343,30 @@ class ProfileWorkspace:
                 return
         data = fetch_avatar(url)  # outside the lock: it can take seconds
         with self.lock:
-            if self.data.get("binding") != binding:
+            if (
+                self.data.get("binding") != binding
+                or self.data["api"]["account_id"] != profile.account_id
+            ):
                 return
             if data is not None:
-                temp = self.avatar_path.with_name(self.avatar_path.name + ".tmp")
-                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                os.chmod(temp, 0o600)
-                with os.fdopen(fd, "wb") as output:
-                    output.write(data)
-                os.replace(temp, self.avatar_path)
+                temp = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        dir=self.avatar_path.parent, delete=False
+                    ) as output:
+                        temp = Path(output.name)
+                        output.write(data)
+                    os.replace(temp, self.avatar_path)
+                except OSError:
+                    self._discard_avatar()
+                    self._save()
+                    return
+                finally:
+                    if temp is not None:
+                        with contextlib.suppress(OSError):
+                            temp.unlink(missing_ok=True)
             else:
-                self.avatar_path.unlink(missing_ok=True)
+                self._discard_avatar()
             self.data["avatar"] = {"url": url, "ok": data is not None, "at": self.clock()}
             self._save()
 
@@ -358,10 +384,23 @@ class ProfileWorkspace:
 
     def avatar_token(self) -> str | None:
         """Changes with the avatar, so pages can cache it by URL."""
-        avatar = self.data.get("avatar") or {}
-        if not avatar.get("ok") or not self.avatar_path.exists():
-            return None
-        return hashlib.sha256(str(avatar["url"]).encode()).hexdigest()[:12]
+        with self.lock:
+            avatar = self.data.get("avatar") or {}
+            try:
+                if not avatar.get("ok") or not self.avatar_path.is_file():
+                    return None
+                # The desktop retries loading an image when its token reappears.
+                # A Windows ACL can permit stat while denying read access.
+                with self.avatar_path.open("rb"):
+                    pass
+            except OSError:
+                return None
+            identity = [
+                self.data.get("binding"),
+                (self.data.get("api") or {}).get("account_id"),
+                avatar["url"],
+            ]
+            return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:12]
 
     def history_days(self) -> list[ProfileDay]:
         """The bound account's Profile history, oldest first; never another account's."""

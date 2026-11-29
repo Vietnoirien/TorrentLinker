@@ -4469,6 +4469,10 @@ Chaque .torrent est téléchargé directement depuis c411 avec votre clé et ajo
         <translation>Certains chemins n&apos;ont pas pu être lus. Les éléments précédents de ces chemins ont été conservés. Vérifiez que le lecteur ou le partage réseau est accessible, puis relancez l&apos;analyse.</translation>
     </message>
     <message>
+        <source>In System Settings → Privacy &amp; Security → Files &amp; Folders, check access to the affected location, then scan again.</source>
+        <translation>Dans Réglages Système → Confidentialité et sécurité → Fichiers et dossiers, vérifiez l’accès à l’emplacement concerné, puis relancez l’analyse.</translation>
+    </message>
+    <message>
         <location filename="../gui/main_window.py" line="2635"/>
         <source>Scan failed</source>
         <translation>Échec de l’analyse</translation>
@@ -12130,6 +12134,21 @@ c411 refuse un upload dont l’uploader ne partage pas : ne le publiez pas avant
         <location filename="../home/viet/git-perso/TorrentLinker/src/torrentlinker/gui/prerolls.py" line="38" />
         <source>Skip all / start film</source>
         <translation>Tout passer / lancer le film</translation>
+    </message>
+</context>
+<context>
+    <name>BundledView</name>
+    <message>
+        <source>Retry</source>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>The bundled page is unavailable.</source>
+        <translation>La page intégrée est indisponible.</translation>
+    </message>
+    <message>
+        <source>The renderer for this page stopped.</source>
+        <translation>Le moteur d’affichage de cette page s’est arrêté.</translation>
     </message>
 </context>
 </TS>
