@@ -1170,18 +1170,16 @@ function pickCategory(id) {
   loadSearchOptions(() => guard(() => runSearch(1)));
 }
 
+function showQueueCount(count) {
+  const label = say(`Download queue (${count})`, `File de téléchargement (${count})`);
+  $("search-tab-queue").textContent = label;
+  $("search-queue-link").textContent = label;
+}
+
 async function refreshQueueCount() {
   try {
     const rows = await api("queue");
-    const queued = rows.length;
-    $("search-tab-queue").textContent = say(
-      `Download queue (${queued})`,
-      `File de téléchargement (${queued})`,
-    );
-    $("search-queue-link").textContent = say(
-      `Download queue (${queued})`,
-      `File de téléchargement (${queued})`,
-    );
+    showQueueCount(rows.length);
   } catch {
     /* The count is a convenience. */
   }

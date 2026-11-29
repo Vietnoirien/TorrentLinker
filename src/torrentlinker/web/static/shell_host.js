@@ -230,9 +230,9 @@ window.addEventListener("message", async (event) => {
       if (action === "navigate") {
         if (!(state.pages || shellPages).includes(values.view))
           throw Error("Unknown workspace.");
-        await navigate(values.view);
-        // On a phone the list is a drawer: it closes once a page is chosen.
+        // Close on selection; a later response must not close a reopened drawer.
         if (innerWidth < 650) setNavigation(false);
+        await navigate(values.view);
       } else if (action === "client") await shellSelectClient(values.client_id);
       else if (action === "theme") {
         if (!["auto", "light", "dark"].includes(values.value))
