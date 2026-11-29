@@ -113,6 +113,10 @@ class Replacements:
             except sqlite3.OperationalError:
                 pass
 
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
     def start(
         self,
         client: str,

@@ -40,6 +40,10 @@ class AutoTidy:
                 """
             )
 
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
     def results(self) -> list[dict[str, Any]]:
         rows = self._db.execute("SELECT * FROM tidied ORDER BY at DESC LIMIT 50").fetchall()
         return [dict(r) for r in rows]

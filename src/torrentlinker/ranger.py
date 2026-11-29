@@ -290,6 +290,10 @@ class Board:
                 return
         self._drain()
 
+    def wait_for_scan(self) -> None:
+        if self._worker is not None:
+            self._worker.join()
+
     def ready(self, path: str) -> bool:
         return self._scans.get(path, {}).get("state") == "ready"
 
@@ -1022,6 +1026,10 @@ class RangerQueue:
                     dest TEXT DEFAULT '', plan TEXT DEFAULT '', PRIMARY KEY (job, seq));
                 """
             )
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
 
     def enqueue(self, label: str, actor: str, rows: list[dict[str, Any]]) -> str:
         """Keep a batch, then run it as one Tâche. `rows`: {top, prov, kind, title}."""

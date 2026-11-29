@@ -115,6 +115,7 @@ class Tasks:
         self.link_root_of = link_root_of  # a client id -> its Link Folder ("" when none)
         self.planner, self.refresh = planner, refresh
         self.followed = followed  # settings and grants keyed by a path follow a moved folder
+        self._workers: set[threading.Thread] = set()
         self.tasks: dict[str, dict[str, Any]] = {}
         self._cancel: dict[str, threading.Event] = {}
         self._allowed: dict[str, Callable[[Path], bool]] = {}
@@ -161,10 +162,30 @@ class Tasks:
             self._cancel[identifier] = threading.Event()
             self._hooks[identifier] = (on_item, on_done)
         if self.threaded:
-            threading.Thread(target=self.run, args=(identifier,), daemon=True).start()
+            worker = threading.Thread(target=self._run_worker, args=(identifier,), daemon=True)
+            with self._lock:
+                self._workers.add(worker)
+                worker.start()
         else:
             self.run(identifier)
         return task
+
+    def _run_worker(self, identifier: str) -> None:
+        try:
+            self.run(identifier)
+        finally:
+            with self._lock:
+                self._workers.discard(threading.current_thread())
+
+    def wait_for_workers(self) -> None:
+        # A batch completion hook may submit the next task before its worker exits.
+        while True:
+            with self._lock:
+                workers = list(self._workers)
+            if not workers:
+                return
+            for worker in workers:
+                worker.join()
 
     def cancel(self, identifier: str) -> None:
         self._cancel[identifier].set()

@@ -83,6 +83,10 @@ class FileStorage:
                 """
             )
 
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
     # Settings ------------------------------------------------------------------------
 
     def retention_days(self) -> int:
