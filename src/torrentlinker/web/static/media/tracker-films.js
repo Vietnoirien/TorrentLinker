@@ -123,7 +123,13 @@ function filmsShow(row) {
   scroller.scrollTop = top; window.scrollTo(0, page);
 }
 // The film's panel, after the synopsis and tags the banner already drew.
+function filmsCredits(row, description) {
+  if (row.director) description.append(element("p", say("Director", "Réalisation") + " · " + row.director));
+  if (row.actors) description.append(element("p", say("Cast", "Avec") + " · " + row.actors));
+  if (row.audience_score) description.append(element("p", say("Audience score", "Note du public") + " · " + row.audience_score + "/10"));
+}
 function filmsFeature(row, content, description, actions) {
+  filmsCredits(row, description);
   if (!filmsOwner()) { (state.setup?.viewer ? householdActions : mediaRequestActions)(row, description, actions); return; }
   if (row.in_library) content.querySelector("h2").append(element("span", say("In the Library", "Dans la bibliothèque"), "media-poster-badge films-inline"));
   if (row.tracker) {
@@ -202,7 +208,7 @@ function filmsWatched() {
   return media.view === "tracker" || (!!filmsHomeRow() && mediaHomeActive());
 }
 // What a card shows of a film: when it changes, the card is drawn again.
-const filmsSig = item => item ? [item.title, item.year, item.identified, item.artwork_url, item.genre, item.age_rating?.rating, item.in_library, item.description].join("\u0001") : "";
+const filmsSig = item => item ? [item.title, item.year, item.identified, item.artwork_url, item.genre, item.age_rating?.rating, item.in_library, item.description, item.director, item.actors, item.audience_score].join("\u0001") : "";
 // Run `work`, then move the scroller so the first card in view stays where it was.
 function filmsKeepPlace(scroller, cards, horizontal, work) {
   const box = scroller.getBoundingClientRect(), edge = horizontal ? box.left : Math.max(0, box.top);

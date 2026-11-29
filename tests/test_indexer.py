@@ -620,15 +620,17 @@ def test_category_options_are_read_from_c411_with_a_key() -> None:
     assert seen[0].headers["Authorization"] == "Bearer MAIN"
 
 
-def test_releases_c411_has_of_a_tmdb_id_are_read_with_a_key() -> None:
+@pytest.mark.parametrize("envelope", ["releases", "data", "torrents"])
+def test_releases_c411_has_of_a_tmdb_id_are_read_with_a_key(envelope) -> None:
     seen: list[httpx.Request] = []
     answer = {
-        "data": [
+        envelope: [
+            None,
             {
                 "name": "Film.2020.VFF.1080p.BluRay.x264-TFA",
                 "size": 5,
                 "seeders": 3,
-                "infoHash": "ab",
+                "infoHash": "ab" * 20,
             },
             {"name": "Film.2020.MULTI.2160p.WEB.x265-X", "size": 9},
             {"size": 1},
@@ -648,9 +650,10 @@ def test_releases_c411_has_of_a_tmdb_id_are_read_with_a_key() -> None:
     found = ix.by_tmdb({"tmdbId": "27205", "tmdbType": "movie"})
 
     assert [(c.title, c.size, c.seeders, c.infohash) for c in found] == [
-        ("Film.2020.VFF.1080p.BluRay.x264-TFA", 5, 3, "ab"),
+        ("Film.2020.VFF.1080p.BluRay.x264-TFA", 5, 3, "ab" * 20),
         ("Film.2020.MULTI.2160p.WEB.x265-X", 9, 0, None),
     ]
+    assert found[0].details_url == "https://c411.org/torrents/" + "ab" * 20
     assert str(seen[0].url) == "https://c411.org/api/torrents/by-tmdb?tmdbId=27205&tmdbType=movie"
     assert seen[0].headers["Authorization"] == "Bearer MAIN"
 

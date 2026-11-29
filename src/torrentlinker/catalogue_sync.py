@@ -191,6 +191,45 @@ def _filters(wanted: set[int]) -> list[tuple[int, tuple[int, ...]]]:
     return result
 
 
+# Selected fields from the C411 listing, kept in their original units and namespaces.
+_LISTING_FIELDS = {
+    "media": (
+        "kind title originalTitle year overview genres cast directors runtime rating "
+        "backdropUrl imageUrl developers platforms metacritic playtime label tracks trackCount "
+        "tmdbId tmdbType imdbId rawgId"
+    ).split(),
+    "music": (
+        "artist artistKey title type year originalYear genres source coverSource "
+        "musicbrainzReleaseId musicbrainzReleaseGroupId discogsReleaseId discogsMasterId"
+    ).split(),
+    "tech": (
+        "resolution source videoCodec audioCodec audioChannels hdrFormat languages "
+        "audioLanguages subtitleLanguages season episode"
+    ).split(),
+}
+
+
+def _listing_fields(item: dict, names: Iterable[str]) -> dict:
+    # Missing facts on a sparse refresh must not erase earlier observations. A
+    # numeric zero (e.g. season zero) and explicit False are meaningful.
+    return {k: item[k] for k in names if item.get(k) not in (None, "", [], {})}
+
+
+def _save_native_rows(store: Store, rows: list[CatalogueRow], items: list[dict]) -> None:
+    metadata = {}
+    for row, item in zip(rows, items, strict=True):
+        facts = _listing_fields(
+            item, ("posterUrl", "language", "quality", "seasonEpisode", "createdAt", "hasNfo")
+        )
+        for group, names in _LISTING_FIELDS.items():
+            block = item.get(group)
+            if isinstance(block, dict) and (fields := _listing_fields(block, names)):
+                facts[group] = fields
+        if facts:
+            metadata[row.infohash] = facts
+    store.save_catalogue(rows, metadata=metadata)
+
+
 def _native_row(item: dict[str, Any], now: float) -> CatalogueRow:
     h, title = item.get("infoHash"), item.get("name")
     size, seeds = item.get("size"), item.get("seeders")
@@ -297,7 +336,7 @@ def _refresh_filter(
         short = len(rows) < min(PAGE, max(0, meta["total"] - (page - 1) * PAGE))
         incomplete = short or len(hashes) != len(rows)
         seen_pages.add(hashes)
-        store.save_catalogue(rows)
+        _save_native_rows(store, rows, items)
         added += len(hashes - known)
         progress(CrawlProgress(category, page, added, page * PAGE, "c411-json"))
         capped = meta["total"] > meta["totalPages"] * PAGE
@@ -623,7 +662,7 @@ def _read_part(
         items, meta = _capped_page(indexer, root, sub, page, **part)
         rows = [_native_row(item, time.time()) for item in items]
         known = store.known_hashes([r.infohash for r in rows])
-        store.save_catalogue(rows)
+        _save_native_rows(store, rows, items)
         added = len({r.infohash for r in rows} - known)
         progress(CrawlProgress(category, page, added, page * PAGE, "c411-capped"))
         end = meta["page"] != page or page >= meta["totalPages"] or len(rows) < PAGE

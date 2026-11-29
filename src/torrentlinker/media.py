@@ -206,6 +206,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     (client TEXT, item TEXT, position REAL, duration REAL, watched INTEGER,
                     account TEXT NOT NULL DEFAULT 'owner', viewer TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(client,item,account,viewer));
+                CREATE TABLE IF NOT EXISTS catalogue_credits
+                    (kind TEXT, tkey TEXT, source TEXT, body TEXT, PRIMARY KEY(kind,tkey));
                 CREATE TABLE IF NOT EXISTS media_options (key TEXT PRIMARY KEY, body TEXT);
                 CREATE TABLE IF NOT EXISTS media_sessions
                     (id TEXT PRIMARY KEY, token TEXT, client TEXT, platform TEXT,

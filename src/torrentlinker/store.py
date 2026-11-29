@@ -833,6 +833,10 @@ class Store:
                 "ALTER TABLE download_queue ADD COLUMN tracker TEXT NOT NULL DEFAULT 'c411'"
             )
         self._db.execute("CREATE INDEX IF NOT EXISTS catalogue_by_size ON catalogue(size)")
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS catalogue_enriched_video ON catalogue(tracker,infohash)"
+            " WHERE metadata IS NOT NULL AND root=1 AND seeders>0"
+        )
         plan_columns = {r[1] for r in self._db.execute("PRAGMA table_info(plan_state)")}
         if "zen_added" not in plan_columns:  # 0.2.3 saved Plans without it
             self._db.execute("ALTER TABLE plan_state ADD COLUMN zen_added REAL")
@@ -1157,6 +1161,31 @@ class Store:
                 (self.tracker, infohash),
             )
 
+    def video_metadata_pages(self, kind: str):
+        """Seeded C411 video listings in bounded batches, releasing the DB lock between pages."""
+        after = ""
+        while True:
+            with self._lock:
+                page = self._db.execute(
+                    "SELECT infohash, metadata FROM catalogue WHERE tracker='c411'"
+                    " AND metadata IS NOT NULL AND root=1 AND seeders>0 AND infohash>?"
+                    " AND json_extract(metadata,'$.media.kind')=? ORDER BY infohash LIMIT 500",
+                    (after, kind),
+                ).fetchall()
+            if not page:
+                return
+            yield {h: json.loads(value) for h, value in page}
+            after = page[-1][0]
+
+    def merge_catalogue_metadata(self, infohash: str, fields: dict) -> None:
+        """An exact detail read supplements a surviving row without refreshing its swarm."""
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE catalogue SET metadata=json_patch(COALESCE(metadata,'{}'),?)"
+                " WHERE tracker=? AND infohash=?",
+                (json.dumps(fields, ensure_ascii=False), self.tracker, infohash),
+            )
+
     def catalogue_metadata(self, hashes: list[str]) -> dict[str, dict]:
         """Read enriched rows on demand so full-catalogue planning stays lightweight."""
         result: dict[str, dict] = {}
@@ -1172,19 +1201,25 @@ class Store:
                 result.update((h, json.loads(value)) for h, value in rows)
         return result
 
-    def save_catalogue(self, rows: list[CatalogueRow]) -> None:
+    def save_catalogue(
+        self, rows: list[CatalogueRow], *, metadata: dict[str, dict] | None = None
+    ) -> None:
+        metadata = metadata or {}
         with self._lock, self._db:
             self._db.executemany(
                 "INSERT INTO catalogue (infohash, title, size, seeders, category, download_url,"
-                " details_url, seen_at, source, root, tracker)"
-                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
+                " details_url, seen_at, source, root, tracker, metadata)"
+                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?"
                 " WHERE NOT EXISTS (SELECT 1 FROM unavailable_torrent"
                 " WHERE tracker = ? AND infohash = lower(?))"
                 " ON CONFLICT(tracker, infohash) DO UPDATE SET"
                 " title=excluded.title, size=excluded.size, seeders=excluded.seeders,"
                 " category=excluded.category, download_url=excluded.download_url,"
                 " details_url=excluded.details_url, seen_at=excluded.seen_at,"
-                " source=excluded.source, root=COALESCE(excluded.root, catalogue.root)"
+                " source=excluded.source, root=COALESCE(excluded.root, catalogue.root),"
+                " metadata=CASE WHEN excluded.metadata IS NULL THEN catalogue.metadata"
+                " WHEN catalogue.metadata IS NULL THEN excluded.metadata"
+                " ELSE json_patch(catalogue.metadata, excluded.metadata) END"
                 # Live c411 rows outrank the bundled Catalogue, which outranks Zen
                 # Lab's coarser categories: a source never replaces a better one.
                 f" WHERE {_RANK.format('excluded')} >= {_RANK.format('catalogue')}",
@@ -1201,6 +1236,9 @@ class Store:
                         r.source,
                         r.root,
                         self.tracker,
+                        json.dumps(metadata[r.infohash], ensure_ascii=False, separators=(",", ":"))
+                        if metadata.get(r.infohash)
+                        else None,
                         self.tracker,
                         r.infohash,
                     )

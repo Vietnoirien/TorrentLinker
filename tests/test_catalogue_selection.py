@@ -41,7 +41,8 @@ def test_select_500_smallest_films_counts_whole_catalogue_without_a_download_fol
                 )
                 for i in range(1, 502)
             ]
-            + [CatalogueRow("f" * 40, "Book", 1, 5, 7000, "https://test.invalid/download", "", 1)]
+            + [CatalogueRow("f" * 40, "Book", 1, 5, 7000, "https://test.invalid/download", "", 1)],
+            metadata={f"{1:040x}": {"tech": {"resolution": "1080p"}}},
         )
         response = call(
             browser,
@@ -67,6 +68,7 @@ def test_select_500_smallest_films_counts_whole_catalogue_without_a_download_fol
         assert result["min_size_bytes"] == 1024
         assert result["max_size_bytes"] == 500 * 1024
         assert len(result["rows"]) == 50
+        assert result["rows"][0]["metadata"] == {"tech": {"resolution": "1080p"}}
         assert all(r["category"] == 2030 for r in result["rows"])
         assert setup.settings.download_folders.default == ""
 

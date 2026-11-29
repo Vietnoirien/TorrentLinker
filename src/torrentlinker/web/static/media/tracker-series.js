@@ -119,6 +119,7 @@
   const originalFeature = filmsFeature;
   filmsFeature = function (row, content, description, actions) {
     if (!row.tseries) return originalFeature(row, content, description, actions);
+    filmsCredits(row, description);
     for (const tag of content.querySelectorAll(".media-feature-tag")) if (/Version|Poids|File size/.test(tag.textContent)) tag.remove();
     const title = content.querySelector("h2"), s = TS.by.get(panelKey(row.tseries));
     if (!s) {

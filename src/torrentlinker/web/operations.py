@@ -407,12 +407,17 @@ class Operations:
                 for t in self.setup.client().torrents(with_files=False)
                 if t.progress >= 1
             )
+        selection = select_catalogue_rows(
+            (r for r in self.setup.store.catalogue() if r.infohash not in excluded),
+            self.setup.settings.indexer_categories,
+            criteria,
+        )
+        metadata = self.setup.store.catalogue_metadata([row["hash"] for row in selection["rows"]])
+        for row in selection["rows"]:
+            if row["hash"] in metadata:
+                row["metadata"] = metadata[row["hash"]]
         return {
-            **select_catalogue_rows(
-                (r for r in self.setup.store.catalogue() if r.infohash not in excluded),
-                self.setup.settings.indexer_categories,
-                criteria,
-            ),
+            **selection,
             "catalogue": catalogue_status(self.setup),
             "indexer_url": getattr(getattr(self.setup, "_indexer", None), "url", None)
             or self.setup.settings.indexer.url,

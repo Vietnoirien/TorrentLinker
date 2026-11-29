@@ -309,6 +309,8 @@ class TrackerFilms(TrackerRows, AgeRatings):
                 )
             changed = changed or bool(inserts or updates)
             shown = shown or bool(inserts)
+        if not stop.is_set() and self.enrich_catalogue_cards(setup.store, "movie", stop):
+            changed = shown = True
         if shown:
             self._films_changed()
             self._film_index()  # rebuilt by the scan, not by the next page that asks
@@ -851,7 +853,8 @@ class TrackerFilms(TrackerRows, AgeRatings):
             keyed = {
                 r[0]: r[1]
                 for r in self.db.execute(
-                    "SELECT infohash, tkey FROM film_release WHERE tkey <> '' AND infohash IN"
+                    "SELECT infohash, tkey FROM film_release"
+                    " WHERE tracker='c411' AND tkey <> '' AND infohash IN"
                     f" ({','.join('?' * len(hashes))})",
                     hashes,
                 )
@@ -868,7 +871,11 @@ class TrackerFilms(TrackerRows, AgeRatings):
             for tkey in tkeys:
                 if tkey not in found:
                     found[tkey], origin[tkey] = facts, infohash
-        return self._films_save(found, origin=origin)
+        saved = self._films_save(found, origin=origin)
+        if self._enrich_card_page("movie", page.details):
+            self._films_changed()
+            return True
+        return saved
 
     def _films_save(
         self,
@@ -1129,7 +1136,13 @@ class TrackerFilms(TrackerRows, AgeRatings):
             releases = db.execute("SELECT * FROM film_release").fetchall()
             titles = {r[0]: r[1] for r in db.execute("SELECT tkey, tmdb FROM film_title")}
             metas = {r["tmdb"]: r for r in db.execute("SELECT * FROM film_meta")}
-            c411s = {r["tkey"]: r for r in db.execute("SELECT * FROM film_c411")}
+            c411s = {
+                r["tkey"]: r
+                for r in db.execute(
+                    "SELECT f.*, c.body AS credits FROM film_c411 f LEFT JOIN catalogue_credits c"
+                    " ON c.kind='movie' AND c.tkey=f.tkey"
+                )
+            }
         films: dict[str, dict[str, Any]] = {}
         for row in releases:
             tmdb = row["manual"] or titles.get(row["tkey"], "")
@@ -1147,6 +1160,9 @@ class TrackerFilms(TrackerRows, AgeRatings):
                     "tmdb": tmdb if meta else "",
                     "c411": "" if meta or not facts else row["tkey"],
                     "identified": bool(facts),
+                    "credits": json.loads(facts["credits"])
+                    if not tmdb and facts and facts["credits"]
+                    else {},
                     "title": (facts["title"] if facts else "") or row["title"] or row["name"],
                     "original_title": (facts["original_title"] if facts else "") or "",
                     "year": (facts["year"] if facts else "") or row["year"],
@@ -1370,6 +1386,7 @@ class TrackerFilms(TrackerRows, AgeRatings):
             )
         }
         row.update(
+            credits=film.get("credits", {}),
             poster=bool(film["poster"]),
             in_library=held,
             release_count=len(film["releases"]),
@@ -1406,6 +1423,7 @@ class TrackerFilms(TrackerRows, AgeRatings):
             "id": "film-" + film["id"],
             "kind": "video",
             "film": film["id"],
+            **film.get("credits", {}),
             "title": film["title"],
             "year": film["year"],
             # The Age Rating, as a library item's: the panel draws it before the year.

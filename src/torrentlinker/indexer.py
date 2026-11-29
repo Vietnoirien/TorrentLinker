@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -297,6 +298,7 @@ class Indexer:
             )
             for n, k in enumerate(keys, 1)
         ]
+        self.account_budget = BudgetQueue(clock=clock, sleep=sleep, wall=wall)
         self._caps_lock = threading.Lock()
         # c411's search tree and a root's facets, which change when c411 adds a category.
         # Every cold Search panel asks for both, and the limiter spaces requests half a
@@ -324,6 +326,16 @@ class Indexer:
         finally:
             self._thread.background = before
             self._thread.stop = previous_stop
+
+    @contextmanager
+    def backfill_request(self, stop: threading.Event) -> Iterator[None]:
+        """One background attempt using the main key. The durable worker owns its retries."""
+        with self.background(stop):
+            self._thread.backfill = True
+            try:
+                yield
+            finally:
+                self._thread.backfill = False
 
     def caps(self) -> Caps:
         return parse_caps(self._get({"t": "caps"}))
@@ -666,18 +678,25 @@ class Indexer:
             )
         ).json()
         items = (
-            payload.get("data", payload.get("torrents")) if isinstance(payload, dict) else payload
+            payload.get("releases", payload.get("data", payload.get("torrents")))
+            if isinstance(payload, dict)
+            else payload
         )
         found = []
         for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
             title, infohash = item.get("name") or item.get("title"), item.get("infoHash")
-            if not isinstance(item, dict) or not title:
+            if not title:
                 continue
             found.append(
                 Candidate(
                     title=str(title),
                     size=int(item.get("size") or 0),
                     download_url="",
+                    details_url=f"https://c411.org/torrents/{infohash}"
+                    if isinstance(infohash, str) and re.fullmatch(r"[0-9a-fA-F]{40}", infohash)
+                    else "",
                     seeders=int(item.get("seeders") or 0),
                     infohash=str(infohash) if infohash else None,
                 )
@@ -724,6 +743,9 @@ class Indexer:
         short. `main_key_only` keeps to the main key, for what only it may do."""
         background = getattr(self._thread, "background", False)
         stop = stop if stop is not None else getattr(self._thread, "stop", None)
+        backfill = getattr(self._thread, "backfill", False)
+        if backfill:
+            main_key_only, retry = True, False
         waits = 0
         last: httpx.Response | None = None  # keys only rest after a 429, so it is set
         while True:
@@ -742,9 +764,14 @@ class Indexer:
                 continue
             lane = slot.queue(queue)
             url, params, headers = build(slot.key)
-            with lane.turn(background, stop):
+            before_send = None
+            if queue == "api":
+                before_send = partial(self.account_budget.count_account_request, backfill=backfill)
+            with lane.turn(background, stop, before_send):
                 last = self._http.request(method, url, params=params, headers=headers, json=json)
                 lane.observe(last.headers)
+                if queue == "api":
+                    self.account_budget.observe(last.headers)
             if last.status_code == 429:
                 wait = _retry_after(last)
                 slot.resting[queue] = self._clock() + wait
@@ -759,6 +786,8 @@ class Indexer:
                     last.headers.get("x-ratelimit-window", "?"),
                     f"now paced at {paced:.2f} s" if paced else "pace unchanged",
                 )
+                if getattr(self._thread, "backfill", False):
+                    raise RateLimited(max(wait, lane.next_in()))
                 continue
             if last.status_code == 403 and queue == "downloads":
                 try:
@@ -810,7 +839,9 @@ def _retry_after(response: httpx.Response) -> float:
     try:
         return float(response.headers.get("Retry-After", "25").split(",")[0])
     except ValueError:
-        return 25.0
+        from torrentlinker.torznab import retry_after
+
+        return retry_after(response, fallback=25.0)
 
 
 def _parse_items(xml: str) -> list[Candidate]:

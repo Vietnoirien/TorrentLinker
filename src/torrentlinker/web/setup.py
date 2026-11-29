@@ -254,7 +254,7 @@ class Setup:
         self._folder_proofs: dict[tuple, float] = {}
         self.download_guard: Callable[[bytes, str], None] | None = None
         self._client: ClientApi | None = None
-        self._indexer: Indexer | None = None
+        self._c411_indexer: Indexer | None = None
         self._torznab: dict[str, tuple[tuple[str, str], TorznabIndexer]] = {}
         self.store = Store(directory / "catalogue.sqlite").for_client(
             self.settings.active_client_id
@@ -311,7 +311,17 @@ class Setup:
                 self._client_port = SerializedClient(self._client)
             return self._client_port
 
+    @property
+    def _indexer(self) -> Indexer | None:
+        return (self._root or self)._c411_indexer
+
+    @_indexer.setter
+    def _indexer(self, value: Indexer | None) -> None:
+        (self._root or self)._c411_indexer = value
+
     def indexer(self) -> Indexer:
+        if self._root is not None:
+            return self._root.indexer()
         with self.lock:
             if self._indexer is None:
                 key = self.secrets.get("indexer-api-key")

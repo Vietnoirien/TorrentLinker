@@ -155,6 +155,7 @@ def _card(entry: dict[str, Any], owned: set[int], seasons: int) -> dict[str, Any
     meta = entry["meta"] or {}
     return {
         "id": "tseries-" + entry["id"], "kind": "video", "tseries": entry["id"],
+        **(json.loads(meta["credits"]) if not entry["tmdb"] and meta.get("credits") else {}),
         "title": entry["title"], "year": meta.get("year") or "",
         "age_rating": {"rating": meta["rating"], "source": "tmdb", "by": "", "suggestion": None}
         if meta.get("rating") else None,

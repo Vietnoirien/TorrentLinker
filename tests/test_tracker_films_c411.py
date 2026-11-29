@@ -588,3 +588,29 @@ def test_the_desktop_router_serves_the_films_c411_filled(service):
 
 
 GB = 10**9
+
+
+def test_catalogue_sync_fills_film_card_without_a_tmdb_key(films):
+    from dataclasses import replace
+
+    setup = no_key(films)
+    row = next(r for r in setup.store.catalogue() if r.seeders and r.title.startswith("Dune.2021"))
+    fields = {
+        "media": {
+            "kind": "movie",
+            "title": "Dune",
+            "year": 2021,
+            "overview": "Arrakis.",
+            "cast": ["Timothée Chalamet"],
+            "directors": ["Denis Villeneuve"],
+            "rating": 8.2,
+        },
+    }
+    setup.store.save_catalogue([replace(row, root=1)], metadata={row.infohash: fields})
+    films.films_sync("default", setup)
+    result = facts_of(films, "Dune")
+    card = films._film_card(result, False)
+    assert card["actors"] == "Timothée Chalamet"
+    assert card["director"] == "Denis Villeneuve" and card["audience_score"] == 8.2
+    assert card["description"] == "Arrakis." and card["age_rating"] is None
+    assert films.enrich_catalogue_cards(setup.store, "movie", STOP()) == 0

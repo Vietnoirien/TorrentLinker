@@ -913,3 +913,35 @@ def test_fetching_one_category_reaches_parity_with_c411(tmp_path: Path) -> None:
     assert store.feed_state("c411-json:category=2&viewMode=flat").updated_at is None  # forgot
     store.save_catalogue([row("b", 7020)])
     assert "b" not in {r.infohash[0] for r in store.catalogue()}  # deleted for good
+
+
+def test_listing_metadata_survives_sparse_sync_and_is_scoped_to_release(tmp_path):
+    item = live_item(0)
+    item.update(
+        media={"title": "Work", "genres": ["Drama"], "platforms": ["PC"], "playtime": 0},
+        music={"artist": "Artist", "originalYear": 1999, "title": "Album"},
+        tech={"languages": ["FR", "EN", "ES", "IT"], "hdrFormat": "SDR", "season": 0},
+        hasNfo=False,
+        isOwner=True,
+    )
+
+    def page(request):
+        return httpx.Response(
+            200,
+            json={"data": [item], "meta": {"page": 1, "perPage": 100, "total": 1, "totalPages": 1}},
+        )
+
+    path = tmp_path / "state.db"
+    store = Store(path)
+    ix = native_indexer(page)
+    sync_catalogue(ix, store, [7000])
+    item.update(media={"title": "Updated", "genres": []}, music=None, tech={})
+    sync_catalogue(ix, store, [7000])
+    h = item["infoHash"]
+    assert Store(path).catalogue_metadata([h])[h] == {
+        "media": {"title": "Updated", "genres": ["Drama"], "platforms": ["PC"], "playtime": 0},
+        "music": {"artist": "Artist", "originalYear": 1999, "title": "Album"},
+        "tech": {"languages": ["FR", "EN", "ES", "IT"], "hdrFormat": "SDR", "season": 0},
+        "hasNfo": False,
+    }
+    assert store.for_tracker("tr4ker").catalogue_metadata([h]) == {}

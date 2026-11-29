@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
@@ -487,6 +488,17 @@ def create_app(
                 target=tr4ker_catalogue_loop, daemon=True, name="tr4ker-catalogue"
             ).start()
             CrossSeedRunner(cross_seed_engines, shutdown).start()
+        backfill = None
+        if monitor_verifications and os.environ.get("TL_C411_MEDIA_BACKFILL") == "1":
+            from torrentlinker.media_backfill import run as backfill_media
+
+            backfill = threading.Thread(
+                target=backfill_media,
+                args=(service, agent_service.media, shutdown),
+                daemon=True,
+                name="c411-media-backfill",
+            )
+            backfill.start()
         if members_enabled:
             app.state.notifications.start()
         assistant.start_scheduler()
@@ -501,6 +513,8 @@ def create_app(
                 yield
         finally:
             shutdown.set()
+            if backfill is not None:
+                backfill.join()
             if monitor_verifications:
                 monitor.join(timeout=2)
             agent_service.feed_control.close()

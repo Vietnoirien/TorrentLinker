@@ -294,3 +294,30 @@ def test_names_spelling_one_series_two_ways_are_one_series_once_c411_knows_it(se
         tracker_series.series_id("", tracker_series.series_key(t, y), "", "")
         for t, y in (("Dexter Resurrection", "2025"), ("Dexter Résurrection", ""))
     )
+
+
+def test_cached_tv_listing_enriches_series_without_inferring_episodes(series):
+    from dataclasses import replace
+
+    setup = series.setup_for_test
+    row = next(r for r in setup.store.catalogue() if r.seeders and r.title.startswith("Naruto."))
+    setup.store.save_catalogue(
+        [replace(row, root=1)],
+        metadata={
+            row.infohash: {
+                "media": {
+                    "kind": "tv",
+                    "title": "Naruto",
+                    "year": 2002,
+                    "overview": "Un jeune ninja.",
+                    "cast": ["Junko"],
+                }
+            }
+        },
+    )
+    series.series_sync("default", setup)
+    entry = next(e for e in series.series_index(fresh=True) if e["title"] == "Naruto")
+    card = view._card(entry, set(), 1)
+    assert card["actors"] == "Junko" and card["description"] == "Un jeune ninja."
+    assert card["age_rating"] is None and not entry["tmdb"]
+    assert series.enrich_catalogue_cards(setup.store, "tv", threading.Event()) == 0

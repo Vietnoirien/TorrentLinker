@@ -48,6 +48,12 @@ def cancellable_sleep(seconds: float, stop: threading.Event | None, sleep=time.s
         raise InterruptedError("Request cancelled while waiting for quota.")
 
 
+class BackfillReserve(Exception):
+    def __init__(self, seconds: float):
+        super().__init__("C411 quota reserved for interactive requests")
+        self.seconds = seconds
+
+
 class Queue:
     """One request at a time, at least `interval` seconds apart.
 
@@ -78,9 +84,14 @@ class Queue:
         return max(0.0, self._last + self._interval() - self._clock())
 
     @contextmanager
-    def turn(self, background: bool = False, stop: threading.Event | None = None) -> Iterator[None]:
+    def turn(
+        self,
+        background: bool = False,
+        stop: threading.Event | None = None,
+        before_send: Callable[[], None] | None = None,
+    ) -> Iterator[None]:
         """Wait for this request's turn, then hold the queue while it is sent."""
-        self._claim(background, stop)
+        self._claim(background, stop, before_send)
         try:
             yield
         finally:
@@ -93,7 +104,9 @@ class Queue:
         with self.turn(background):
             pass
 
-    def _claim(self, background: bool, stop: threading.Event | None = None) -> None:
+    def _claim(
+        self, background: bool, stop: threading.Event | None, before_send: Callable[[], None] | None
+    ) -> None:
         with self._state:
             if not background:
                 self._foreground += 1
@@ -108,6 +121,8 @@ class Queue:
                         raise InterruptedError("Request stopped before sending.")
                     wait = self.next_in()
                     if wait <= 0:
+                        if before_send is not None:
+                            before_send()
                         self._busy = True
                         self._last = self._clock()
                         self._sent()
@@ -230,6 +245,30 @@ class BudgetQueue(Queue):
             return max(self.interval, self.window / self.budget)
         return self._until_refill()
 
+    def _reserve_wait(self) -> float:
+        reserve = (self.budget + 3) // 4
+        if self.left() > reserve:
+            return 0.0
+        now = self._clock()
+        deadline = now
+        excess = len(self._sent_at) - (self.budget - reserve)
+        if 0 <= excess < len(self._sent_at):
+            deadline = self._sent_at[excess] + self.window
+        if self._reported is not None and self._reported - self._since_report <= reserve:
+            deadline = max(deadline, self._reset or now)
+        return deadline - now
+
+    def count_account_request(self, *, backfill: bool) -> None:
+        with self._state:
+            if backfill and (wait := self._reserve_wait()) > 0:
+                raise BackfillReserve(wait)
+            self._sent()
+
+    def backfill_delay(self) -> float:
+        with self._state:
+            allowance = max(1, self.budget * 3 // 4)
+            return max(4.0, self.window / allowance, self._reserve_wait())
+
     def _until_refill(self) -> float:
         """Seconds from the last request until the budget gives one back."""
         assert self._last is not None
@@ -249,9 +288,14 @@ class BudgetQueue(Queue):
             reset = float(headers["x-ratelimit-reset"])
         except (KeyError, ValueError):
             return
+        with self._state:
+            self._observe_budget(headers, remaining, reset)
+
+    def _observe_budget(self, headers: Mapping[str, str], remaining: int, reset: float) -> None:
         if limit := headers.get("x-ratelimit-limit"):
             try:
-                self.budget = int(limit)
+                if int(limit) > 0:
+                    self.budget = int(limit)
             except ValueError:
                 pass
         self._reported, self._since_report = remaining, 0

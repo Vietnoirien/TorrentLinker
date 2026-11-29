@@ -325,6 +325,108 @@ class TrackerRows:
 
     # -- Rows -------------------------------------------------------------------------------
 
+    def enrich_catalogue_cards(self, store, kind: str, stop: threading.Event) -> int:
+        """Fill work facts from seeded C411 releases already indexed under the same hash."""
+        from torrentlinker.torrent_search import parse_listing_row
+
+        changes = 0
+        for page in store.video_metadata_pages(kind):
+            if stop.is_set():
+                break
+            listings = {h: parse_listing_row(item) for h, item in page.items()}
+            changes += self._enrich_card_page(kind, listings)
+        return changes
+
+    def _enrich_card_page(self, kind, page) -> int:
+        if not page:
+            return 0
+        table = {"movie": "film", "tv": "series"}[kind]
+        changes = 0
+        marks = ",".join("?" for _ in page)
+        with self.lock, self.db:
+            releases = self.db.execute(
+                f"SELECT infohash, tkey, year FROM {table}_release WHERE tracker='c411'"
+                f" AND manual='' AND tkey<>'' AND infohash IN ({marks}) ORDER BY infohash",
+                list(page),
+            ).fetchall()
+            for infohash, key, year in releases:
+                listing = page[infohash]
+                if (
+                    listing.kind != kind
+                    or not listing.title
+                    or (listing.year and year and str(listing.year) != year)
+                ):
+                    continue
+                facts = {
+                    "title": listing.title,
+                    "year": str(listing.year or ""),
+                    "original_title": listing.original_title,
+                    "overview": listing.overview,
+                    "genres": json.dumps(listing.genres, ensure_ascii=False),
+                    "poster": listing.poster_url,
+                }
+                if kind == "movie":
+                    facts["runtime"] = listing.runtime or 0
+                existing = self.db.execute(
+                    f"SELECT * FROM {table}_c411 WHERE tkey=?", (key,)
+                ).fetchone()
+                # An ambiguous yearless title can refer to several works. Never mix
+                # credits or descriptive fields across conflicting titles or years.
+                if existing and (
+                    (existing["year"] and listing.year and existing["year"] != str(listing.year))
+                    or existing["title"]
+                    and {
+                        plain(existing["title"]),
+                        plain(existing["original_title"]),
+                    }.isdisjoint({plain(listing.title), plain(listing.original_title)} - {""})
+                ):
+                    continue
+                if existing is None:
+                    columns = ", ".join(facts)
+                    values = ", ".join("?" for _ in facts)
+                    self.db.execute(
+                        f"INSERT INTO {table}_c411(tkey,{columns},source,fetched)"
+                        f" VALUES(?,{values},?,?)",
+                        (key, *facts.values(), infohash, time.time()),
+                    )
+                    changes += 1
+                else:
+                    missing = {
+                        k: v
+                        for k, v in facts.items()
+                        if v and v != "[]" and existing[k] in (None, "", 0, "[]")
+                    }
+                    if missing:
+                        assignments = ", ".join(f"{k}=?" for k in missing)
+                        self.db.execute(
+                            f"UPDATE {table}_c411 SET {assignments} WHERE tkey=?",
+                            (*missing.values(), key),
+                        )
+                        changes += 1
+                credits = {
+                    "director": ", ".join(listing.directors),
+                    "actors": ", ".join(listing.cast),
+                    "audience_score": listing.rating,
+                }
+                credits = {k: v for k, v in credits.items() if v}
+                if credits:
+                    # Keep the first source stable across alternate encodes. A later
+                    # observation from that source can refresh its audience score.
+                    changes += self.db.execute(
+                        "INSERT INTO catalogue_credits(kind,tkey,source,body) VALUES(?,?,?,?)"
+                        " ON CONFLICT(kind,tkey) DO UPDATE SET"
+                        " body=json_patch(body,excluded.body)"
+                        " WHERE source=excluded.source"
+                        " AND body<>json_patch(body,excluded.body)",
+                        (
+                            kind,
+                            key,
+                            infohash,
+                            json.dumps(credits, ensure_ascii=False, separators=(",", ":")),
+                        ),
+                    ).rowcount
+        return changes
+
     @staticmethod
     def _site_store(setup, site: str):
         return setup.store if site == DEFAULT_TRACKER else setup.store.for_tracker(site)

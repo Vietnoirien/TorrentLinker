@@ -325,6 +325,8 @@ class TrackerSeries(TrackerRows, AgeRatings):
                     stop.wait(SYNC_PAUSE)
                     if between is not None and not stop.is_set():
                         between()
+        if not stop.is_set() and self.enrich_catalogue_cards(setup.store, "tv", stop):
+            changed = True
         if changed:
             self._series_changed()
         return changed
@@ -812,7 +814,8 @@ class TrackerSeries(TrackerRows, AgeRatings):
             keyed = {
                 r[0]: r[1]
                 for r in self.db.execute(
-                    "SELECT infohash, tkey FROM series_release WHERE tkey <> '' AND infohash IN"
+                    "SELECT infohash, tkey FROM series_release"
+                    " WHERE tracker='c411' AND tkey <> '' AND infohash IN"
                     f" ({','.join('?' * len(hashes))})",
                     hashes,
                 )
@@ -838,7 +841,11 @@ class TrackerSeries(TrackerRows, AgeRatings):
                 by_name.setdefault(tkey, (infohash, facts))
         held = self._series_held(list(by_name))
         found = {tkey: pair for tkey, pair in by_name.items() if tkey in held}
-        return self._series_save_facts(found)
+        saved = self._series_save_facts(found)
+        if self._enrich_card_page("tv", page.details):
+            self._series_changed()
+            return True
+        return saved
 
     def _series_held(self, tkeys: list[str]) -> set[str]:
         held: set[str] = set()
@@ -978,7 +985,13 @@ class TrackerSeries(TrackerRows, AgeRatings):
             releases = [dict(r) for r in db.execute("SELECT * FROM series_release")]
             ids = {r["tkey"]: r["tmdb"] for r in db.execute("SELECT * FROM series_title")}
             metas = {r["tmdb"]: dict(r) for r in db.execute("SELECT * FROM series_meta")}
-            c411s = {r["tkey"]: dict(r) for r in db.execute("SELECT * FROM series_c411")}
+            c411s = {
+                r["tkey"]: dict(r)
+                for r in db.execute(
+                    "SELECT s.*, c.body AS credits FROM series_c411 s LEFT JOIN catalogue_credits c"
+                    " ON c.kind='tv' AND c.tkey=s.tkey"
+                )
+            }
             seasons: dict[str, dict[int, int]] = {}
             for r in db.execute("SELECT tmdb, season, episodes FROM series_season"):
                 seasons.setdefault(r["tmdb"], {})[r["season"]] = r["episodes"]
