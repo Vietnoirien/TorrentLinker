@@ -90,6 +90,22 @@ def test_folder_explorer_and_candidate_review(tmp_path):
                 "The Time Machine.epub", timeout=15000
             )
             frame.locator(".torrent").filter(has_text="The Time Machine.epub").click()
+            # Deliver the completed check in a later state poll, after measuring the Local Item.
+            release_check = frame.locator("body").evaluate_handle("""async () => {
+                const transport = await window.reseedTransport;
+                window.reseedTransport = async (action, body) => {
+                    const result = await transport(action, body);
+                    if (action !== "state") return result;
+                    return {...result, jobs: result.jobs.filter(job =>
+                        job.subject?.inspector_action !== "check")};
+                };
+                return async () => {
+                    window.reseedTransport = transport;
+                    await refresh(true);
+                    return snapshot.jobs.some(job =>
+                        job.subject?.inspector_action === "check" && job.status === "completed");
+                };
+            }""")
             frame.get_by_role("button", name="Check Candidate", exact=True).click()
             expect(frame.locator(".review-content")).to_contain_text("Full Match", timeout=15000)
             frame.get_by_role("tab", name="Files", exact=True).click()
@@ -103,6 +119,9 @@ def test_folder_explorer_and_candidate_review(tmp_path):
             expect(frame.locator(".review-content")).to_contain_text(
                 "No measurable discrepancy", timeout=15000
             )
+            assert release_check.evaluate("release => release()")
+            release_check.dispose()
+            expect(frame.locator(".review-content")).to_contain_text("No measurable discrepancy")
             with page.expect_file_chooser() as picker:
                 frame.get_by_role("button", name="Import a historical .torrent").click()
             picker.value.set_files(
