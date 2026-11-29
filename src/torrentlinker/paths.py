@@ -433,6 +433,7 @@ class MappedStorageClient(MappedQbit):
     ) -> None:
         super().__init__(inner, mapper)
         # File tasks dispatch native moves vs stopped re-pointing by these optional ports.
+        self.rename_within_parent_only = getattr(inner, "rename_within_parent_only", False)
         self.cached_metadata = cached_metadata
         self.needs_repoint_metadata = getattr(inner, "needs_repoint_metadata", False)
         self.can_rename_torrent_folder = getattr(inner, "can_rename_torrent_folder", True)

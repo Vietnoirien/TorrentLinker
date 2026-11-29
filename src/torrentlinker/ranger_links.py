@@ -7,9 +7,11 @@ import logging
 import os
 import stat
 import tempfile
+from functools import cached_property
 from pathlib import Path
 
 from torrentlinker.file_storage import StorageError, fingerprint, rename_new
+from torrentlinker.ranger_mixed_undo import undo_mixed as undo_mixed
 from torrentlinker.reseed_links import relative_path
 from torrentlinker.storage_moves import metadata, verify_at
 
@@ -41,6 +43,12 @@ class RangerLinks:
         self.landed = self.dest / Path(plan["new_top"]).name
         self.state = self.storage.ranger_checkpoint(self.key)
         self.clients = {}
+
+    @cached_property
+    def native(self):
+        from torrentlinker.ranger_native import NativePrimary
+
+        return NativePrimary(self) if self.state.get("native") else None
 
     def save(self):
         self.storage.ranger_checkpoint(self.key, self.state)
@@ -82,6 +90,8 @@ class RangerLinks:
                     raise StorageError(f"Cannot locate the whole registered file {name}.")
             clients.append(dict(desc, layout=None, touched=False))
         self.state = dict(phase="prepare", files=files, clients=clients, directories=[])
+        if self.plan.get("native_primary"):
+            self.state["native"] = self.plan["native_primary"]
         self.save()
 
     def connect(self):
@@ -191,6 +201,12 @@ class RangerLinks:
 
     def rollback(self):
         # Leave both sets of bytes and link trees available if even one rollback is uncertain.
+        if self.native:
+            self.check_owners()
+            for desc in self.state["clients"]:
+                if desc["touched"]:
+                    self.clients[desc["client_id"], desc["hash"]][0].pause(desc["hash"])
+            self.native.revert()
         errors = []
         for desc in reversed(self.state["clients"]):
             if desc["touched"]:
@@ -202,6 +218,19 @@ class RangerLinks:
                     errors.append(str(error))
         if errors:
             raise StorageError("Could not verify the original registration: " + ", ".join(errors))
+        if not self.native:
+            self.discard_staged_files()
+        self.clean_layouts()
+        for path, device, inode in reversed(self.state["directories"]):
+            folder = Path(path)
+            with contextlib.suppress(OSError):
+                st = folder.lstat()
+                if (st.st_dev, st.st_ino) == (device, inode):
+                    folder.rmdir()
+        self.state["phase"] = "rolled_back"
+        self.save()
+
+    def discard_staged_files(self):
         for row in self.state["files"]:
             source, final = Path(row["source"]), Path(row["final"])
             if source != final and os.path.lexists(final) and row.get("published"):
@@ -223,9 +252,13 @@ class RangerLinks:
                     staged.unlink()
                 with contextlib.suppress(OSError):
                     stage.rmdir()
+
+    def clean_layouts(self):
         for desc in self.state["clients"]:
             if desc["layout"]:
                 directory = Path(desc["layout"])
+                if self.state.get("mixed_undo") == "cleanup" and not os.path.lexists(directory):
+                    continue
                 if directory_id(directory) != desc["layout_identity"]:
                     raise StorageError("The reserved Link Folder changed during rollback.")
                 finals = {r["source"]: r["final"] for r in self.state["files"]}
@@ -240,14 +273,6 @@ class RangerLinks:
                     )(target):
                         link.unlink()
                     self.prune_within(link.parent, directory)
-        for path, device, inode in reversed(self.state["directories"]):
-            folder = Path(path)
-            with contextlib.suppress(OSError):
-                st = folder.lstat()
-                if (st.st_dev, st.st_ino) == (device, inode):
-                    folder.rmdir()
-        self.state["phase"] = "rolled_back"
-        self.save()
 
     @staticmethod
     def prune_within(folder, root):
@@ -258,8 +283,7 @@ class RangerLinks:
                 return
             folder = folder.parent
 
-    def finish(self):
-        self.validate_finals()
+    def linked_receipt(self):
         owners = {(d["client_id"], d["hash"]) for d in self.state["clients"]}
         reason = f"Ranger {self.key}"
         for row in self.state["files"]:
@@ -281,27 +305,48 @@ class RangerLinks:
                     )
                 row["trash_id"] = previous
                 self.prune_within(source.parent, self.top)
-        receipt = {
-            "files": [
-                dict(
-                    source=r["source"],
-                    final=r["final"],
-                    identity=fingerprint(Path(r["final"])),
-                    trash_id=r.get("trash_id"),
-                )
-                for r in self.state["files"]
-            ],
-            "clients": [
-                {k: d[k] for k in ("client_id", "hash", "save_path", "layout", "files")}
-                for d in self.state["clients"]
-            ],
+        return {
+            "ranger_links": {
+                "files": [
+                    dict(
+                        source=r["source"],
+                        final=r["final"],
+                        identity=fingerprint(Path(r["final"])),
+                        trash_id=r.get("trash_id"),
+                    )
+                    for r in self.state["files"]
+                ],
+                "clients": [
+                    {k: d[k] for k in ("client_id", "hash", "save_path", "layout", "files")}
+                    for d in self.state["clients"]
+                ],
+            }
         }
+
+    def finish(self):
+        self.validate_finals()
+        if self.native:
+            for row in self.state["files"]:
+                source, final = Path(row["source"]), Path(row["final"])
+                if source != final and os.path.lexists(source):
+                    raise StorageError(f"The original path remains occupied: {source}.")
+                self.prune_within(source.parent, self.top)
+            receipt = {
+                "ranger_mixed": {
+                    "transaction": self.key,
+                    "top": str(self.top),
+                    "dest": str(self.dest),
+                    "new_top": self.plan["new_top"],
+                }
+            }
+        else:
+            receipt = self.linked_receipt()
         self.item.update(
             final=str(self.landed),
             verified=True,
             progress=1.0,
             note="Rangé et revérifié via le Dossier de liens",
-            undo={"ranger_links": receipt},
+            undo=receipt,
         )
         for row in self.state["files"]:
             if row["source"] != row["final"]:
@@ -311,7 +356,20 @@ class RangerLinks:
                     logging.getLogger(__name__).warning(
                         "Could not follow %s to %s.", row["source"], row["final"], exc_info=True
                     )
-        self.tasks.refresh(sorted({d["client_id"] for d in self.state["clients"]}))
+        ids = {d["client_id"] for d in self.state["clients"]}
+        if self.native:
+            ids.add(self.state["native"]["client_id"])
+        self.tasks.refresh(sorted(ids))
+
+    def check_owners(self):
+        owners = {
+            (d["client_id"], d["hash"]) for d in [self.state["native"], *self.state["clients"]]
+        }
+        paths = {Path(row[key]) for row in self.state["files"] for key in ("source", "final")}
+        paths.update(Path(d["layout"]) for d in self.state["clients"] if d["layout"])
+        for path in paths:
+            if any((s["client_id"], s["hash"]) not in owners for _, s in self.tasks.seeds(path)):
+                raise StorageError(f"Another torrent now uses {path}.")
 
     def run(self):
         if not self.state:
@@ -322,6 +380,8 @@ class RangerLinks:
                 self.rollback()
             raise StorageError("The interrupted operation was rolled back.")
         if self.state["phase"] == "verified":
+            if self.native:
+                self.native.verify_final()
             # A crash after client verification can precede the last source cleanup.
             # Verify again before removing any more originals, even if a client was
             # manually moved back while TorrentLinker was offline.
@@ -337,9 +397,21 @@ class RangerLinks:
                 client.start(desc["hash"])
         else:
             try:
-                for row in self.state["files"]:
-                    self.check_cancel()
-                    self.publish(row)
+                if self.native:
+                    if not any(d["touched"] for d in self.state["clients"]):
+                        self.native.validate_initial()
+                    self.check_owners()
+                    for desc in self.state["clients"]:
+                        self.check_cancel()
+                        self.layout(desc)
+                        desc["touched"] = True
+                        self.save()
+                        self.clients[desc["client_id"], desc["hash"]][0].pause(desc["hash"])
+                    self.native.apply()
+                else:
+                    for row in self.state["files"]:
+                        self.check_cancel()
+                        self.publish(row)
                 for desc in self.state["clients"]:
                     self.check_cancel()
                     self.layout(desc)

@@ -626,6 +626,9 @@ class Tasks:
             if client is None:
                 raise StorageError(f"The Torrent Client {info['client']} is not reachable.")
             group.append((top, info, client))
+        # A native client moves the shared bytes. A repoint-only follower can then
+        # change its registration without attempting a second filesystem move.
+        group.sort(key=lambda member: getattr(member[2], "set_location", None) is None)
         records = [file_move_undo.registration(c, i) for _, i, c in group]
         top, info, client = group[0]
         others = []
@@ -912,14 +915,13 @@ class Tasks:
             raise
         for record in records:
             save = Path(record["save_path"])
-            old, new = source.relative_to(save), target.relative_to(save)
-            names = {
-                (new / path.relative_to(old)).as_posix()
-                if path.is_relative_to(old)
-                else str(path): size
-                for name, size in record["files"].items()
-                for path in [Path(name)]
-            }
+            old_path, new_path = source.relative_to(save), target.relative_to(save)
+            names = {}
+            for name, size in record["files"].items():
+                member = Path(name)
+                if member.is_relative_to(old_path):
+                    name = (new_path / member.relative_to(old_path)).as_posix()
+                names[name] = size
             record.update(mode="rename", current=str(save), current_files=names)
         file_move_undo.finish_receipt(item, source, target, records)
         item["note"] = f"Renommé dans les {len(group)} torrents qui partagent ce fichier"
@@ -1180,6 +1182,11 @@ class Tasks:
         for path in (item["from"], item.get("final")):
             if path:
                 self._guard(Path(path), allowed)
+        if "ranger_mixed" in action:
+            from torrentlinker import ranger_links
+
+            ranger_links.undo_mixed(self, item, actor, allowed)
+            return str(item["from"])
         if "ranger_steps" in action:
             ranger_undo.reverse(self, action["ranger_steps"], actor, allowed)
             return str(item["from"])
