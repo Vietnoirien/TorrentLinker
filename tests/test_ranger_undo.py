@@ -113,3 +113,26 @@ def test_checkpointed_ranger_reopens_after_last_step_before_queue_completion(tmp
     fresh = Tasks(FileStorage(world.data, (world.root,)), threaded=False)
     fresh.undo_operation(item["operation"], "owner")
     assert files(world.old) == before
+
+
+def test_interrupted_inverse_retries_remaining_steps_after_restart(tmp_path, monkeypatch):
+    world = World(tmp_path)
+    before = files(world.old)
+    operation = organise(world)
+    original = world.tasks._reverse_item
+    steps = 0
+
+    def fail_before_second_step(item, actor, allowed):
+        nonlocal steps
+        if "ranger_steps" not in item["undo"]:
+            steps += 1
+            if steps == 2:
+                raise StorageError("client unavailable")
+        return original(item, actor, allowed)
+
+    monkeypatch.setattr(world.tasks, "_reverse_item", fail_before_second_step)
+    with pytest.raises(StorageError, match="client unavailable"):
+        world.tasks.undo_operation(operation, "owner")
+    fresh = Tasks(FileStorage(world.data, (world.root,)), threaded=False)
+    fresh.undo_operation(operation, "owner")
+    assert files(world.old) == before

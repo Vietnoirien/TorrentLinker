@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import stat
+import uuid
 from pathlib import Path
 
 from torrentlinker.file_storage import StorageError, fingerprint, inventory
@@ -109,6 +110,7 @@ class RangerSteps:
             stored[key] = self.tasks.storage.trash_identity(key)
         return {
             "ranger_steps": {
+                "id": uuid.uuid4().hex,
                 "steps": self.steps,
                 "paths": {p: _state(Path(p)) for p in paths},
                 "created": sorted(self.created, key=lambda p: len(Path(p).parts), reverse=True),
@@ -120,19 +122,39 @@ class RangerSteps:
 
 
 def reverse(tasks, receipt, actor, allowed):
-    for name, expected in receipt["paths"].items():
+    key = f"reverse:{receipt['id']}"
+    progress = tasks.storage.ranger_checkpoint(key) or {
+        "remaining": len(receipt["steps"]),
+        "paths": receipt["paths"],
+        "clients": receipt["clients"],
+        "trash": receipt["trash"],
+        "leftover": receipt.get("leftover"),
+    }
+    owners = {(client, key) for client, key, _ in progress["clients"]}
+    for name, expected in progress["paths"].items():
         path = tasks._guard(Path(name), allowed)
         if _state(path) != expected:
             raise StorageError(f"{path} changed since the organisation task.")
-    for client, key, expected in receipt["clients"]:
-        if _registration(tasks, client, key) != expected:
+        if any((info["client_id"], info["hash"]) not in owners for _, info in tasks.seeds(path)):
+            raise StorageError(f"Another torrent now uses {path}.")
+    for client, torrent_hash, expected in progress["clients"]:
+        if _registration(tasks, client, torrent_hash) != expected:
             raise StorageError("A torrent changed since the organisation task.")
-    for identifier, expected in receipt["trash"].items():
+    for identifier, expected in progress["trash"].items():
         if tasks.storage.trash_identity(identifier) != expected:
             raise StorageError("An original file changed in the trash.")
-    if leftover := receipt.get("leftover"):
+
+    def checkpoint():
+        progress["paths"] = {p: _state(Path(p)) for p in progress["paths"]}
+        progress["clients"] = [[c, h, _registration(tasks, c, h)] for c, h in owners]
+        tasks.storage.ranger_checkpoint(key, progress)
+
+    if leftover := progress["leftover"]:
         tasks.storage.restore(leftover["id"], actor)
-    for step in reversed(receipt["steps"]):
+        del progress["trash"][leftover["id"]]
+        progress["leftover"] = None
+        checkpoint()
+    for step in reversed(receipt["steps"][: progress["remaining"]]):
         current = Path(step["final"])
         original = Path(step["from"])
         tasks._guard(original, allowed)
@@ -150,6 +172,10 @@ def reverse(tasks, receipt, actor, allowed):
         tasks._reverse_item({**step, "undo": action}, actor, allowed)
         if "client" in action:
             tasks.refresh([action["client"]["id"]])
+        if identifier := action.get("restore"):
+            del progress["trash"][identifier]
+        progress["remaining"] -= 1
+        checkpoint()
     for folder in receipt["created"]:
         with contextlib.suppress(OSError):
             tasks._guard(Path(folder), allowed).rmdir()
