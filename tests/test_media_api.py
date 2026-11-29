@@ -674,7 +674,7 @@ def test_an_upgrade_whose_library_film_was_renamed_still_gets_a_poster():
     from torrentlinker.media_tracker import TrackerRows
 
     class Library(TrackerRows):
-        def artwork(self, client_id, identifier):
+        def artwork(self, client_id, identifier, *, for_variant=False):
             raise ValueError("Media item is unavailable. Refresh the media library.")
 
     entry = {"library_id": "gone", "facts": {"poster_url": "http://elsewhere/p.jpg"}}
@@ -690,7 +690,8 @@ def test_an_upgrade_finds_its_renamed_library_film_by_its_size(tmp_path):
     class Library(TrackerRows):
         lock = threading.RLock()
 
-        def artwork(self, client_id, identifier):
+        def artwork(self, client_id, identifier, *, for_variant=False):
+            assert for_variant
             if identifier == "gone":
                 raise ValueError("Media item is unavailable.")
             return tmp_path / f"{identifier}.webp"
@@ -700,4 +701,7 @@ def test_an_upgrade_finds_its_renamed_library_film_by_its_size(tmp_path):
     library.db.execute("CREATE TABLE media_items (id, client, size)")
     library.db.execute("INSERT INTO media_items VALUES ('renamed', 'default', 3389744672)")
     entry = {"library_id": "gone", "files": [{"name": "Nope.mkv", "size": 3389744672}]}
-    assert library.tracker_artwork("default", "h", entry) == tmp_path / "renamed.webp"
+    assert (
+        library.tracker_artwork("default", "h", entry, for_variant=True)
+        == tmp_path / "renamed.webp"
+    )
