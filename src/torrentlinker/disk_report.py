@@ -10,6 +10,7 @@ the disk with the most free space above the margin.
 from __future__ import annotations
 
 import os
+import stat
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -51,6 +52,12 @@ _walked: dict[str, tuple[float, int, bool]] = {}
 
 def tree_size(path: Path, budget: float = WALK_BUDGET, now=time.monotonic) -> tuple[int, bool]:
     """The bytes under `path` and whether the walk was cut short; never follows links."""
+    try:
+        mode = path.lstat()
+    except OSError:
+        return 0, True
+    if not stat.S_ISDIR(mode.st_mode):
+        return (mode.st_size if stat.S_ISREG(mode.st_mode) else 0), False
     key = str(path)
     cached = _walked.get(key)
     if cached and now() - cached[0] < CACHE_SECONDS:
@@ -71,9 +78,9 @@ def tree_size(path: Path, budget: float = WALK_BUDGET, now=time.monotonic) -> tu
                         else:
                             total += entry.stat(follow_symlinks=False).st_size
                     except OSError:
-                        continue
+                        partial = True
         except OSError:
-            continue
+            partial = True
     _walked[key] = (now(), total, partial)
     return total, partial
 

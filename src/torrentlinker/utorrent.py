@@ -423,6 +423,9 @@ class UtorrentApi:
     def recheck(self, hash: str) -> None:
         self._action("recheck", hash)
 
+    can_rename_torrent_folder = False
+    needs_repoint_metadata = True
+
     def repoint(
         self, hash: str, save_path: str, data: bytes | None = None, folder: str | None = None
     ) -> None:
@@ -435,6 +438,8 @@ class UtorrentApi:
             raise self._error(
                 "µTorrent can only be pointed at another folder from the torrent's own file"
             )
+        if read_torrent(data).infohash.lower() != hash.lower():
+            raise self._error("The .torrent file does not match this torrent")
         old = self.torrent(hash, with_files=False)
         if old is None:
             raise self._error("Torrent no longer exists in µTorrent")

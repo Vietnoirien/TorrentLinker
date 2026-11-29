@@ -218,7 +218,14 @@ class RtorrentApi:
             trackers = next(replies)
             urls = tuple(str(url) for url, *_ in trackers if url)
             files = (
-                {f.name: f.size for f in _files(t.name, multi, next(replies))} if with_files else {}
+                {
+                    f.name: f.size
+                    for f in _files(
+                        t.content_path.name if t.content_path else t.name, multi, next(replies)
+                    )
+                }
+                if with_files
+                else {}
             )
             detailed.append(
                 replace(
@@ -261,6 +268,9 @@ class RtorrentApi:
             name=str(f["d.name"]),
             save_path=Path(save_path),
             files={},
+            content_path=Path(directory)
+            if f["d.is_multi_file"]
+            else Path(directory) / str(f["d.name"]),
             tags=_tags(str(f["d.custom"])),
             progress=done,
             state=_state(
@@ -286,10 +296,15 @@ class RtorrentApi:
 
     def file_listing(self, hash: str) -> list[TorrentFile]:
         key = hash.upper()
-        name, multi, rows = self._batch(
-            [("d.name", key), ("d.is_multi_file", key), ("f.multicall", key, "", *FILE_FIELDS)]
+        directory, name, multi, rows = self._batch(
+            [
+                ("d.directory", key),
+                ("d.name", key),
+                ("d.is_multi_file", key),
+                ("f.multicall", key, "", *FILE_FIELDS),
+            ]
         )
-        return _files(str(name), bool(multi), rows)
+        return _files(PurePosixPath(directory).name if multi else str(name), bool(multi), rows)
 
     def files(self, hash: str) -> dict[str, int]:
         return {f.name: f.size for f in self.file_listing(hash)}
@@ -354,7 +369,7 @@ class RtorrentApi:
         when it was renamed on disk."""
         key = hash.upper()
         if int(self._call("d.is_multi_file", key)):
-            name = folder or str(self._call("d.name", key))
+            name = folder or PurePosixPath(str(self._call("d.directory", key))).name
             save_path = str(PurePosixPath(save_path) / name)
         self._call("d.directory.set", key, save_path)
 

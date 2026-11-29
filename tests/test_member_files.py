@@ -115,3 +115,24 @@ def test_a_moved_folder_keeps_settings_and_grants_pointing_at_the_new_path(serve
     task_id = browser.get("/api/files/tasks").json()["tasks"][0]["id"]
     assert browser.post(f"/api/files/tasks/{task_id}/undo/0").status_code == 200
     assert app.state.accounts.actor(lea).folders == {str(films / "Dune")}
+
+
+def test_undo_uses_the_members_current_grant(server):
+    app, browser, films, private = server
+    lea = member(app, "lea", Permission.MANAGE_FILES)
+    app.state.accounts.set_media_limits(lea, None, [str(films)])
+    sign_in(browser, "lea")
+    original = films / "Dune" / "Dune.mkv"
+    target = films / "Done" / original.name
+    assert (
+        browser.post(
+            "/api/files/tasks",
+            json={"kind": "move", "items": [{"from": str(original), "to": str(target.parent)}]},
+        ).status_code
+        == 202
+    )
+    task = finish(browser)
+    assert task["state"] == "done"
+    app.state.accounts.set_media_limits(lea, None, [str(private)])
+    assert browser.post(f"/api/files/tasks/{task['id']}/undo/0").status_code == 409
+    assert target.exists() and not original.exists()

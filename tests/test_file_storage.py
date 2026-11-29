@@ -216,3 +216,48 @@ def test_a_full_disk_trashes_in_place_and_emptying_deletes_it_there(
     (film / "extra.txt").unlink()
     assert storage.empty("owner") == 1
     assert not film.exists() and storage.trashed_in_place() == []
+
+
+def test_crash_after_trash_rename_reconstructs_a_restorable_record(tmp_path, library, monkeypatch):
+    storage = make(tmp_path, library)
+    path = library / "Films" / "Dune (2021)"
+    rename = os.rename
+
+    def interruption(src, dst):
+        rename(src, dst)
+        raise SystemExit("process stopped after rename")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", interruption)
+        with pytest.raises(SystemExit):
+            storage.trash(path, "tester", "cleanup")
+    storage.close()
+    storage = make(tmp_path, library)
+    assert storage.reconcile() == 1
+    [item] = storage.listing()["disks"][0]["items"]
+    assert item["by"] == "tester" and item["reason"] == "cleanup"
+    storage.restore(item["id"], "tester")
+    assert (path / "Dune.mkv").read_bytes() == b"x" * 1234
+
+
+def test_full_disk_purge_preserves_same_size_replacement(tmp_path, library, monkeypatch):
+    import errno
+
+    clock = Clock()
+    storage = make(tmp_path, library, clock)
+    path = library / "Films" / "Dune (2021)" / "Dune.mkv"
+    replacement = library / "replacement"
+    replacement.write_bytes(b"z" * path.stat().st_size)
+    with monkeypatch.context() as patch:
+
+        def full(*args, **kwargs):
+            raise OSError(errno.ENOSPC, "full")
+
+        patch.setattr(Path, "mkdir", full)
+        item = storage.trash(path, "tester")
+    assert item["in_place"]
+    replacement.replace(path)
+    clock.t += DAY * 8
+    storage.purge_expired()
+    assert path.read_bytes() == b"z" * 1234
+    assert storage.journal()[0]["state"] == "failed"

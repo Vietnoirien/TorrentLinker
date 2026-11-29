@@ -93,7 +93,7 @@ function diskCard(d) {
 function smartHTML(h) {
   if (!h || h.unavailable) return `<dt>${say("Health", "Santé")}</dt><dd><span class="badge warn">${say("Unknown", "Inconnue")}</span> ${tip("smartctl is not allowed and Scrutiny is not set. See the ⚙ settings of this tab.", "smartctl n'est pas autorisé et Scrutiny n'est pas configuré. Voir les réglages ⚙ de cet onglet.", detail)}</dd>`;
   const sectors = h.reallocated ? say(`${h.reallocated} reallocated sectors`, `${h.reallocated} secteurs réalloués`) : say("SMART status failing", "état SMART en échec");
-  const status = h.status === "ok" ? `<span class="badge ok">${say("Good", "Bon état")}</span>` : `<span class="badge bad">${say("Alert", "Alerte")}</span> ${tip(`${sectors}${h.pending ? `, ${h.pending} ${say("pending", "en attente")}` : ""}: ${say("the disk is wearing out. Think of replacing it.", "le disque s'use. Pensez à le remplacer.")}`, say("Why the alert", "Pourquoi l'alerte"), detail)}`;
+  const status = h.status === "ok" ? `<span class="badge ok">${say("Good", "Bon état")}</span>` : `<span class="badge bad">${say("Alert", "Alerte")}</span> ${TLInfo.html(`${sectors}${h.pending ? `, ${h.pending} ${say("pending", "en attente")}` : ""}: ${say("the disk is wearing out. Think of replacing it.", "le disque s'use. Pensez à le remplacer.")}`, say("Why the alert", "Pourquoi l'alerte"))}`;
   return `<dt>${say("Health", "Santé")}</dt><dd>${status}</dd><dt>${say("Temperature", "Température")}</dt><dd>${h.temperature ?? "—"} °C</dd><dt>${say("Age", "Âge")}</dt><dd>${h.hours ?? "—"} ${say("h of use", "h d'utilisation")}</dd>`;
 }
 const copyBtn = (text) => `<button data-k="copy" data-v="${esc(text)}">${say("Copy", "Copier")}</button>`;
@@ -103,7 +103,7 @@ function disksSettingsHTML() {
   return `<div class="row between"><h2>${say("Disk settings", "Réglages des disques")}</h2><button class="quiet" data-close aria-label="${say("Close", "Fermer")}">✕</button></div>
     <section class="sect"><div class="row"><h3>Scrutiny</h3>${tip("Address of Scrutiny's API, which gives the health of the disks it knows. Leave empty to not use it.", "Adresse de l'API de Scrutiny, qui fournit la santé des disques qu'il connaît. Laissez vide pour ne pas l'utiliser.", say("Help on Scrutiny", "Aide sur Scrutiny"))}</div>
       <div class="row"><input data-k="scr" value="${esc(d.scrutiny_url)}" placeholder="http://scrutiny:8080" style="width:260px" aria-label="${say("Scrutiny address", "Adresse de Scrutiny")}"><button data-k="scrsave">${say("Save", "Enregistrer")}</button><button data-k="scrtest">${say("Test", "Tester")}</button></div></section>
-    <section class="sect"><div class="row"><h3>smartctl</h3><span class="badge ${any ? "ok" : "warn"}">${any ? say("Allowed", "Autorisé") : say("Not allowed", "Non autorisé")}</span>${tip(any ? "smartctl reads the disks' health, read-only." : "smartctl is not allowed for this server: disk health is unknown" + (d.scrutiny_url ? ", Scrutiny gives it for the disks it knows" : "") + ". To allow it (read-only), add this to the compose file.", any ? "smartctl lit la santé des disques en lecture seule." : "smartctl n'est pas autorisé pour ce serveur : la santé des disques est inconnue" + (d.scrutiny_url ? ", Scrutiny la fournit pour les disques qu'il connaît" : "") + ". Pour l'autoriser (lecture seule), ajoutez ceci au fichier compose.", say("Help on smartctl", "Aide sur smartctl"))}</div>
+    <section class="sect"><div class="row"><h3>smartctl</h3><span class="badge ${any ? "ok" : "warn"}">${any ? say("Allowed", "Autorisé") : say("Not allowed", "Non autorisé")}</span>${tip(any ? "Disk health and alerts refresh when TorrentLinker requests disk details. smartctl reads disk health in read-only mode." : "smartctl is not allowed for this server: disk health is unknown" + (d.scrutiny_url ? ", Scrutiny gives it for the disks it knows" : "") + ". To allow it (read-only), add this to the compose file.", any ? "Les alertes sont actualisées quand TorrentLinker consulte les disques. smartctl lit leur santé en lecture seule." : "smartctl n'est pas autorisé pour ce serveur : la santé des disques est inconnue" + (d.scrutiny_url ? ", Scrutiny la fournit pour les disques qu'il connaît" : "") + ". Pour l'autoriser (lecture seule), ajoutez ceci au fichier compose.", say("Help on smartctl", "Aide sur smartctl"))}</div>
       ${any ? "" : code("# docker compose\nservices:\n  torrentlinker:\n    cap_add:\n      - SYS_RAWIO\n    devices:\n      - /dev/sda:/dev/sda\n      - /dev/sdb:/dev/sdb")}</section>
     <div class="dialog-foot"><button class="primary" data-close>${say("Close", "Fermer")}</button></div>`;
 }
@@ -132,18 +132,21 @@ function rebalanceHTML() {
   const title = `<h3>${say("Rebalance", "Rééquilibrer")}</h3>`;
   const line = (text, en, french) => `<section class="card sect"><div class="row">${title}<span class="muted">${text}</span>${tip(en, french, detail)}</div></section>`;
   if (r.state === "balanced") return line(say("Nothing to do", "Rien à faire"), "No disk is under the 10 % margin.", "Aucun disque n'est sous la marge de 10 %.");
-  if (r.state === "no-room") return line(say("Nowhere to move to", "Nulle part où déplacer"), "Every disk is under the margin: there is nowhere to move films to.", "Tous les disques sont sous la marge : aucun endroit où déplacer des films.");
-  if (r.state === "no-folder") return line(`${esc(r.target.name)}: ${say("no library folder", "pas de dossier de bibliothèque")}`, `${r.target.name} has room but no Library Folder: add one in Settings to move films there.`, `${r.target.name} a de la place mais aucun dossier de bibliothèque : ajoutez-en un dans Paramètres pour y déplacer des films.`);
+  if (r.state === "no-room") return line(say("Nowhere to move to", "Nulle part où déplacer"), "No writable destination has space above the 10% margin.", "Aucune destination accessible en écriture ne dispose de place au-dessus de la marge de 10 %.");
+  if (r.state === "no-folder") return line(`${esc(r.target.name)}: ${say("no library folder", "pas de dossier de bibliothèque")}`, `${r.target.name} has room. Choose a writable Library Folder on a disk with free space in Settings.`, `${r.target.name} a de la place. Choisissez dans Paramètres un dossier de bibliothèque accessible en écriture sur un disque qui a assez de place.`);
   const blocks = r.sources.map((b) => {
     const picked = b.films.filter((f) => S.rebPick.has(f.path)), bytes = picked.reduce((a, f) => a + f.size, 0);
-    const missing = b.disk.margin - b.disk.free, open = S.rebOpen.has(b.disk.name);
-    const en = `${b.disk.name} is ${b.disk.free <= 0 ? "full" : "almost full"} (${size(b.disk.free)} free, 10 % margin = ${size(b.disk.margin)}). Each shared film is moved by its client, which keeps sharing, then the original is removed after verification. Copy between disks of about ${duration(bytes / r.speed)}.${bytes < missing ? ` The margin needs ${size(missing)}: the rest is outside the Library Folders, TorrentLinker does not touch it.` : ""}`;
-    const french = `${b.disk.name} ${b.disk.free <= 0 ? "est plein" : "est presque plein"} (${size(b.disk.free)} libres, marge de 10 % = ${size(b.disk.margin)}). Chaque film en partage est déplacé par son client, qui continue de partager, puis l'original est supprimé après vérification. Copie entre disques d'environ ${duration(bytes / r.speed)}.${bytes < missing ? ` La marge demanderait ${size(missing)} : le reste est hors des dossiers de bibliothèque, TorrentLinker n'y touche pas.` : ""}`;
-    const label = picked.length ? say(`Free ${b.disk.name}: ${picked.length} film(s), ${size(bytes)} → ${r.target.name}`, `Libérer ${b.disk.name} : ${picked.length} film${picked.length > 1 ? "s" : ""}, ${size(bytes)} → ${r.target.name}`) : say(`Free ${b.disk.name}: no film chosen`, `Libérer ${b.disk.name} : aucun film choisi`);
+    const open = S.rebOpen.has(b.disk.name), over = bytes > r.target.usable;
+    const approximate = picked.some((f) => f.partial);
+    const estimate = (approximate ? "≥ " : "") + size(bytes);
+    const en = `Copy to ${r.target.folder}: about ${duration(bytes / r.speed)}. ${size(r.target.usable)} is available above the destination’s 10% margin. Unseeded originals stay on the source disk until the trash is purged. Client-managed moves can free space after verification; re-pointed torrents keep the original in the trash.`;
+    const french = `Copie vers ${r.target.folder} : environ ${duration(bytes / r.speed)}. Il reste ${size(r.target.usable)} au-dessus de la marge de 10 % sur la destination. Les originaux hors partage occupent le disque source jusqu’à la purge de la corbeille. Un déplacement géré par le client peut libérer la place après vérification ; pour un torrent re-pointé, l’original va à la corbeille.`;
+    const label = picked.length ? say(`Move from ${b.disk.name}: ${picked.length} film(s), ${estimate} → ${r.target.name}`, `Déplacer depuis ${b.disk.name} : ${picked.length} film(s), ${estimate} → ${r.target.name}`) : say(`No films selected on ${b.disk.name}`, `Aucun film sélectionné sur ${b.disk.name}`);
     return `<div class="sect" style="margin:0 0 8px"><div class="row"><b>${esc(label)}</b>${tip(en, french, detail)}<span class="grow"></span>
-      <button data-k="rebview" data-d="${esc(b.disk.name)}" aria-expanded="${open}">${open ? say("Hide", "Masquer") : say("View", "Voir")}</button><button class="primary" data-k="rebgo" data-d="${esc(b.disk.name)}" ${picked.length ? "" : "disabled"}>${say("Start", "Lancer")}</button></div>
+      <button data-k="rebview" data-d="${esc(b.disk.name)}" aria-expanded="${open}">${open ? say("Hide", "Masquer") : say("View", "Voir")}</button><button class="primary" data-k="rebgo" data-d="${esc(b.disk.name)}" ${picked.length && !over ? "" : "disabled"}>${say("Start", "Lancer")}</button></div>
+      ${over ? `<p class="note warn">${say("This selection exceeds the destination’s 10% margin.", "Cette sélection dépasse la place disponible au-dessus de la marge de 10 %.")}</p>` : ""}
       ${open ? `<div class="panel" style="margin-top:8px"><table class="list"><tbody>${b.films.map((f) => `<tr><td style="width:30px"><input type="checkbox" data-k="reb" data-p="${esc(f.path)}" ${S.rebPick.has(f.path) ? "checked" : ""}></td>
-        <td style="width:40px">${icon({ film: { id: f.id }, dir: true })}</td><td class="name">${esc(f.title)}</td><td class="num">${size(f.size)}</td>
+        <td style="width:40px">${icon({ film: { id: f.id }, dir: true })}</td><td class="name">${esc(f.title)}</td><td class="num">${f.partial ? "≥ " : ""}${size(f.size)}</td>
         <td>${f.seed ? `<span class="badge ok">▲ ${esc(f.seed.client)}</span>` : ""}</td></tr>`).join("")}</tbody></table></div>` : ""}</div>`;
   }).join("");
   return `<section class="card sect"><div class="row">${title}${tip("Moves films from the almost full disks to the disk with room. The moves open in Tasks; you can undo them.", "Déplace des films des disques presque pleins vers le disque qui a de la place. Les déplacements s'ouvrent dans Tâches, vous pouvez les annuler.", say("Help on rebalancing", "Aide sur le rééquilibrage"))}</div>${blocks}</section>`;
@@ -339,7 +342,12 @@ async function load() {
     }
     else if (S.tab === "organisation") S.org = await api("organisation");
     else if (S.tab === "trash") { S.trash = await api("trash"); S.owner = S.trash.owner !== false; }
-    else { S.tasks = (await api("journal")).operations; S.queue = (await api("tasks")).tasks; }
+    else {
+      const queue = await api("tasks");
+      S.queue = queue.tasks;
+      S.owner = queue.owner !== false;
+      S.tasks = S.owner ? (await api("journal")).operations : [];
+    }
   } catch (e) { fail(e); }
   if (S.settings && $("dialog").open) refreshSettings();
   else if (!document.querySelector("dialog[open]") && !orgBusy()) render();
@@ -375,7 +383,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.k === "disksettings") return openSettings(disksSettingsHTML);
   if (t.dataset.k === "rebgo") {
     const block = S.rebal.sources.find((b) => b.disk.name === t.dataset.d), paths = block.films.filter((f) => S.rebPick.has(f.path)).map((f) => f.path);
-    try { const r = await api("rebalance/apply", { paths }); TLToast.show(say(`${r.queued} film(s) queued: follow them in Tasks.`, `${r.queued} film(s) lancé(s) : suivez-les dans Tâches.`)); S.rebPick = null; S.tab = "tasks"; render(); } catch (x) { fail(x); }
+    try { const r = await api("rebalance/apply", { paths, target: S.rebal.target.folder }); TLToast.show(say(`${r.queued} film(s) queued: follow them in Tasks.`, `${r.queued} film(s) lancé(s) : suivez-les dans Tâches.`)); S.rebPick = null; S.tab = "tasks"; render(); } catch (x) { fail(x); }
     return load();
   }
   if (t.dataset.k === "go") return openPane(S.active, t.dataset.p);

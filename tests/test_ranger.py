@@ -1205,3 +1205,151 @@ def test_a_season_spread_over_two_series_folders_holds_only_its_season(tmp_path:
     seeds = seeds_of([("c", "qBittorrent", s05)])
     s04 = series / "X - le film (1993)" / "Saison 04" / "X S04E01.mkv"
     assert seeds_under(s04, seeds) == []
+
+
+def test_resume_in_place_keeps_the_finished_rename_and_completes_the_next(world: World):
+    old = world.films / "Alien.1979.720p.mkv"
+    subtitle = old.with_suffix(".srt")
+    old.write_bytes(b"the only film")
+    subtitle.write_bytes(b"the only subtitles")
+    world.organise()
+    item = next(i for i in world.board.items(str(world.films)) if i.path == str(old))
+    plan = world.board.plan_item(item, str(world.films))
+    first, second = plan["renames"]
+    finished = Path(first["to"])
+    finished.parent.mkdir()
+    Path(first["from"]).rename(finished)
+
+    with world.queue._db as db:
+        db.execute("INSERT INTO jobs VALUES ('restart', 'Ranger', 'owner', 0, 'running')")
+        db.execute(
+            "INSERT INTO items (job, seq, prov, top, kind, title, state, plan)"
+            " VALUES ('restart', 0, ?, ?, 'film', '', 'running', ?)",
+            (str(world.films), str(old), json.dumps(plan)),
+        )
+    assert world.queue.resume() == 1
+    assert world.tasks.snapshot()[0]["state"] == "done"
+    assert finished.read_bytes() == b"the only film"
+    assert Path(second["to"]).read_bytes() == b"the only subtitles"
+
+
+@pytest.mark.parametrize("across", [False, True])
+def test_resume_keeps_unexpected_destination_contents(world: World, monkeypatch, across):
+    world.organise()
+    item = next(i for i in world.board.items(str(world.old)) if i.name == DUNE)
+    plan = world.board.plan_item(item, str(world.films))
+    monkeypatch.setattr(file_tasks, "same_device", lambda a, b: not across)
+    src = Path(item.path)
+    collision = world.films / (src.name if across else Path(plan["new_top"]).name)
+    collision.mkdir()
+    note = collision / "belongs-to-the-owner.txt"
+    note.write_bytes(b"keep this")
+    with world.queue._db as db:
+        db.execute("INSERT INTO jobs VALUES ('restart', 'Ranger', 'owner', 0, 'running')")
+        db.execute(
+            "INSERT INTO items (job, seq, prov, top, kind, title, state, plan)"
+            " VALUES ('restart', 0, ?, ?, 'film', '', 'running', ?)",
+            (str(world.old), str(src), json.dumps(plan)),
+        )
+    assert world.queue.resume() == 1
+    assert world.tasks.snapshot()[0]["state"] == "failed"
+    assert note.read_bytes() == b"keep this"
+    assert (src / f"{DUNE}.mkv").read_bytes() == b"v" * 100
+
+
+def test_route_only_considers_disks_with_a_library_of_the_right_kind(world: World):
+    more = world.root / "More films"
+    more.mkdir()
+    world.register(more, ContentKind.MOVIE)
+    world.organise()
+    world.board.set_role(str(more), "lib", "films")
+    item = next(i for i in world.board.items(str(world.old)) if i.name == DUNE)
+    cards = [
+        {"id": p.name, "name": p.name, "roots": [str(p)], "usable": n, "writable": True}
+        for p, n in ((world.series, 3000), (more, 2000), (world.films, 1000))
+    ]
+    assert world.board.route(str(world.old), item, cards)["lib"]["path"] == str(more)
+
+
+def test_sample_only_film_stays_in_review_and_does_not_break_the_summary(world: World):
+    sample = world.old / "Example.Sample.2023.mkv"
+    sample.write_bytes(b"sample")
+    world.organise()
+    item = next(i for i in world.board.items(str(world.old)) if i.path == str(sample))
+    assert not item.recognised
+    summary = world.board.summary([str(world.old)])
+    assert summary["n"] == 5 and summary["review"] == 2
+    assert world.board.plan_item(item, str(world.films))["review"]
+
+
+def test_in_place_ranger_preserves_a_repoint_only_torrents_name(world: World):
+    from tests.test_file_tasks import SeedClient
+
+    class VerifyingClient(SeedClient):
+        checking = False
+
+        def recheck(self, hash):
+            self.calls.append(("recheck", hash))
+            self.checking = True
+
+        def torrent(self, hash, with_files=True):
+            torrent = self.torrents[hash]
+            if self.checking:
+                self.checking = False
+                found = torrent.save_path / next(iter(torrent.files))
+                assert found.read_bytes() == b"the only copy"
+                return replace(torrent, state="checking")
+            return torrent
+
+    source = world.films / "Solaris.1972.1080p.mkv"
+    source.write_bytes(b"the only copy")
+    torrent = Torrent(
+        "a" * 40,
+        source.name,
+        world.films,
+        files={source.name: source.stat().st_size},
+        progress=1,
+        state="uploading",
+    )
+    world.client = VerifyingClient(torrent, native=False)
+    links = world.root / "links"
+    links.mkdir()
+    world.organise()
+    summary = world.board.summary([str(world.films)])
+    assert summary["nblocked"] == 1 and summary["n"] == 0
+    world.board.link_root_of = world.tasks.link_root_of = lambda _: str(links)
+    summary = world.board.summary([str(world.films)])
+    assert (summary["n"], summary["torrents"], summary["liens"]) == (1, 1, 1)
+    assert summary["link_root"] == str(links)
+    world.queue.enqueue(
+        "Ranger", "owner", [{"top": str(source), "prov": str(world.films), "kind": "film"}]
+    )
+    task = world.tasks.snapshot()[0]
+    assert task["state"] == "done", task["items"][0]["reason"]
+    final = world.films / "Solaris (1972)" / "Solaris (1972).mkv"
+    assert final.read_bytes() == b"the only copy"
+    link = world.client.torrents[torrent.hash].save_path / source.name
+    assert link.is_symlink() and link.resolve() == final
+    assert ("recheck", torrent.hash) in world.client.calls
+    assert ("start", torrent.hash) in world.client.calls
+
+
+def test_ranger_summary_counts_clients_with_same_hash_and_no_links_for_native_folder_moves(world):
+    first, second = "one", "two"
+    path = world.old / DUNE
+    torrent = Torrent(
+        "a" * 40,
+        DUNE,
+        world.old,
+        files={f"{DUNE}/{DUNE}.mkv": 100},
+        progress=1,
+        state="uploading",
+    )
+    known = [(first, "Client 1", torrent), (second, "Client 2", torrent)]
+    world.board.seeds = lambda: seeds_of(known)
+    world.board.client_of = lambda _: Qb(torrent)
+    world.organise()
+    item = next(i for i in world.board.items(str(world.old)) if i.path == str(path))
+    assert {i["client_id"] for i in item.torrents} == {first, second}
+    summary = world.board.summary([str(world.old)])
+    assert (summary["nblocked"], summary["torrents"], summary["liens"]) == (0, 2, 0)

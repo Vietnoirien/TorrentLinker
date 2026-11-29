@@ -42,6 +42,7 @@ class Operation(BaseModel):
 
 
 class Rebalancing(BaseModel):
+    target: str = Field(default="", max_length=4096)
     paths: list[str] = Field(min_length=1, max_length=500)
 
 
@@ -76,8 +77,24 @@ def file_routes(
         return [f for f in library if str(f) in actor.folders]
 
     def within(actor: Actor):
-        scope = granted(actor)
-        return lambda path: any(path == f or path.is_relative_to(f) for f in scope)
+        def allowed(path: Path) -> bool:
+            if not path.is_absolute() or ".." in path.parts:
+                return False
+            current = actor
+            if not actor.owner:
+                accounts = app.state.accounts
+                current = (
+                    accounts.viewer_actor(actor.account, actor.viewer, actor.screen)
+                    if actor.viewer
+                    else accounts.actor(actor.account)
+                )
+            return bool(
+                current
+                and current.holds(Permission.MANAGE_FILES)
+                and any(path.is_relative_to(f) for f in granted(current))
+            )
+
+        return allowed
 
     def who(request: Request) -> str:
         actor = request.state.actor
@@ -104,7 +121,10 @@ def file_routes(
         try:
             if not within(request.state.actor)(Path(body.path)):
                 raise StorageError("You may only trash files in your granted folders.")
-            return storage.trash(Path(body.path), who(request))
+            with storage.mutations:
+                if seeds(Path(body.path)):
+                    raise StorageError("Use an Explorer trash task for files used by a torrent.")
+                return storage.trash(Path(body.path), who(request))
         except StorageError as error:
             raise refuse(error) from error
 
@@ -139,7 +159,11 @@ def file_routes(
     @app.post("/api/files/journal/{identifier}/undo")
     def undo(identifier: str, request: Request) -> dict:
         try:
-            return {"restored": storage.undo(identifier, who(request))}
+            return {
+                "restored": tasks.undo_operation(
+                    identifier, who(request), allowed=within(request.state.actor)
+                )
+            }
         except StorageError as error:
             raise refuse(error) from error
 
@@ -182,7 +206,7 @@ def file_routes(
     def queue(request: Request) -> dict:
         actor = request.state.actor
         mine = [t for t in tasks.snapshot() if actor.owner or t["actor"] == who(request)]
-        return {"tasks": mine}
+        return {"tasks": mine, "owner": actor.owner}
 
     @app.post("/api/files/tasks/{identifier}/cancel")
     @needs(Permission.MANAGE_FILES)
@@ -200,7 +224,11 @@ def file_routes(
         if found is not None and not (request.state.actor.owner or found["actor"] == who(request)):
             raise HTTPException(404, "Unknown task.")
         try:
-            return {"restored": tasks.undo(identifier, index, who(request))}
+            return {
+                "restored": tasks.undo(
+                    identifier, index, who(request), allowed=within(request.state.actor)
+                )
+            }
         except (StorageError, KeyError, IndexError) as error:
             raise HTTPException(409, str(error) or "Unknown task.") from error
 
@@ -260,11 +288,15 @@ def file_routes(
         found = rebalance(cards()["disks"]) if rebalance else {}
         if found.get("state") != "proposal":
             raise HTTPException(409, "There is nothing to rebalance now.")
-        folder, paths = destination(found, body.paths)
-        if not paths:
-            raise HTTPException(409, "None of these films is part of the proposal.")
+        if body.target and body.target != found["target"]["folder"]:
+            raise HTTPException(409, "The destination changed. Review the new proposal.")
         try:
-            task = tasks.submit("move", [{"from": p, "to": folder} for p in paths], who(request))
+            folder, paths = destination(found, body.paths)
+            if not paths:
+                raise HTTPException(409, "None of these films is part of the proposal.")
+            task = tasks.submit(
+                "move", [{"from": p, "to": folder, "rebalance": "1"} for p in paths], who(request)
+            )
         except StorageError as error:
             raise refuse(error) from error
         return {"task": task["id"], "queued": len(paths)}

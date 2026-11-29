@@ -420,3 +420,25 @@ def unreachable_download_folders(
         return []  # qBittorrent seems to share this computer's paths
     mapper = PathMapper(mappings)
     return [f for f in folders if mapper.to_qbit(str(f)) == str(f)]
+
+
+class MappedStorageClient(MappedQbit):
+    """Mapped file operations with the relocation capabilities of the actual client."""
+
+    def __init__(
+        self,
+        inner: Qbit,
+        mapper: PathMapper,
+        cached_metadata: Callable[[str], bytes | None] | None = None,
+    ) -> None:
+        super().__init__(inner, mapper)
+        # File tasks dispatch native moves vs stopped re-pointing by these optional ports.
+        self.cached_metadata = cached_metadata
+        self.needs_repoint_metadata = getattr(inner, "needs_repoint_metadata", False)
+        self.can_rename_torrent_folder = getattr(inner, "can_rename_torrent_folder", True)
+        for name in ("repoint", "set_location", "export_torrent"):
+            if getattr(inner, name, None) is None:
+                setattr(self, name, None)
+
+    def client_path(self, path: str) -> str:
+        return self._mapper.to_qbit(path)

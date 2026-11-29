@@ -57,3 +57,46 @@ def test_bulk_move_lists_each_torrent_once_per_client(tmp_path):
     finally:
         server.should_exit = True
         thread.join(5)
+
+
+def test_member_queue_loads_without_requesting_the_owner_journal(tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+
+    server, thread, base = serve(tmp_path)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page()
+            journal = []
+            page.route(
+                "**/api/files/journal",
+                lambda route: (journal.append(route.request.url), route.fulfill(status=403)),
+            )
+            page.route(
+                "**/api/files/tasks",
+                lambda route: route.fulfill(
+                    json={
+                        "owner": False,
+                        "tasks": [
+                            {
+                                "id": "mine",
+                                "kind": "move",
+                                "actor": "member",
+                                "state": "running",
+                                "created": 0,
+                                "items": [],
+                            }
+                        ],
+                    }
+                ),
+            )
+            sign_in(page, base)
+            shell_navigate(page, "files")
+            panel = page.frame_locator("#files-frame")
+            panel.locator('[data-tab="tasks"]').click()
+            expect(panel.locator('[data-cancel="mine"]')).to_be_visible()
+            assert journal == []
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(5)

@@ -2,8 +2,7 @@
 
 qBittorrent, Deluge and Transmission move and rename the files themselves. rTorrent and
 µTorrent cannot, so the app stops the torrent, moves the files on disk, points the client
-at the new place, rechecks and starts it again. Whatever fails, the torrent is started
-again, at its old place when nothing moved or the move was undone.
+at the new place, rechecks and starts it again. An unverified rollback leaves the torrent stopped.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from torrentlinker.domain import Torrent
+from torrentlinker.file_storage import rename_new
 from torrentlinker.qbit import Qbit
 
 
@@ -85,8 +85,41 @@ def check(client: Qbit, hash: str, timeout: float = 600) -> bool:
         CHECK_STARTS_WITHIN,
     )
     if not started:
-        return True  # a small torrent checked between two looks
+        return False
     return _wait(client, hash, lambda t: "checking" not in t.state.lower(), timeout)
+
+
+def verify_at(
+    client: Qbit, hash: str, save: Path, timeout: float = 600, *, content: Path | None = None
+) -> None:
+    """Require a fresh, finished check and the expected client registration."""
+    if not check(client, hash, timeout):
+        raise StorageMoveError("The Torrent Client did not confirm a finished recheck.")
+    after = client.torrent(hash, with_files=False)
+    if (
+        after is None
+        or after.save_path != save
+        or after.progress != 1
+        or _busy(after)
+        or after.state.lower() in {"error", "missingfiles"}
+        or (content is not None and after.content_path != content)
+    ):
+        raise StorageMoveError(f"The Torrent Client does not find all the pieces at {save}.")
+
+
+def metadata(client: Qbit, hash: str) -> bytes | None:
+    if getattr(client, "needs_repoint_metadata", False):
+        from torrentlinker.torrent_meta import read_torrent
+
+        if len(hash) != 40 or any(c not in "0123456789abcdef" for c in hash.lower()):
+            raise StorageMoveError("Invalid torrent infohash.")
+        cached = getattr(client, "cached_metadata", None)
+        data = cached(hash.lower()) if cached else None
+        if data is None or read_torrent(data).infohash.lower() != hash.lower():
+            raise StorageMoveError("The matching original .torrent is required to move this seed.")
+        return data
+    export = getattr(client, "export_torrent", None)
+    return export(hash) if export else None
 
 
 def _roots(torrent: Torrent) -> list[str]:
@@ -106,11 +139,11 @@ def _relocate_on_disk(torrent: Torrent, destination: Path) -> list[tuple[Path, P
             source, target = torrent.save_path / name, destination / name
             if os.path.lexists(target):
                 raise StorageMoveError(f"{target} already exists.")
-            os.rename(source, target)
+            rename_new(source, target)
             done.append((source, target))
     except Exception:
         for source, target in reversed(done):
-            os.rename(target, source)
+            rename_new(target, source)
         raise
     return done
 
@@ -133,43 +166,30 @@ def move_torrent(
         # The client reports the new place once its copy is done, then may check the data
         # there: the move is over when it is at the new place and no longer at work.
         if not _wait(client, hash, lambda t: t.save_path == destination and not _busy(t), timeout):
-            raise StorageMoveError(
-                f"The Torrent Client did not report {destination}; the torrent stays at "
-                f"{torrent.save_path} until it does."
-            )
+            raise StorageMoveError(f"The Torrent Client did not confirm the move to {destination}.")
         return
     repoint = getattr(client, "repoint", None)
     if repoint is None:
         raise StorageMoveError("This Torrent Client cannot move a torrent that is already added.")
-    data = (
-        torrent_file() if torrent_file else getattr(client, "export_torrent", lambda h: None)(hash)
-    )
+    data = torrent_file() if torrent_file else metadata(client, hash)
     client.pause(hash)
-    moved: list[tuple[Path, Path]] = []
+    moved = _relocate_on_disk(torrent, destination)
     try:
-        moved = _relocate_on_disk(torrent, destination)
         repoint(hash, str(destination), data)
-        if not check(client, hash, timeout):
-            raise StorageMoveError("The recheck did not finish in time.")
-        after = client.torrent(hash, with_files=False)
-        if after is None or after.progress < 1:
-            raise StorageMoveError("The Torrent Client does not find the files at the new place.")
+        verify_at(client, hash, destination, timeout)
     except Exception as error:
-        for source, target in reversed(moved):
-            if os.path.lexists(target) and not os.path.lexists(source):
-                os.rename(target, source)
-        if moved:
-            try:
-                repoint(hash, str(torrent.save_path), data)
-            except Exception:  # noqa: BLE001 - the original error matters more
-                pass
-        raise (
-            error
-            if isinstance(error, StorageMoveError)
-            else StorageMoveError(f"{error}. The torrent stays at {torrent.save_path}.")
-        ) from error
-    finally:
+        try:
+            for source, target in reversed(moved):
+                if os.path.lexists(source):
+                    raise StorageMoveError(f"Cannot restore {source}: the path already exists.")
+                rename_new(target, source)
+            repoint(hash, str(torrent.save_path), data)
+            verify_at(client, hash, torrent.save_path, timeout)
+        except Exception as rollback:
+            raise StorageMoveError(f"{error}. Could not verify rollback: {rollback}.") from error
         client.start(hash)
+        raise StorageMoveError(str(error)) from error
+    client.start(hash)
 
 
 def rename_in_torrent(
@@ -183,8 +203,7 @@ def rename_in_torrent(
 ) -> None:
     """Rename a path inside the torrent (relative to its save path) in its Torrent Client.
 
-    rTorrent and µTorrent can only follow a rename of the torrent's own folder: that is a
-    disk rename, then the same re-point and recheck as a move."""
+    rTorrent follows a rename of its own folder through a disk rename and verified repoint."""
     torrent = _found(client, hash)
     if getattr(client, "repoint", None) is None:
         client.rename_file(hash, old, new)
@@ -192,7 +211,7 @@ def rename_in_torrent(
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             now = client.torrent(hash, with_files=True)
-            if now is None or new in now.files or not now.files:
+            if now is not None and any(n == new or n.startswith(new + "/") for n in now.files):
                 return
             time.sleep(0.2)
         raise StorageMoveError(f"The Torrent Client did not take the new name {new}.")
@@ -207,24 +226,26 @@ def rename_in_torrent(
         for n in torrent.files
     ):
         raise StorageMoveError("Only a torrent's own folder can be renamed in this Torrent Client.")
-    client.pause(hash)
     source, target = torrent.save_path / old_parts[0], torrent.save_path / new_parts[0]
-    done = False
+    if os.path.lexists(target):
+        raise StorageMoveError(f"{target} already exists.")
+    if not getattr(client, "can_rename_torrent_folder", True):
+        raise StorageMoveError("µTorrent cannot follow a renamed torrent folder.")
+    data = torrent_file() if torrent_file else metadata(client, hash)
+    client.pause(hash)
+    rename_new(source, target)
     try:
-        if os.path.lexists(target):
-            raise StorageMoveError(f"{target} already exists.")
-        os.rename(source, target)
-        done = True
-        data = (
-            torrent_file()
-            if torrent_file
-            else getattr(client, "export_torrent", lambda h: None)(hash)
-        )
         client.repoint(hash, str(torrent.save_path), data, new_parts[0])  # type: ignore[attr-defined]
-        check(client, hash, timeout)
+        verify_at(client, hash, torrent.save_path, timeout, content=target)
     except Exception as error:
-        if done and os.path.lexists(target) and not os.path.lexists(source):
-            os.rename(target, source)
-        raise StorageMoveError(f"{error}. The torrent keeps its old name.") from error
-    finally:
+        try:
+            if os.path.lexists(source):
+                raise StorageMoveError(f"Cannot restore {source}: the path already exists.")
+            rename_new(target, source)
+            client.repoint(hash, str(torrent.save_path), data, old_parts[0])  # type: ignore[attr-defined]
+            verify_at(client, hash, torrent.save_path, timeout, content=source)
+        except Exception as rollback:
+            raise StorageMoveError(f"{error}. Could not verify rollback: {rollback}.") from error
         client.start(hash)
+        raise StorageMoveError(str(error)) from error
+    client.start(hash)
