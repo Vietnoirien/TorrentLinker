@@ -1616,7 +1616,7 @@ def test_a_film_plays_at_the_top_of_the_page_on_every_screen(tmp_path, screen_na
             expect(seen).to_have_attribute("aria-pressed", "false")
             seen.click()
             expect(seen).to_have_attribute("aria-pressed", "true")
-            assert seen.evaluate("node => getComputedStyle(node).color") == "rgb(110, 213, 154)"
+            expect(seen).to_have_css("color", "rgb(110, 213, 154)")
             first_card.click()
             expect(seen).to_have_attribute("aria-pressed", "false")
             second_card.click()

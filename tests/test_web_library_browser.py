@@ -103,7 +103,9 @@ def test_folder_explorer_and_candidate_review(tmp_path):
             expect(frame.locator(".review-content")).to_contain_text(
                 "No measurable discrepancy", timeout=15000
             )
-            frame.locator("#provenance-file").set_input_files(
+            with page.expect_file_chooser() as picker:
+                frame.get_by_role("button", name="Import a historical .torrent").click()
+            picker.value.set_files(
                 {
                     "name": "original.torrent",
                     "mimeType": "application/x-bittorrent",
