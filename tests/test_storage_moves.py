@@ -353,7 +353,7 @@ def test_failed_rechecks_keep_both_copies_and_leave_client_stopped(tmp_path, mon
     data = tmp_path / "app"
     data.mkdir()
     tasks = Tasks(FileStorage(data, (root,)), threaded=False)
-    info = {"hash": torrent.hash, "client": "fixture"}
+    info = {"hash": torrent.hash, "client": "fixture", "client_id": "test-client"}
     with pytest.raises(StorageError, match="Both copies were kept"):
         tasks._copy_then_repoint(old / "film", new / "film", info, client, {}, lambda: False)
     assert (old / "film").read_bytes() == (new / "film").read_bytes() == b"fixture"
