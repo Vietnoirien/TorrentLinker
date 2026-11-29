@@ -519,9 +519,26 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             media_locator(page, "#media-center-mode").click()
             page.wait_for_function("() => document.fullscreenElement === null")
             expect(page.locator("#app-sidebar")).to_be_visible()
-            media_locator(page, "#media-center-mode").click()
+            center = media_locator(page, "#media-center-mode")
+            expect(center).to_have_attribute("aria-pressed", "false")
+            center.click()
             page.wait_for_function("() => document.fullscreenElement !== null")
-            page.keyboard.press("Escape")
+            # Deliver Escape with the previous panel snapshot. The host already owns
+            # fullscreen and remains the authority on whether there is anything to exit.
+            center.evaluate("""node => {
+                const latest = environment;
+                environment = {...latest, center_mode: false};
+                try {
+                    const key = new KeyboardEvent('keydown', {key: 'Escape', bubbles: true});
+                    node.dispatchEvent(key);
+                } finally {
+                    environment = latest;
+                }
+            }""")
+            page.wait_for_function("() => document.fullscreenElement === null")
+            center.click()
+            expect(center).to_have_attribute("aria-pressed", "true")
+            center.press("Escape")
             page.wait_for_function("() => document.fullscreenElement === null")
             expect(page.locator("#app-sidebar")).to_be_visible()
             # Media has its own menu: the page header stays hidden on it.
