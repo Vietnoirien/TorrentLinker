@@ -545,6 +545,7 @@ def test_approver_accepts_a_request_and_sees_it_in_history(tmp_path):
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page(viewport={"width": 1440, "height": 1000})
+                page.add_init_script("localStorage.setItem('tl-language', 'en')")
                 page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/")
                 page.get_by_role("button", name="I am the owner").click()
                 page.get_by_label("Server password").fill("test-password-long")

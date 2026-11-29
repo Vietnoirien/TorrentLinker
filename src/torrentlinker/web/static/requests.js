@@ -1,5 +1,5 @@
 "use strict";
-const requestReview = {rows: [], selected: "", query: "", member: "", history: false, margin: {}};
+const requestReview = {rows: [], selected: "", query: "", member: "", history: false, margin: {}, members: [], picks: new Map(), generation: 0, client: "", storage: null, destination: "", destinationId: "", storageKey: "", storageVersion: 0, updateImpact: null};
 function requestNode(tag, text, cls) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -14,122 +14,214 @@ function requestState(value) {
     send_failed: say("Waiting to send", "En attente d’envoi"), cancelled: say("Cancelled", "Annulée"),
     expired: say("Expired", "Expirée")})[value] || value;
 }
-function requestMargin(chosen = 0, original = 0) {
-  const {capacity, downloading, pending, stale} = requestReview.margin;
-  const box = requestNode("section", undefined, "card request-margin");
-  box.append(requestNode("h3", say("Download margin", "Marge de téléchargement")));
-  if (capacity == null || downloading == null) {
-    box.append(requestNode("p", say("Margin unavailable. Check the tracker and Torrent Client.", "Marge indisponible. Vérifiez le tracker et le client Torrent.")));
-    return box;
+const requestClient = () => state.clientId && state.clientId !== "all" ? state.clientId : state.setup?.default_client_id || "default";
+const requestOpen = row => ["pending", "send_failed", "accepted"].includes(row.state);
+const requestButton = (text, callback, cls) => {
+  const button = requestNode("button", text, cls);
+  button.type = "button";
+  button.onclick = callback;
+  return button;
+};
+function requestCover(row) {
+  const src = row.artwork_url || row.catalogue?.artwork_url || (row.infohash && `api/requests/artwork/${encodeURIComponent(row.infohash)}`);
+  if (!src) return null;
+  const url = new URL(src.replace(/^\/api\//, "api/"), document.baseURI);
+  if (url.origin !== location.origin) return null;
+  const img = requestNode("img", undefined, "request-cover");
+  img.alt = ""; img.loading = "lazy"; img.src = url.href; img.onerror = () => img.remove();
+  return img;
+}
+function requestGauge(used, limit) {
+  const bar = requestNode("div", undefined, "pf-bar");
+  bar.setAttribute("aria-hidden", "true");
+  const fill = requestNode("span");
+  fill.style.width = `${limit > 0 && Number.isFinite(used) ? Math.min(100, Math.max(0, used / limit * 100)) : 0}%`;
+  bar.append(fill); return bar;
+}
+function requestRemaining(limit, used, format) {
+  if (limit === null) return say("Unlimited", "Illimité");
+  if (!Number.isFinite(limit) || !Number.isFinite(used)) return say("Unknown", "Inconnu");
+  return format(Math.max(0, limit - used));
+}
+function requestMembers() {
+  const group = requestNode("div", undefined, "request-members");
+  const select = id => { requestReview.member = id; renderRequests(); };
+  const all = requestButton(say("All members", "Tous les membres"), () => select(""));
+  all.setAttribute("aria-pressed", String(!requestReview.member)); group.append(all);
+  for (const m of requestReview.members) {
+    const card = requestButton(undefined, () => select(m.id), "request-member");
+    card.setAttribute("aria-pressed", String(requestReview.member === m.id));
+    const avatar = requestNode("span", m.name.trim().slice(0, 1).toLocaleUpperCase(), "pf-avatar");
+    avatar.setAttribute("aria-hidden", "true");
+    const text = requestNode("span");
+    text.append(requestNode("strong", m.name), requestNode("small", [
+      requestRemaining(m.bytes_limit, m.bytes_used, requestBytes),
+      `${requestRemaining(m.count_limit, m.count_used, String)} ${say("requests left", "demandes restantes")}`,
+      `${m.pending} ${say("pending", "en attente")}`,
+    ].join(" · ")), requestGauge(m.bytes_used, m.bytes_limit));
+    card.append(avatar, text); group.append(card);
   }
-  const amounts = [downloading, chosen, Math.max(0, pending - original)];
-  const bar = requestNode("div", undefined, "request-margin-bar");
-  const total = Math.max(capacity, amounts.reduce((a, b) => a + b, 0), 1);
-  amounts.forEach((amount, i) => {
-    const span = requestNode("span", undefined, `margin-${i}`);
-    span.style.width = `${100 * amount / total}%`; bar.append(span);
-  });
-  box.append(bar, requestNode("p", `${say("Capacity", "Capacité")} ${requestBytes(capacity)} · ${say("Downloading", "En cours")} ${requestBytes(downloading)} · ${say("Selected", "Sélection")} ${requestBytes(chosen)} · ${say("Other pending", "Autres demandes")} ${requestBytes(amounts[2])}`));
-  if (chosen + downloading > capacity || stale) box.append(requestNode("p", stale
-    ? say("Cached tracker figures may be out of date.", "Les chiffres du tracker peuvent être anciens.")
-    : say("This release exceeds the available margin.", "Cette release dépasse la marge disponible."), "field-error"));
-  return box;
+  return group;
 }
 async function loadRequests() {
-  const result = await api("requests/review");
-  requestReview.rows = result.requests; requestReview.margin = result.margin;
+  const generation = ++requestReview.generation, client = requestClient();
+  if (client !== requestReview.client) { requestReview.destination = ""; requestReview.destinationId = ""; }
+  const result = await api("requests/review?" + new URLSearchParams({client_id: client}));
+  if (generation !== requestReview.generation || client !== requestClient()) return;
+  requestReview.rows = result.requests; requestReview.members = result.members;
+  requestReview.margin = result.margin; requestReview.client = client;
+  requestReview.picks.clear(); requestReview.storage = null; requestReview.storageKey = "";
   renderRequests();
 }
 function renderRequests() {
   const root = $("view-requests"); root.replaceChildren();
-  root.append(requestNode("h2", say("Requests", "Demandes")), requestMargin());
+  const header = requestNode("header", undefined, "request-heading");
+  header.append(requestNode("h2", say("Requests", "Demandes")), requestNode("span", (state.setup?.clients || []).find(c => c.id === requestReview.client)?.name || requestReview.client));
+  const stats = requestNode("section", undefined, "request-stats"); stats.id = "request-capacity";
+  const storage = requestNode("div"); storage.id = "request-storage";
+  root.append(header, stats, storage, requestMembers());
   const controls = requestNode("div", undefined, "toolbar");
   const search = requestNode("input"); search.type = "search"; search.placeholder = say("Find a title", "Rechercher un titre"); search.value = requestReview.query;
   search.setAttribute("aria-label", search.placeholder);
-  search.onchange = () => { requestReview.query = search.value; renderRequests(); };
-  const members = requestNode("select"); members.setAttribute("aria-label", say("Member", "Membre"));
-  members.append(new Option(say("All members", "Tous les membres"), ""));
-  const seen = new Set(); for (const row of requestReview.rows) if (!seen.has(row.account)) { members.append(new Option(row.requester, row.account)); seen.add(row.account); }
-  members.value = requestReview.member; members.onchange = () => { requestReview.member = members.value; renderRequests(); };
-  const history = requestNode("button", requestReview.history ? say("Pending", "En attente") : say("History", "Historique"));
-  history.onclick = () => {requestReview.history = !requestReview.history; renderRequests();};
-  const refresh = requestNode("button", say("Refresh", "Actualiser")); refresh.onclick = (event) => guard(loadRequests, event.currentTarget);
-  controls.append(search, members, history, refresh); root.append(controls);
-  const layout = requestNode("div", undefined, "request-review-layout"), list = requestNode("div", undefined, "request-list"), inspector = requestNode("section", undefined, "card request-inspector");
-  const rows = requestReview.rows.filter(row => ["pending", "send_failed", "accepted"].includes(row.state) !== requestReview.history && (!requestReview.member || row.account === requestReview.member) && `${row.title} ${row.release}`.toLocaleLowerCase().includes(requestReview.query.toLocaleLowerCase()));
-  if (!rows.some(r => r.id === requestReview.selected)) requestReview.selected = rows[0]?.id || "";
-  for (const row of rows) {
-    const button = requestNode("button", undefined, `card request-row${row.id === requestReview.selected ? " selected" : ""}`);
-    button.append(requestNode("strong", `${row.title} ${row.year}`), requestNode("span", `${row.requester} · ${requestBytes(row.chosen_size ?? row.size)} · ReleaseScore ${row.score ?? "?"} · ${requestState(row.state)}`), requestNode("small", row.release || (row.film ? say("Film: the release is yours to choose", "Film : la release est à choisir") : say("Wish: choose a release", "Vœu : choisir une release"))));
-    button.onclick = () => {requestReview.selected = row.id; renderRequests();}; list.append(button);
+  search.oninput = () => { requestReview.query = search.value; drawQueue(); };
+  const history = requestButton(requestReview.history ? say("Pending", "En attente") : say("History", "Historique"), () => {requestReview.history = !requestReview.history; renderRequests();});
+  controls.append(search, history, requestButton(say("Refresh", "Actualiser"), e => guard(loadRequests, e.currentTarget)));
+  const layout = requestNode("div", undefined, "request-review-layout"), sidebar = requestNode("aside", undefined, "pf-panel"), list = requestNode("div", undefined, "request-list"), inspector = requestNode("section", undefined, "pf-panel request-inspector");
+  sidebar.append(requestNode("h3", requestReview.history ? say("History", "Historique") : say("Pending requests", "Demandes en attente")), controls, list);
+  layout.append(sidebar, inspector); root.append(layout);
+  function drawQueue() {
+    list.replaceChildren(); inspector.replaceChildren(); requestReview.updateImpact = null;
+    const rows = requestReview.rows.filter(row => requestOpen(row) !== requestReview.history && (!requestReview.member || row.participants.some(p => p.account === requestReview.member)) && `${row.title} ${row.release}`.toLocaleLowerCase().includes(requestReview.query.toLocaleLowerCase()));
+    if (!rows.some(r => r.id === requestReview.selected)) requestReview.selected = rows[0]?.id || "";
+    for (const row of rows) {
+      const button = requestButton(undefined, () => {requestReview.selected = row.id; drawQueue();}, "request-row");
+      button.setAttribute("aria-pressed", String(row.id === requestReview.selected));
+      const image = requestCover(row); if (image) button.append(image);
+      const title = requestNode("span");
+      title.append(requestNode("strong", row.title), requestNode("small", row.requester), requestNode("small", requestState(row.state)));
+      button.append(title); list.append(button);
+    }
+    const row = rows.find(r => r.id === requestReview.selected);
+    inspector.hidden = !row;
+    if (row) requestInspector(inspector, row);
+    else { list.append(requestNode("p", say("No Requests here.", "Aucune demande ici."))); requestCapacity([]); void loadRequestStorage(); }
   }
-  if (!rows.length) list.append(requestNode("p", say("No Requests here.", "Aucune demande ici.")));
-  const row = rows.find(r => r.id === requestReview.selected);
-  if (row) requestInspector(inspector, row);
-  layout.append(list, inspector); root.append(layout);
+  drawQueue();
 }
 function requestInspector(panel, row) {
-  panel.append(requestNode("h3", `${row.title} ${row.year}`), requestNode("p", `${row.requester} · ${requestState(row.state)}`));
-  if (row.note) panel.append(requestNode("p", row.note));
-  if (row.infohash || row.film_id) {
-    const cover = requestNode("img", undefined, "request-cover"); cover.alt = "";
-    cover.src = row.infohash ? `api/requests/artwork/${row.infohash}` : `api/media/items/film-${encodeURIComponent(row.film_id)}/artwork?size=grid`; cover.onerror = () => cover.remove();
-    panel.append(cover);
+  const hero = requestNode("header", undefined, "request-hero");
+  const image = requestCover(row); if (image) hero.append(image);
+  const text = requestNode("div"), catalogue = row.catalogue || {};
+  text.append(requestNode("small", `${row.requester} · ${requestState(row.state)}`), requestNode("h3", [row.title, row.year].filter(Boolean).join(" ")));
+  const meta = [row.year, catalogue.genre, catalogue.age_rating].filter(Boolean).join(" · ");
+  if (meta) text.append(requestNode("small", meta));
+  if (catalogue.description) text.append(requestNode("p", catalogue.description));
+  if (row.note) text.append(requestNode("p", row.note));
+  hero.append(text); panel.append(hero);
+  if (row.below_threshold) panel.append(requestNode("p", say("Best release below the ReleaseScore threshold.", "La meilleure release est sous le seuil ReleaseScore.")));
+  if (row.in_library) panel.append(requestNode("p", say("Already in the Library.", "Déjà dans la bibliothèque.")));
+  const releases = requestNode("div"), impact = requestNode("div", undefined, "request-impact");
+  const description = requestNode("p"), feedback = requestNode("p", "", "field-error");
+  feedback.setAttribute("role", "alert");
+  let options = row.releases || [];
+  if (row.infohash && !options.some(r => r.hash === row.infohash)) options = [...options, {hash: row.infohash, name: row.release, size: row.chosen_size ?? row.size, score: row.score}];
+  const chosen = () => options.find(r => r.hash === (requestReview.picks.get(row.id) ?? row.preselected ?? row.infohash));
+  const seasons = row.series_id && row.state === "pending" ? requestReview.rows.filter(r => r.state === "pending" && r.series_id === row.series_id).sort((a,b) => a.season-b.season) : [];
+  function selection() {
+    if (!seasons.length) return chosen() && row.state === "pending" ? [{row, release: chosen()}] : [];
+    return seasons.flatMap(r => {
+      const hash = requestReview.picks.get(r.id) ?? r.preselected;
+      const release = r.releases.find(option => option.hash === hash);
+      return release ? [{row: r, release}] : [];
+    });
   }
-  const choices = requestNode("select"); choices.setAttribute("aria-label", say("Release", "Release"));
-  choices.append(new Option(row.release || say("Choose a release", "Choisir une release"), row.infohash));
-  const query = requestNode("input"); query.value = row.title; query.setAttribute("aria-label", say("Find a release", "Chercher une release"));
-  const find = requestNode("button", say("Find releases", "Chercher les releases"));
-  const margin = requestNode("div"); margin.append(requestMargin(row.size || 0, row.size || 0));
-  const capWarning = requestNode("p", "", "field-error");
-  const warn = size => {
-    const cap = row.approval_limits || {};
-    capWarning.textContent = cap.count_left === 0 || cap.bytes_left != null && size > cap.bytes_left
-      ? say("Accepting exceeds this Member's weekly quota. The override will be recorded.", "Cette acceptation dépasse le quota hebdomadaire du membre. Le dépassement sera consigné.") : "";
-  };
-  warn(row.size || 0); panel.append(capWarning);
-  let releases = row.releases || [];
-  const description = requestNode("p", "", "request-description");
-  // A film's grouped releases (all Trackers): the pre-selected one first and chosen, each readable.
-  if (row.film && row.state === "pending") {
-    choices.replaceChildren();
-    for (const release of releases) choices.append(new Option(`${release.name} · ${release.tracker} · ${requestBytes(release.size)} · ${release.seeders} ${say("seeders", "sources")} · ReleaseScore ${release.score ?? "?"}`, release.hash));
-    choices.value = row.preselected || "";
-    if (row.below_threshold) panel.append(requestNode("p", say("Below the threshold: no release reaches your ReleaseScore profile. The best is pre-selected.", "Sous le seuil : aucune release n’atteint votre profil ReleaseScore. La meilleure est pré-sélectionnée."), "field-error"));
-    if (row.in_library) panel.append(requestNode("p", say("This film is already in the Library.", "Ce film est déjà dans la bibliothèque.")));
-    panel.append(requestNode("p", `${say("Quoted to the Members", "Annoncé aux membres")} : ${requestBytes(row.quoted)}`));
-    const read = requestNode("button", say("Read the torrent description", "Lire la description du torrent"));
-    read.onclick = event => guard(async () => {
-      const found = await api(`requests/releases/${choices.value}/description`);
-      description.textContent = found.unavailable ? say("No description available for this release.", "Aucune description disponible pour cette release.") : found.text;
-    }, event.currentTarget);
-    choices.addEventListener("change", () => { description.textContent = ""; });
-    panel.append(read, description);
+  function pick(hash) {
+    const release = options.find(r => r.hash === hash);
+    const covered = release.covered_request_ids || [row.id];
+    for (const {row: sibling, release: old} of selection()) {
+      if (!covered.includes(sibling.id) && old.covered_request_ids?.some(id => covered.includes(id))) {
+        const pack = sibling.releases.find(r => r.covered_request_ids?.length === 1);
+        requestReview.picks.set(sibling.id, pack?.hash || "");
+      }
+    }
+    for (const id of covered) requestReview.picks.set(id, hash);
+    requestReview.picks.set(row.id, hash); draw();
   }
-  find.onclick = (event) => guard(async () => {
-    releases = (await api(`requests/releases?q=${encodeURIComponent(query.value)}`)).releases;
-    choices.replaceChildren(new Option(say("Choose a release", "Choisir une release"), ""));
-    for (const release of releases) choices.append(new Option(`${release.name} · ${requestBytes(release.size)} · ReleaseScore ${release.score ?? "?"}`, release.hash));
-    choices.value = row.infohash;
-  }, event.currentTarget);
-  choices.onchange = () => {const selected = releases.find(r => r.hash === choices.value); margin.replaceChildren(requestMargin(selected?.size || 0, row.size || 0)); warn(selected?.size || 0);};
-  if (row.state === "pending") panel.append(...(row.film ? [choices] : [query, find, choices]));
-  panel.append(margin);
-  const quota = row.quota;
-  panel.append(requestNode("p", `${say("Weekly quota remaining", "Quota hebdomadaire restant")} : ${quota.requests_left ?? "∞"} · ${quota.bytes_left == null ? "∞" : requestBytes(quota.bytes_left)}`));
-  const timeline = requestNode("ol"); for (const event of row.events) timeline.append(requestNode("li", `${new Date(event.at * 1000).toLocaleString()} · ${requestState(event.state)}${event.note ? ` · ${event.note}` : ""}`)); panel.append(timeline);
-  const note = requestNode("textarea"); note.maxLength = 500; note.placeholder = say("Note for the Member", "Note pour le membre"); note.setAttribute("aria-label", note.placeholder);
-  const error = requestNode("p", "", "field-error"); error.setAttribute("role", "alert");
-  const actions = requestNode("div", undefined, "toolbar");
-  function action(label, path) {
-    const button = requestNode("button", label);
-    button.onclick = async () => {
-      for (const control of actions.children) control.disabled = true;
-      try { await api(`requests/${row.id}/${path}`, {infohash: path === "accept" ? choices.value : "", note: note.value}); await loadRequests(); }
-      catch (failure) {error.textContent = failure.message; for (const control of actions.children) control.disabled = false;}
-    }; actions.append(button);
+  if (!row.film && row.state === "pending") {
+    const search = requestNode("input"); search.value = row.title; search.type = "search";
+    search.setAttribute("aria-label", say("Find a release", "Chercher une release"));
+    const find = requestButton(say("Find releases", "Chercher les releases"), e => guard(async () => {
+      const client = requestReview.client;
+      const result = await api("requests/releases?" + new URLSearchParams({q: search.value, client_id: client}));
+      if (!panel.contains(search) || requestReview.client !== client) return;
+      options = result.releases; requestReview.picks.set(row.id, "");
+      draw(); if (!options.length) releases.append(requestNode("p", say("No matching release.", "Aucune release correspondante.")));
+    }, e.currentTarget));
+    panel.append(search, find);
   }
-  if (row.state === "pending") { action(say("Accept", "Accepter"), "accept"); action(say("Refuse", "Refuser"), "refuse"); }
-  if (row.state === "send_failed") action(say("Retry", "Réessayer"), "retry");
-  panel.append(note, error, actions);
+  panel.append(releases, description, impact);
+  const reason = requestNode("textarea"); reason.maxLength = 500; reason.placeholder = say("Note for the member", "Note pour le membre"); reason.setAttribute("aria-label", reason.placeholder);
+  const buttons = requestNode("div", undefined, "toolbar");
+  function action(path, label) {
+    const button = requestButton(label, async () => {
+      const client = requestReview.client, destination = requestReview.destination;
+      if (client !== requestClient() || shellState.clientBusy) return;
+      const sends = path === "accept" ? [...new Map(selection().map(s => [s.release.hash, s])).values()] : [{row}];
+      for (const b of buttons.children) b.disabled = true;
+      try {
+        for (const s of sends) {
+          const result = await api(`requests/${s.row.id}/${path}`, {infohash: s.release?.hash || "", covered_request_ids: s.release?.covered_request_ids, note: reason.value, client_id: path === "retry" ? "" : client, destination: path === "retry" ? "" : destination});
+          if (result.state === "send_failed") break;
+        }
+        await loadRequests();
+      } catch (error) {
+        toast(error.message, "bad");
+        await loadRequests();
+      }
+    });
+    buttons.append(button); return button;
+  }
+  let accept;
+  if (row.state === "pending") {
+    accept = action("accept", say("Accept", "Accepter")); action("refuse", say("Refuse", "Refuser"));
+  } else if (row.state === "send_failed") action("retry", say("Retry", "Réessayer"));
+  const timeline = requestNode("details"), items = requestNode("ol");
+  for (const event of row.events) items.append(requestNode("li", `${new Date(event.at * 1000).toLocaleString()} · ${requestState(event.state)} ${event.note || ""}`));
+  timeline.append(requestNode("summary", say("History", "Historique")), items);
+  panel.append(timeline);
+  if (buttons.children.length) panel.append(reason, feedback, buttons);
+  function draw() {
+    const selected = chosen();
+    releases.replaceChildren(); description.textContent = "";
+    if (row.state === "pending" && options.length) {
+      releases.append(requestReleaseTable(options, selected?.hash, pick));
+      if (selected) {
+        const read = requestButton(say("Read the torrent description", "Lire la description du torrent"), e => guard(async () => {
+          const result = await api(`requests/releases/${selected.hash}/description?client_id=${encodeURIComponent(requestReview.client)}`);
+          if (chosen()?.hash === selected.hash) description.textContent = result.unavailable ? say("Description unavailable.", "Description indisponible.") : result.text;
+        }, e.currentTarget));
+        releases.append(read);
+      }
+    }
+    const active = selection();
+    if (seasons.length) {
+      const list = requestNode("ul");
+      for (const season of seasons) {
+        const release = active.find(s => s.row.id === season.id)?.release;
+        const li = requestNode("li");
+        li.append(requestButton(`S${season.season} · ${release?.name || say("Choose a pack", "Choisir un pack")}`, () => {requestReview.selected = season.id; renderRequests();}));
+        list.append(li);
+      }
+      releases.append(list);
+    }
+    requestReview.updateImpact = () => {
+      void loadRequestStorage(selected?.category || "");
+      requestCapacity(active); requestImpact(impact, active);
+      if (accept) accept.disabled = !selected || (seasons.length > 0 && active.length !== seasons.length) ||
+        (requestReview.destinationId && (!requestReview.destination || !requestReview.storage));
+    };
+    for (const b of buttons.children) b.disabled = false;
+    requestReview.updateImpact();
+  }
+  draw();
 }

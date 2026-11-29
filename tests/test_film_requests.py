@@ -56,6 +56,23 @@ def test_members_asking_for_the_same_film_share_the_quoted_size(store):
     assert entry["size"] == 3 * (-(-8 * GB // 3))
 
 
+def test_review_shows_idle_members_and_every_reserved_share(store):
+    accounts, requests, (lea, hugo, zoe) = store
+    accounts.set_caps(lea, Caps(requests_per_week=1, bytes_per_week=DUNE.size))
+    requests.ask_film(lea, DUNE)
+    requests.ask_film(hugo, DUNE)
+    members = {row["id"]: row for row in requests.review_members()}
+    assert members[zoe]["pending"] == 0 and members[zoe]["bytes_limit"] is None
+    assert members[lea]["count_used"] == members[lea]["count_limit"] == 1
+    assert members[lea]["bytes_used"] == members[hugo]["bytes_used"] == DUNE.size // 2
+    assert "login" not in members[lea] and "proxy_user" not in members[lea]
+    [row] = requests.review()
+    assert {p["account"]: p["reserved"] for p in row["participants"]} == {
+        lea: DUNE.size // 2,
+        hugo: DUNE.size // 2,
+    }
+
+
 def test_a_cancel_gives_the_share_back_to_the_others_and_the_last_cancels_the_group(store):
     _, requests, (lea, hugo, _) = store
     first, second = requests.ask_film(lea, DUNE), requests.ask_film(hugo, DUNE)

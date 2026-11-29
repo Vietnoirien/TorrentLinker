@@ -371,9 +371,15 @@ class Requests:
                     if group and row["film"]
                     else (row["id"],)
                 )
+                participant = {
+                    "account": row["account"],
+                    "reserved": row["size"] or 0,
+                    "limits": self.approval_limits(row["account"], row["id"]),
+                }
                 if key in entries:
                     entry = entries[key]
                     entry["requesters"].append(self.accounts.display_name(row["account"]))
+                    entry["participants"].append(participant)
                     entry["size"] = (entry["size"] or 0) + (row["size"] or 0)
                     if row["created"] < entry["created"]:  # the first ask names the group
                         entry["id"], entry["created"] = row["id"], row["created"]
@@ -383,8 +389,9 @@ class Requests:
                     "account": row["account"],
                     "requester": self.accounts.display_name(row["account"]),
                     "requesters": [self.accounts.display_name(row["account"])],
+                    "participants": [participant],
                     "quota": self.quota(row["account"]),
-                    "approval_limits": self.approval_limits(row["account"], row["id"]),
+                    "approval_limits": participant["limits"],
                     "events": [
                         dict(event)
                         for event in self.db.execute(
@@ -397,6 +404,40 @@ class Requests:
             for entry in entries.values():
                 entry["requester"] = ", ".join(entry["requesters"])
             return list(entries.values())
+
+    def review_members(self) -> list[dict]:
+        """Public identities and reservation totals visible to a Request approver."""
+        start, _ = week(time.time())
+        with self.lock:
+            usage = {
+                row["account"]: row
+                for row in self.db.execute(
+                    f"SELECT account, SUM(state='pending') AS pending, COUNT(*) AS count, "
+                    f"COALESCE(SUM(size),0) AS bytes FROM requests WHERE state='pending' "
+                    f"OR (state IN ({','.join('?' * len(ACCEPTED))}) AND accepted>=?) "
+                    "GROUP BY account",
+                    (*ACCEPTED, start),
+                )
+            }
+            members = [(m["id"], m["name"]) for m in self.accounts.members()]
+            if OWNER in usage:
+                members.append((OWNER, self.accounts.display_name(OWNER)))
+            result = []
+            for identifier, name in members:
+                caps = self.accounts.caps(identifier) if identifier != OWNER else Caps()
+                used = usage.get(identifier)
+                result.append(
+                    {
+                        "id": identifier,
+                        "name": name,
+                        "pending": used["pending"] if used else 0,
+                        "count_used": used["count"] if used else 0,
+                        "bytes_used": used["bytes"] if used else 0,
+                        "count_limit": caps.requests_per_week,
+                        "bytes_limit": caps.bytes_per_week,
+                    }
+                )
+            return result
 
     def approval_limits(self, account: str, identifier: str) -> dict:
         caps = self.accounts.caps(account) if account != OWNER else Caps()

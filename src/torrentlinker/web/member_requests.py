@@ -308,6 +308,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                     pass
         return {
             "requests": rows,
+            "members": requests.review_members(),
             "margin": approval.margin(sum(r["size"] or 0 for r in rows if r["state"] == "pending")),
         }
 
