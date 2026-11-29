@@ -230,6 +230,29 @@ def test_link_targets_use_client_mappings_and_validation_reads_originals(tmp_pat
         validate_links(layout)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="SSHFS uses POSIX link targets")
+def test_sshfs_relative_link_must_match_both_mapped_paths(tmp_path):
+    _, _, original, links, meta = workspace(tmp_path)
+    item = scan_item(original)
+    mapper = PathMapper([PathMapping(str(tmp_path), "/seedbox/Media")])
+    record = prepare_links(links, item, meta, match(item, meta.files), mapper, [original.parent])
+    link = Path(record["destination"]) / "Release.mkv"
+    link.unlink()
+    link.symlink_to(os.path.relpath(original, link.parent))
+    validate_links(record)
+
+    # The container still reaches the original, but qBittorrent would reach another folder.
+    with pytest.raises(ValueError, match="removed or changed"):
+        validate_links({**record, "client_destination": "/other/mount/layout"})
+
+    other = original.with_suffix(".other")
+    other.write_bytes(original.read_bytes())
+    link.unlink()
+    link.symlink_to(os.path.relpath(other, link.parent))
+    with pytest.raises(ValueError, match="removed or changed"):
+        validate_links(record)
+
+
 @pytest.mark.parametrize("unsafe", ["../escape", "/absolute", "dir/../../escape", "C:\\file"])
 def test_unsafe_torrent_paths_do_not_create_any_layout(tmp_path, unsafe):
     board, _, original, links, meta = workspace(tmp_path)

@@ -103,7 +103,32 @@ def prepare_links(
             except OSError:
                 pass
         raise
-    return {"destination": str(destination), "files": files, "hash": meta.infohash}
+    return {
+        "destination": str(destination),
+        "client_destination": mapper.to_qbit(str(destination)),
+        "files": files,
+        "hash": meta.infohash,
+    }
+
+
+def _matches_link_target(link: Path, row: dict, record: dict) -> bool:
+    if not link.is_symlink():
+        return False
+    target = os.readlink(link)
+    if target == row["target"]:
+        return True
+    if os.name != "posix" or os.path.isabs(target):
+        return False
+    client_destination = record.get("client_destination")
+    if not client_destination:
+        raise ValueError("Compare this item again to verify the relative link on the client.")
+
+    # SSHFS may present an absolute target as a relative path. Only accept the
+    # direct route to the recorded file in both views (no detours via other links).
+    client_parent = (Path(client_destination) / relative_path(row["name"])).parent
+    return target == os.path.relpath(row["source"], link.parent) and target == os.path.relpath(
+        row["target"], client_parent
+    )
 
 
 def validate_links(record: dict) -> None:
@@ -111,7 +136,7 @@ def validate_links(record: dict) -> None:
     for row in record["files"]:
         link = destination / relative_path(row["name"])
         plain_path(link.parent)
-        if not link.is_symlink() or os.readlink(link) != row["target"]:
+        if not _matches_link_target(link, row, record):
             raise ValueError("A prepared link was removed or changed. Review the link folder.")
         if source_identity(Path(row["source"])) != row["identity"]:
             raise ValueError("A source file changed since preparation. Compare it again.")
