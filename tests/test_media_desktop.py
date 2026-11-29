@@ -1230,15 +1230,22 @@ def test_video_home_shows_rows_and_see_all_opens_the_filtered_grid(qtbot, tmp_pa
     assert "Recently added" in video_js(
         qtbot, tab, "document.querySelector('#media-home-rows').innerText"
     )
-    video_js(
-        qtbot, tab, "document.querySelectorAll('[aria-label=Horreur] .media-row-card')[1].click()"
+    selected = video_js(
+        qtbot,
+        tab,
+        """(() => {
+            const card = document.querySelectorAll('[aria-label=Horreur] .media-row-card')[1];
+            card.click();
+            return card.dataset.id;
+        })()""",
     )
-    qtbot.waitUntil(lambda: bool(tab.selected_ids()))
-    selected = tab.selected_ids()
+    # Home already selected its featured title. Wait for the clicked card to cross the Qt bridge.
+    qtbot.waitUntil(lambda: tab.selected_ids() == [selected])
     video_js(qtbot, tab, "document.querySelector('[aria-label=Horreur] .quiet').click()")
     video_wait(qtbot, tab, "document.querySelectorAll('#media-results .media-card').length===3")
     assert video_js(qtbot, tab, "document.querySelector('#media-genre').value") == "Horreur"
-    assert tab.selected_ids() == selected
+    assert video_js(qtbot, tab, "media.featureId") == selected
+    assert tab.selected_ids() == [selected]
     video_js(qtbot, tab, "document.querySelector('[data-media-view=recent]').click()")
     video_wait(qtbot, tab, "!document.querySelector('#media-home-rows').hidden")
     assert not video_js(qtbot, tab, "document.querySelector('#media-genre').value")
