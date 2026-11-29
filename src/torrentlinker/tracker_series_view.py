@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -21,25 +22,94 @@ from torrentlinker.media_tracker import plain
 PAGE = 60
 
 
-def owned_seasons(media: Any, client_id: str) -> dict[str, set[int]]:
-    """The seasons each series has in the Library, by TMDb id and by plain title."""
+def _library_series(media: Any, client_id: str, with_episodes: bool) -> tuple[dict, dict]:
+    """Read the library once per catalogue page. Members only need season ownership."""
     with media.lock:
         rows = media.db.execute(
             "SELECT body FROM media_items WHERE client=? AND json_extract(body, '$.series') <> ''"
             " AND json_extract(body, '$.kind')='video'",
             (client_id,),
         ).fetchall()
-    found: dict[str, set[int]] = {}
+    seasons: dict[str, set[int]] = {}
+    episodes: dict = {}
     for (text,) in rows:
-        body = json.loads(text)
-        season = body.get("season")
-        for key in (
-            f"tmdb:{body.get('tmdb_id')}" if body.get("tmdb_id") else "",
-            plain(body["series"]),
+        item = json.loads(text)
+        season = item.get("season")
+        tmdb = str(item.get("tmdb_id") or "")
+        title = plain(item["series"])
+        for key in (f"tmdb:{tmdb}" if tmdb else "", title):
+            if not key:
+                continue
+            seasons.setdefault(key, set()).add(int(season) if str(season).isdigit() else 1)
+            if with_episodes:
+                identity = (tmdb, str(item.get("year") or ""))
+                episodes.setdefault(key, {}).setdefault(identity, []).append(
+                    (season, item.get("episode"))
+                )
+    return seasons, episodes
+
+
+def owned_seasons(media: Any, client_id: str) -> dict[str, set[int]]:
+    return _library_series(media, client_id, False)[0]
+
+
+def missing_episodes(
+    entry: dict, library: dict, unique_title: bool, seasons: dict
+) -> dict[int, list[int]]:
+    tmdb = str(entry["tmdb"] or "")
+    title = plain(entry["title"])
+    year = str((entry.get("meta") or {}).get("year") or "")
+    candidates = {**library.get(title, {}), **library.get(f"tmdb:{tmdb}", {})}
+    if not candidates:
+        return {}
+    ids = {i for i, y in candidates if i and (not year or not y or y == year)}
+    years = {y for _, y in candidates if y}
+    if not tmdb and len(ids) > 1:
+        return {}
+    held: dict[int, set] = {}
+    for (local_id, local_year), episodes in candidates.items():
+        if tmdb and local_id:
+            if tmdb != local_id:
+                continue
+        elif local_year and year:
+            if local_year != year:
+                continue
+        elif not unique_title or len(ids) > 1 or len(years) > 1:
+            continue
+        for season, number in episodes:
+            if not str(season).isdigit():
+                return {}
+            held.setdefault(int(season), set()).add(int(number) if str(number).isdigit() else None)
+    if not held:
+        return {}
+    missing: dict[int, set[int]] = {}
+    packed: set[int] = set()
+    for release in entry["releases"]:
+        if release["seeders"] <= 0:
+            continue
+        if release["pack"] in {"season", "complete"}:
+            if release["pack"] == "complete" and not release["seasons"]:
+                packed.update(seasons)
+            else:
+                packed.update(release["seasons"])
+            continue
+        season, episode = release["season"], release["episode"]
+        if (
+            release["pack"] == "episode"
+            and episode > 0
+            and season in held
+            and None not in held[season]
+            and episode not in held[season]
         ):
-            if key:
-                found.setdefault(key, set()).add(int(season) if str(season).isdigit() else 1)
-    return found
+            missing.setdefault(season, set()).add(episode)
+    for n in packed & held.keys() & seasons.keys():
+        if None in held[n]:
+            continue
+        expected = set(seasons[n]["episodes"]) or set(range(1, seasons[n]["count"] + 1))
+        absent = expected - held[n]
+        if absent:
+            missing.setdefault(n, set()).update(absent)
+    return {n: sorted(numbers) for n, numbers in missing.items()}
 
 
 def _owned(entry: dict[str, Any], library: dict[str, set[int]]) -> set[int]:
@@ -108,16 +178,27 @@ def may_see(entry: dict[str, Any], owned: set[int], seasons: int, actor: Any) ->
 
 def catalogue(media: Any, client_id: str, actor: Any, scope: str) -> list[dict[str, Any]]:
     """The series cards the actor sees in one tab: `series` (documentaries included) or `anime`."""
-    library = owned_seasons(media, client_id)
+    library, episodes = _library_series(media, client_id, actor.owner)
+    index = media.series_index()
+    names = Counter(plain(e["title"]) for e in index) if actor.owner else {}
     cards = []
-    for entry in media.series_index():
+    for entry in index:
         if (entry["kind"] == "anime") != (scope == "anime"):
             continue
         owned = _owned(entry, library)
-        count = len(_entry_seasons(media, entry))
+        seasons = _entry_seasons(media, entry)
+        count = len(seasons)
         if may_see(entry, owned, count, actor):
-            cards.append({**_card(entry, owned, count), "_seeders": _seeders(entry),
-                          "_published": 0})  # fmt: skip
+            card = _card(entry, owned, count)
+            if owned and episodes:
+                missing = missing_episodes(
+                    entry, episodes, names[plain(entry["title"])] == 1, seasons
+                )
+                if missing:
+                    card.update(
+                        in_library=False, missing_episode_count=sum(map(len, missing.values()))
+                    )
+            cards.append({**card, "_seeders": _seeders(entry), "_published": 0})
     return cards
 
 
@@ -126,6 +207,11 @@ def _seeders(entry: dict[str, Any]) -> int:
 
 
 SORTS: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "recommended": lambda c: (
+        not c.get("missing_episode_count"),
+        -c["_seeders"],
+        plain(c["title"]),
+    ),
     "new": lambda c: (-c["_published"], plain(c["title"])),
     "shared": lambda c: (-c["_seeders"], plain(c["title"])),
     "year": lambda c: (-int(c["year"] or 0), plain(c["title"])),
@@ -160,7 +246,9 @@ def grid(
 def landing(cards: list[dict[str, Any]], limit: int = 20) -> dict[str, Any]:
     """The row on the tab ("Sur le tracker") and one row per genre for the "Tout voir" page."""
     rows = []
-    first = grid(cards, [], "shared", "", 0, limit)
+    # The default tracker shelf prioritises series the owner can continue. Explicit
+    # grid sorts and genre shelves keep their own ordering.
+    first = grid(cards, [], "recommended", "", 0, limit)
     if first["rows"]:
         rows.append({**first, "key": "tracker", "title": "", "filters": {"tracker": "series"}})
     genres: dict[str, int] = {}
@@ -191,10 +279,11 @@ def detail(
     The Owner also gets the releases of each season and episode."""
     from torrentlinker.tracker_series import coverage
 
-    entry = next((e for e in media.series_index() if e["id"] == identifier), None)
+    index = media.series_index()
+    entry = next((e for e in index if e["id"] == identifier), None)
     if entry is None:
         raise KeyError(identifier)
-    library = owned_seasons(media, client_id)
+    library, episodes = _library_series(media, client_id, actor.owner)
     owned = _owned(entry, library)
     seasons = _entry_seasons(media, entry)
     if not may_see(entry, owned, len(seasons), actor):
@@ -203,6 +292,16 @@ def detail(
         entry["releases"], {n: s["count"] for n, s in seasons.items()},
         {n: set(s["episodes"]) for n, s in seasons.items()},
     )  # fmt: skip
+    missing = (
+        missing_episodes(
+            entry,
+            episodes,
+            sum(plain(e["title"]) == plain(entry["title"]) for e in index) == 1,
+            seasons,
+        )
+        if actor.owner and owned
+        else {}
+    )
     out = []
     for n, season in sorted(seasons.items()):
         held = cover.get(n, {"state": "none", "episodes": set()})
@@ -222,9 +321,16 @@ def detail(
         }  # fmt: skip
         if actor.owner:
             row["releases"] = _releases(entry, n, scorer)
+            if n in missing:
+                row["missing_episodes"] = missing[n]
         out.append(row)
     return {
         **_card(entry, owned, len(seasons)),
+        **(
+            {"in_library": False, "missing_episode_count": sum(map(len, missing.values()))}
+            if missing
+            else {}
+        ),
         "seasons": out,
         "status": (entry["meta"] or {}).get("status") or "",
     }

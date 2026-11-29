@@ -149,3 +149,55 @@ def test_activity_status_line_agrees_the_item_count(tmp_path, locale, language, 
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_owner_sees_missing_episode_before_the_season_pack(tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.test_series_requests import TKEY, add
+
+    server, thread, base = serve(tmp_path, "en")
+    try:
+        media = server.config.app.state.agent_service.media
+        directory = tmp_path / "media" / "Severance"
+        directory.mkdir()
+        (directory / "Severance.S01E01.mkv").write_bytes(b"fixture episode")
+        media.scan("default", threading.Event(), lambda _: None)
+        with media.lock, media.db:
+            add(media.db, 1, "Severance.S01.Pack", "season", [1])
+            for n in (1, 2):
+                add(media.db, n + 1, f"Severance.S01E0{n}", "episode", [1], 1, n)
+            media.db.execute(
+                "INSERT INTO series_title VALUES (?, '95396', 0, ?)", (TKEY, time.time())
+            )
+            media.db.execute(
+                "INSERT INTO series_meta (tmdb,title,year,genres,poster,fetched) "
+                "VALUES ('95396','Severance','2022','[]','',0)"
+            )
+            media.db.execute("INSERT INTO series_season VALUES ('95396',1,'Season 1',2)")
+        media._series_changed()
+        assert media.series_index(fresh=True)[0]["title"] == "Severance"
+        media._series_stamp("series-sync:default")
+        media._series_stamp("series-run:default")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(locale="en-US")
+            page.goto(base)
+            page.locator("#login-password").fill("test-password-long")
+            page.locator("#login-form button.primary").click()
+            shell_navigate(page, "media")
+            frame = page.frame_locator("#media-frame")
+            frame.locator('[data-media-view="series"]').click()
+            frame.locator('.media-row-card[data-id="tseries-tv-95396"]').first.click(timeout=10000)
+            season = frame.locator(".ts-season").first
+            expect(season.get_by_role("button", name="Download episode 2")).to_be_visible()
+            season.locator(".ts-toggle").click()
+            offers = season.locator(".ts-releases")
+            expect(offers).to_contain_text("Missing episode 2")
+            text = offers.inner_text()
+            assert text.index("Severance.S01E02") < text.index("Severance.S01.Pack")
+            assert "Severance.S01E01" not in text
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

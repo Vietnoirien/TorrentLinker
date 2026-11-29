@@ -166,3 +166,43 @@ def test_ties_go_to_the_tracker_order_then_to_the_seeders():
 def test_a_season_request_key_names_its_series_and_season():
     assert view.split_key("tv-95396:2") == ("tv-95396", 2)
     assert view.split_key("film-ab12") is None and view.split_key(None) is None
+
+
+def test_partial_season_recommends_only_seeded_missing_episodes_and_keeps_the_pack(media):
+    media.db.execute("UPDATE media_items SET body=json_set(body, '$.episode', 1)")
+    show = media.series_index()[0]
+    show["releases"].extend(
+        [
+            release("Show.S01E01", "episode", (1,), 1, 1),
+            release("Show.S01E02", "episode", (1,), 1, 2),
+            release("Show.S01E02.alt", "episode", (1,), 1, 2),
+            release("Show.S01E03.dead", "episode", (1,), 1, 3, seeders=0),
+        ]
+    )
+    owner = view.detail(media, "c", "a", OWNER_ACTOR)
+    season = owner["seasons"][0]
+    assert season["missing_episodes"] == [2] and owner["missing_episode_count"] == 1
+    assert any(r["kind"] == "season" for r in season["releases"])
+    cards = view.catalogue(media, "c", OWNER_ACTOR, "series")
+    assert view.landing(cards)["rows"][0]["rows"][0]["missing_episode_count"] == 1
+    assert "missing_episodes" not in view.detail(media, "c", "a", member())["seasons"][0]
+    media.db.execute("UPDATE media_items SET body=json_set(body, '$.episode', NULL)")
+    assert "missing_episodes" not in view.detail(media, "c", "a", OWNER_ACTOR)["seasons"][0]
+
+
+def test_unidentified_library_episode_needs_an_unambiguous_title_or_a_matching_year(media):
+    show = media.series_index()[0]
+    show["releases"].append(release("Show.S01E02", "episode", (1,), 1, 2))
+    media.db.execute("UPDATE media_items SET body=json_set(body,'$.episode',1,'$.tmdb_id','')")
+    assert view.detail(media, "c", "a", OWNER_ACTOR)["missing_episode_count"] == 1
+    media.series_index().append(entry("remake", "Show", [], tmdb="99"))
+    assert "missing_episode_count" not in view.detail(media, "c", "a", OWNER_ACTOR)
+    media.db.execute("UPDATE media_items SET body=json_set(body,'$.tmdb_id','99','$.year','2020')")
+    assert "missing_episode_count" not in view.detail(media, "c", "a", OWNER_ACTOR)
+
+
+def test_pack_only_remains_available_for_a_known_incomplete_season(media):
+    media.db.execute("UPDATE media_items SET body=json_set(body,'$.episode',1)")
+    season = view.detail(media, "c", "a", OWNER_ACTOR)["seasons"][0]
+    assert season["missing_episodes"] == [2]
+    assert [r["kind"] for r in season["releases"]] == ["season"]
