@@ -73,10 +73,7 @@ def _wait(client: Qbit, hash: str, done: Callable[[Torrent], bool], timeout: flo
 CHECK_STARTS_WITHIN = 20.0  # seconds a client takes to start a requested check
 
 
-def check(client: Qbit, hash: str, timeout: float = 600) -> bool:
-    """Recheck the torrent and wait for that check to end. A client starts it a moment after
-    the request: until it is seen (checking, or a progress below 100 %) the old state says
-    nothing. False when it did not end in time."""
+def _check_result(client: Qbit, hash: str, timeout: float) -> str:
     client.recheck(hash)
     started = _wait(
         client,
@@ -85,26 +82,72 @@ def check(client: Qbit, hash: str, timeout: float = 600) -> bool:
         CHECK_STARTS_WITHIN,
     )
     if not started:
-        return False
-    return _wait(client, hash, lambda t: "checking" not in t.state.lower(), timeout)
+        return "unobserved"
+    if not _wait(client, hash, lambda t: "checking" not in t.state.lower(), timeout):
+        return "timed_out"
+    return "finished"
+
+
+def check(client: Qbit, hash: str, timeout: float = 600) -> bool:
+    """Request a recheck and wait to observe it start and finish."""
+    return _check_result(client, hash, timeout) == "finished"
 
 
 def verify_at(
-    client: Qbit, hash: str, save: Path, timeout: float = 600, *, content: Path | None = None
+    client: Qbit,
+    hash: str,
+    save: Path,
+    timeout: float = 600,
+    *,
+    content: Path | None = None,
+    verify_files: bool = False,
 ) -> None:
-    """Require a fresh, finished check and the expected client registration."""
-    if not check(client, hash, timeout):
+    """Confirm the client registration and verify a fresh check at the expected path."""
+    result = _check_result(client, hash, timeout)
+    local_check = result == "unobserved" and verify_files
+    if result != "finished" and not local_check:
         raise StorageMoveError("The Torrent Client did not confirm a finished recheck.")
-    after = client.torrent(hash, with_files=False)
-    if (
-        after is None
-        or after.save_path != save
-        or after.progress != 1
-        or _busy(after)
-        or after.state.lower() in {"error", "missingfiles"}
-        or (content is not None and after.content_path != content)
-    ):
-        raise StorageMoveError(f"The Torrent Client does not find all the pieces at {save}.")
+
+    def registration() -> Torrent:
+        after = client.torrent(hash, with_files=local_check)
+        if (
+            after is None
+            or after.hash.lower() != hash.lower()
+            or after.save_path != save
+            or after.progress != 1
+            or _busy(after)
+            or after.state.lower() in {"error", "missingfiles"}
+            or (content is not None and after.content_path != content)
+        ):
+            raise StorageMoveError(f"The Torrent Client does not find all the pieces at {save}.")
+        return after
+
+    registered = registration()
+    if local_check:
+        from torrentlinker.torrent_meta import read_torrent
+        from torrentlinker.transfer_storage import verify
+
+        data = metadata(client, hash)
+        if not data:
+            raise StorageMoveError("Original .torrent metadata is required to verify the files.")
+        meta = read_torrent(data)
+
+        def confirm_layout(torrent: Torrent) -> None:
+            if (
+                torrent.state.lower()
+                not in {"uploading", "stalledup", "pausedup", "stoppedup", "queuedup", "forcedup"}
+                or meta.infohash.lower() != hash.lower()
+                or meta.files != torrent.files
+                or (torrent.size and torrent.size != sum(meta.files.values()))
+            ):
+                raise StorageMoveError("Cannot match the registered seed to the original .torrent.")
+
+        confirm_layout(registered)
+        try:
+            verify(save, meta)
+        except (ValueError, OSError) as error:
+            raise StorageMoveError(f"Could not verify the files at {save}: {error}") from error
+        confirm_layout(registration())
 
 
 def metadata(client: Qbit, hash: str) -> bytes | None:
