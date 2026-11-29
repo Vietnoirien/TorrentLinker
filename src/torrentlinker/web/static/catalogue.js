@@ -4,7 +4,7 @@ catalogueFrame.id="catalogue-frame";catalogueFrame.title="Catalogue";
 lazyFrame(catalogueFrame,"static/catalogue/view.html");
 catalogueFrame.style.cssText="width:100%;border:0;display:block";
 $("zen-catalogue-panel").append(catalogueFrame);
-const catalogueUI={value:{cards:[]},job:null,progress:null,stopping:false,plan:false,error:"",refreshing:false,generation:0};
+const catalogueUI={value:{cards:[]},job:null,progress:null,stopping:false,plan:false,error:"",refreshing:false,generation:0,jobsGeneration:0,jobsKnown:false};
 const catalogueFinished=new Set();
 function showCatalogue(value){if(value){catalogueUI.value=value;catalogueEnvironment()}}
 function catalogueEnvironment(){
@@ -18,7 +18,7 @@ function catalogueEnvironment(){
   });
   const position=p?.position;
   const phase=p?say(`Page ${p.pages||0} · ${p.added||0} added`,`Page ${p.pages||0} · ${p.added||0} ajoutés`):"";
-  catalogueFrame.contentWindow?.postMessage({type:"catalogue-environment",value:{mode:"web",active,language,theme:document.documentElement.dataset.theme||"dark",catalogue:{...catalogueUI.value,cards},running:Boolean(catalogueUI.job),stopping:catalogueUI.stopping,error:catalogueUI.error,phase,status:catalogueUI.stopping?say("Pausing after the current page…","Suspension après la page en cours…"):"",fraction:position?(position.done-1)/Math.max(1,position.total):null}},location.origin);
+  catalogueFrame.contentWindow?.postMessage({type:"catalogue-environment",value:{mode:"web",active,language,theme:document.documentElement.dataset.theme||"dark",catalogue:{...catalogueUI.value,cards},running:Boolean(catalogueUI.job),checkingJobs:!catalogueUI.jobsKnown,stopping:catalogueUI.stopping,error:catalogueUI.error,phase,status:catalogueUI.stopping?say("Pausing after the current page…","Suspension après la page en cours…"):"",fraction:position?(position.done-1)/Math.max(1,position.total):null}},location.origin);
 }
 async function refreshCatalogue(){
   const generation=++catalogueUI.generation;
@@ -26,14 +26,26 @@ async function refreshCatalogue(){
   if(generation===catalogueUI.generation)showCatalogue(value);
 }
 async function loadCatalogue(){
-  const generation=++catalogueUI.generation;
-  const [value,jobs]=await Promise.all([api("zen/catalogue"),api("jobs")]);
-  if(generation===catalogueUI.generation)showCatalogue(value);catalogueJobs(jobs);
+  const generation=++catalogueUI.jobsGeneration;
+  catalogueUI.jobsKnown=false;
+  catalogueEnvironment();
+  await Promise.all([
+    refreshCatalogue(),
+    api("jobs").then(rows=>catalogueJobs(rows,generation)),
+  ]);
 }
+document.addEventListener("tl-client-changed",()=>{
+  catalogueUI.generation++;
+  catalogueUI.jobsGeneration++;
+  catalogueUI.jobsKnown=false;
+  catalogueEnvironment();
+});
 function trackCatalogue(id,client){
   if(!state.jobs.has(id))state.jobs.set(id,{body:{client_id:client,kind:"catalogue"},done:()=>finishCatalogue(id),failed:error=>finishCatalogue(id,error)});
 }
-function catalogueJobs(rows){
+function catalogueJobs(rows,generation){
+  if(generation!==catalogueUI.jobsGeneration)return;
+  catalogueUI.jobsKnown=true;
   const candidates=rows.filter(row=>row.kind==="catalogue"&&!catalogueFinished.has(row.id));
   const current=candidates.find(row=>row.status==="running")||candidates.find(row=>row.status==="queued");
   // An older idle poll may not contain a job that was just submitted. Only its
@@ -63,6 +75,7 @@ window.addEventListener("message",async event=>{
     const body=message.body||{};
     catalogueUI.error="";
     if(message.path==="fetch"){
+      if(!catalogueUI.jobsKnown)throw Error(say("Checking active jobs.","Vérification des tâches en cours."));
       if(catalogueUI.job)throw Error(say("A Catalogue fetch is already running.","Une récupération est déjà en cours."));
       if(state.clientId==="all")throw Error(say("Choose a target client first.","Choisissez un client cible."));
       const request={kind:"catalogue",client_id:state.clientId};

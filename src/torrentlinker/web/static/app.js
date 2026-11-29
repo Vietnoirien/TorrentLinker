@@ -668,12 +668,13 @@ async function pollJobs() {
 }
 async function pollJobsOnce() {
   if ($("workspace").hidden || signedInMember()) return;
+  const catalogueGeneration = catalogueUI.jobsGeneration;
   const rows = await api("jobs");
   const changed = observedJobs.size && rows.some(row => !pendingJob(row) && !locallyTrackedJobs.has(row.id) && !state.jobs.has(row.id) && observedJobs.get(row.id) !== row.status && [state.clientId, "all"].includes(row.client_id) && jobPage(row.kind) === state.view);
   for (const row of rows) if (!pendingJob(row)) locallyTrackedJobs.delete(row.id);
   observedJobs = new Map(rows.map(row => [row.id, row.status]));
   renderPageJobs(rows);
-  catalogueJobs(rows);
+  catalogueJobs(rows, catalogueGeneration);
   planJobs(rows);
   let running = 0;
   for (const row of rows) {
