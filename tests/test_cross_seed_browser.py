@@ -47,6 +47,8 @@ class Served:
 
 
 def seed_rows(board, original):
+    board.setup.settings.cross_seed.enabled = True
+    board.setup.settings.cross_seed.threshold = 0.95
     store = board.setup.store
     board.setup.settings.indexers.append(
         IndexerSettings("https://n.example/api", "nebula", "Nebula", True)
@@ -268,6 +270,8 @@ def test_the_indexers_section_adds_tests_imports_and_sets_the_rules(tmp_path, mo
         expect(panel.locator("#settings-status")).to_contain_text("Resynchronisé")
 
         rules = panel.locator("#cross-seed-rules")
+        rules.get_by_label("Activer le cross-seed").check()
+        rules.get_by_label("Inclure les éléments de la bibliothèque").check()
         slider = rules.locator("#cross-seed-threshold")
         slider.fill("90")
         expect(rules.locator("#cross-seed-threshold-value")).to_have_text("90 %")
@@ -280,6 +284,7 @@ def test_the_indexers_section_adds_tests_imports_and_sets_the_rules(tmp_path, mo
         expect(rules.get_by_role("button", name="Reprendre le cross-seed")).to_be_visible()
 
         saved = board.setup.settings.cross_seed
+        assert saved.enabled and saved.include_library
         assert (saved.threshold, saved.auto_add, saved.paused) == (0.9, False, True)
         assert {i.name for i in board.setup.settings.indexers} >= {"Vega", "Lyra"}
         assert not errors

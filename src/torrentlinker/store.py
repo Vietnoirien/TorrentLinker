@@ -411,6 +411,7 @@ class Store:
         *,
         limit: int = -1,
         newest: bool = False,
+        torrent_sources_only: bool = False,
     ) -> list[dict]:
         query = "SELECT source,indexer_id,candidate_key,state,payload,updated FROM crossseed"
         query += " WHERE client_id=?"
@@ -418,6 +419,8 @@ class Store:
         if state is not None:
             query += " AND state=?"
             args.append(state)
+        if torrent_sources_only:
+            query += " AND source LIKE 'torrent:%'"
         if indexer_id is not None:
             query += " AND indexer_id=?"
             args.append(indexer_id)

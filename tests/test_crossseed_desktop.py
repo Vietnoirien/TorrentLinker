@@ -9,6 +9,7 @@ from torrentlinker.store import Store
 
 
 class Rules:
+    enabled = True
     paused = True
 
 

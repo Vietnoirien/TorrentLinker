@@ -98,11 +98,11 @@ function crossVisible() {
   );
 }
 function crossRunning() {
-  const paused = cross.settings.paused,
+  const paused = !cross.settings.enabled || cross.settings.paused,
     threshold = crossPercent(cross.settings.threshold);
   const waiting = crossCount("queued"),
     verifying = crossCount("verifying");
-  return `<div class="running"><span><i class="dot" style="animation-play-state:${paused ? "paused" : "running"}"></i>${paused ? t("Cross-seed suspendu", "Cross-seed paused") : t("Cross-seed actif", "Cross-seed active")}</span><small>${waiting} ${t("en attente", "waiting")} · ${verifying} ${t("en vérification", "verifying")} · ${crossCount("review")} ${t("à vérifier", "to review")} · ${cross.settings.auto_add ? t(`ajout automatique : complètes et partielles ≥ ${threshold} %`, `automatic adds: full, and partial ≥ ${threshold} %`) : t("ajout automatique désactivé", "automatic adds off")}</small><small style="margin-left:auto">${(cross.indexers || []).length} ${t("indexeurs", "Indexers")} · ${t("tag", "tag")} « cross-seed »</small></div>`;
+  return `<div class="running"><span><i class="dot" style="animation-play-state:${paused ? "paused" : "running"}"></i>${!cross.settings.enabled ? t("Cross-seed désactivé", "Cross-seed off") : paused ? t("Cross-seed suspendu", "Cross-seed paused") : t("Cross-seed actif", "Cross-seed active")}</span><small>${waiting} ${t("en attente", "waiting")} · ${verifying} ${t("en vérification", "verifying")} · ${crossCount("review")} ${t("à vérifier", "to review")} · ${cross.settings.auto_add ? t(`ajout automatique : complètes et partielles ≥ ${threshold} %`, `automatic adds: full, and partial ≥ ${threshold} %`) : t("ajout automatique désactivé", "automatic adds off")}</small><small style="margin-left:auto">${(cross.indexers || []).length} ${t("indexeurs", "Indexers")} · ${t("tag", "tag")} « cross-seed »</small></div>`;
 }
 function crossRow(row) {
   const busy = row.state === "verifying";

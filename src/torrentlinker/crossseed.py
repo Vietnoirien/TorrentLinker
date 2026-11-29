@@ -111,6 +111,14 @@ class SourceGone(Exception):
     pass
 
 
+def announced_trackers(torrent: Any) -> set[str]:
+    return {
+        found.id
+        for url in (torrent.tracker, *torrent.trackers)
+        if (found := tracker_of_url(url)) is not None
+    }
+
+
 def torrent_item(torrent: Any) -> LocalItem | None:
     """A client torrent as a Local Item: its files under its save path."""
     tops = {p.split("/")[0] for p in torrent.files}
@@ -186,6 +194,8 @@ class CrossSeed:
 
     def enqueue(self) -> int:
         """Queue a search on every Indexer for each source not searched yet."""
+        if not self.rules.enabled or self.rules.paused:
+            return 0
         targets = self.targets()
         if not targets:
             return 0
@@ -195,13 +205,9 @@ class CrossSeed:
         for t in self.library.client().torrents(with_files=False):
             if t.progress < 1 or TAG in t.tags or VERIFYING in t.tags or t.state == MISSING:
                 continue
-            announced = {
-                found.id
-                for url in (t.tracker, *t.trackers)
-                if (found := tracker_of_url(url)) is not None
-            }
+            announced = announced_trackers(t)
             sources.append((f"torrent:{t.hash}", t.name, "torrent", announced))
-        for entry in list(self.library.entries):
+        for entry in list(self.library.entries) if self.rules.include_library else ():
             if entry.state.value == "seeded":  # its torrent is a source of its own
                 continue
             sources.append((f"item:{entry.item.path}", entry.item.path.name, "item", set()))
@@ -216,13 +222,17 @@ class CrossSeed:
             self.store.queue_crossseed(queued)
         return len(queued)
 
-    def source(self, key: str, stop: threading.Event | None = None) -> Source:
+    def source(
+        self, key: str, stop: threading.Event | None = None, *, target_tracker: str = ""
+    ) -> Source:
         """The source as a Local Item, with its files read now; SourceGone when it left."""
         if key.startswith("torrent:"):
             client = self.library.client()
             torrent = client.torrent(key.removeprefix("torrent:"))
             if torrent is None:
                 raise SourceGone("The torrent left the Torrent Client")
+            if target_tracker and target_tracker in announced_trackers(torrent):
+                raise SourceGone("The torrent already announces to this Tracker")
             item = torrent_item(torrent)
             if item is None:
                 raise SourceGone("The torrent's files have no common folder")
@@ -251,16 +261,18 @@ class CrossSeed:
 
     def search_next(self, identifier: str, stop: threading.Event) -> bool:
         """Search the oldest queued source on one Indexer; False when there is nothing to do."""
-        if self.rules.paused or self.blocked(identifier) or stop.is_set():
+        if not self.rules.enabled or self.rules.paused or self.blocked(identifier) or stop.is_set():
             return False
-        rows = self.store.crossseed_rows("queued", identifier, limit=1)
+        rows = self.store.crossseed_rows(
+            "queued", identifier, limit=1, torrent_sources_only=not self.rules.include_library
+        )
         if not rows:
             return False
         row = rows[0]
         key = row["source"]
         payload = {k: row[k] for k in ("name", "origin", "attempts") if k in row}
         try:
-            source = self.source(key, stop)
+            source = self.source(key, stop, target_tracker=self.indexer_tracker(identifier))
         except SourceGone as gone:
             self.store.save_crossseed(
                 key, identifier, "", "failed", {**payload, "reason": str(gone)}
@@ -379,7 +391,13 @@ class CrossSeed:
             "category": source.category,
             "tracker": self.indexer_tracker(identifier),
         }
-        if reason is None and self.rules.auto_add:
+        if (
+            reason is None
+            and self.rules.enabled
+            and not self.rules.paused
+            and self.rules.auto_add
+            and (source.key.startswith("torrent:") or self.rules.include_library)
+        ):
             self._add_row(source.key, identifier, key, row, source, checked)
             return
         row["reason"] = reason or "Automatic adds are off"
@@ -399,6 +417,8 @@ class CrossSeed:
                     f"Partial Match covering {match.coverage:.0%}, "
                     f"under the {self.rules.threshold:.0%} threshold"
                 )
+            if self.rules.threshold >= 1:
+                return "Only Full Matches are added automatically"
             if refusal := partial_refusal(client):
                 return refusal
         if needs_disk_rename_review(client) and match.renames:
@@ -674,6 +694,8 @@ class CrossSeedRunner:
         while not self.shutdown.is_set():
             for engine in self.engines():
                 try:
+                    if not engine.rules.enabled:
+                        continue
                     if not engine.rules.paused:
                         engine.enqueue()
                     engine.settle()
@@ -699,7 +721,7 @@ class CrossSeedRunner:
 
     def _work(self, engine: CrossSeed, identifier: str) -> None:
         while not self.shutdown.is_set():
-            if identifier not in {e.id for e in engine.targets()}:
+            if not engine.rules.enabled or identifier not in {e.id for e in engine.targets()}:
                 return
             try:
                 busy = engine.search_next(identifier, self.shutdown)

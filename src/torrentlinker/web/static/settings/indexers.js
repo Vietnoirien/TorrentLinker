@@ -354,6 +354,21 @@ function rulesCard(root) {
   const card = element("section", undefined, "settings-card");
   card.id = "cross-seed-rules";
   card.append(element("h3", "Cross-seed"));
+  for (const [key, caption] of [
+    ["enabled", say("Enable Cross-seed", "Activer le cross-seed")],
+    ["include_library", say("Include Library items", "Inclure les éléments de la bibliothèque")],
+  ]) {
+    const option = element("label", undefined, "settings-check");
+    const input = element("input");
+    input.type = "checkbox";
+    input.checked = rules[key];
+    input.onchange = () => guard(async () => {
+      await indexersApi("cross-seed/settings", { [key]: input.checked });
+      await reloadIndexers(root);
+    });
+    option.append(input, caption);
+    card.append(option);
+  }
   const auto = element("label", undefined, "settings-check");
   const box = element("input");
   box.type = "checkbox";
@@ -405,8 +420,8 @@ function rulesCard(root) {
     element(
       "p",
       say(
-        "Sources: every torrent of the client once finished, and every Library item. Layout: the one chosen for each client in Reseed.",
-        "Sources : tous les torrents du client une fois terminés, et tous les éléments de la bibliothèque. Disposition : celle choisie pour chaque client dans la remise en seed.",
+        "Sources: every torrent of the client once finished, and optionally Library items. Layout: the one chosen for each client in Reseed.",
+        "Sources : tous les torrents du client une fois terminés, et, sur demande, les éléments de la bibliothèque. Disposition : celle choisie pour chaque client dans la remise en seed.",
       ),
       "muted",
     ),

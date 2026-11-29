@@ -130,8 +130,10 @@ class CrossSeedSettings:
     """Cross-seed rules (ADR-0024): what goes in without a review, and the Owner's pause."""
 
     auto_add: bool = True  # add safe Matches without a review
-    threshold: float = 0.95  # a Partial Match covering at least this much is safe
+    threshold: float = 1.0  # a Partial Match covering at least this much is safe
     paused: bool = False
+    enabled: bool = False
+    include_library: bool = False
 
 
 def indexers_from(data: dict) -> list[IndexerSettings]:
@@ -419,6 +421,9 @@ class Settings:
         for f in data.get("library_folders", []):  # before 0.3, each folder had its own
             if f.get("mapping") and (old := PathMapping(**f["mapping"])) not in mappings:
                 mappings.append(old)
+        cross_seed = data.get("cross_seed", {})
+        if "enabled" not in cross_seed and cross_seed.get("threshold") == 0.95:
+            cross_seed["threshold"] = 1.0
         result = cls(
             client=TorrentClient(data.get("client", TorrentClient.QBITTORRENT.value)),
             qbit=QbitSettings(**data.get("qbit", {})),
@@ -428,7 +433,7 @@ class Settings:
             rtorrent=RtorrentSettings(**data.get("rtorrent", {})),
             indexers=indexers_from(data),
             indexer_hub=IndexerHubSettings(**data.get("indexer_hub", {})),
-            cross_seed=CrossSeedSettings(**data.get("cross_seed", {})),
+            cross_seed=CrossSeedSettings(**cross_seed),
             proxy=ProxySettings(**data.get("proxy", {})),
             announce_hosts=list(data.get("announce_hosts", [])),
             tracker_order=valid_order(data.get("tracker_order")),

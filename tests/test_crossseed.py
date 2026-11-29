@@ -119,6 +119,7 @@ class Fixture:
         config.mkdir()
         self.setup = Setup(config, (data,), ServerSecrets(config), lambda *args: self.qbit)
         self.setup.configured = True
+        self.setup.settings.cross_seed.enabled = True
         self.setup.settings.indexers.append(
             IndexerSettings("https://o.example/api", "other", "Other, one", True)
         )
@@ -383,7 +384,7 @@ def test_owner_routes_expose_activity_review_and_rules(tmp_path, monkeypatch):
         assert web.get("/api/cross-seed").status_code == 401
         login(web)
         activity = web.get("/api/cross-seed").json()
-        assert activity["counts"]["review"] == 1 and activity["settings"]["threshold"] == 0.95
+        assert activity["counts"]["review"] == 1 and activity["settings"]["threshold"] == 1
         assert {s["name"] for s in activity["rows"][0]["steps"]} >= {"found", "verified"}
         assert "KEY" not in str(activity)
         assert web.post("/api/cross-seed/pause").json()["paused"] is True
@@ -413,7 +414,12 @@ def test_a_library_item_is_a_source_and_a_seeded_one_is_not(tmp_path, monkeypatc
     ]
     new = f.offer()
 
+    assert f.engine.enqueue() == 0
+    f.engine.rules.include_library = True
     assert f.engine.enqueue() == 1  # the seeded one is covered by its torrent
+    f.engine.rules.include_library = False
+    assert not f.engine.search_next("other", f.stop)
+    f.engine.rules.include_library = True
     f.run()
 
     assert new in f.qbit.by_hash and f.rows("verifying")[0]["origin"] == "item"
@@ -519,3 +525,31 @@ def test_data_that_disappears_is_an_orphan_with_its_reason_and_a_notice(tmp_path
     (row,) = f.rows("orphan")
     assert "files are missing" in row["reason"] and (moved / "e1.mkv").exists()
     assert [e for e, *_ in sent].count("cross-orphan") == 2
+
+
+def test_cross_seed_requires_opt_in_after_install_or_upgrade(tmp_path, monkeypatch):
+    from torrentlinker.config import Settings
+
+    f = Fixture(tmp_path, monkeypatch, EPISODES)
+    f.offer()
+    assert f.engine.enqueue() == 1
+    path = tmp_path / "legacy.json"
+    for legacy in (False, True):
+        if legacy:
+            path.write_text('{"cross_seed":{"auto_add":true,"paused":false,"threshold":0.95}}')
+        rules = Settings.load(path).cross_seed
+        assert not rules.enabled and not rules.include_library and rules.threshold == 1
+        f.setup.settings.cross_seed = rules
+        assert f.engine.enqueue() == 0
+        assert not f.engine.search_next("other", f.stop)
+    assert not f.fake.searches and len(f.qbit.by_hash) == 1
+
+
+def test_previously_queued_torrent_now_announces_to_target(tmp_path, monkeypatch):
+    f = Fixture(tmp_path, monkeypatch, EPISODES)
+    assert f.engine.enqueue() == 1
+    (key,) = f.qbit.by_hash
+    f.qbit.by_hash[key] = replace(f.qbit.by_hash[key], trackers=("https://c411.org/announce",))
+    monkeypatch.setattr(f.engine, "indexer_tracker", lambda identifier: "c411")
+    f.run()
+    assert not f.fake.searches and len(f.qbit.by_hash) == 1
