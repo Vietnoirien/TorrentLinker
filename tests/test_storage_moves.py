@@ -34,17 +34,25 @@ class TransmissionMoves(FakeRpc):
 
 
 class RtorrentMoves(FakeRtorrent):
-    finds_files = True
+    missing_at = None
+    checking = False
 
     def call(self, method: str, *params: Any) -> Any:
+        if method == "d.hashing" and self.checking:
+            self.checking = False
+            return 1
         if method == "d.directory.set":
             self.calls.append((method, params))
             self.torrents[params[0]]["d.directory"] = params[1]
             return 0
         if method == "d.check_hash":
             self.calls.append((method, params))
-            if self.finds_files:
-                self.torrents[params[0]].update({"d.complete": 1, "d.left_bytes": 0})
+            self.checking = True
+            t = self.torrents[params[0]]
+            found = self.missing_at != t["d.directory"]
+            t["d.completed_bytes"] = t["d.size_bytes"] if found else 0
+            t["d.complete"] = int(found)
+            t["d.left_bytes"] = 0 if found else t["d.size_bytes"]
             return 0
         return super().call(method, *params)
 
@@ -108,7 +116,7 @@ def test_a_failed_rtorrent_move_puts_the_files_back_and_starts_it_again(tmp_path
     (source / "Show" / "e1.mkv").write_bytes(b"a" * 3000)
     (source / "Show" / "e2.mkv").write_bytes(b"b" * 2000)
     h = api.add(make_torrent(source / "Show"), str(source), [])
-    fake.finds_files = False  # the recheck finds nothing at the new place
+    fake.missing_at = str(tmp_path / "new" / "Show")  # the recheck finds nothing at the new place
     fake.torrents[h.upper()].update({"d.complete": 0, "d.left_bytes": 5000})
     destination = tmp_path / "new"
     with pytest.raises(StorageMoveError, match="Torrent Client does not find"):
@@ -264,3 +272,226 @@ def test_a_check_is_seen_starting_before_its_end_is_trusted(tmp_path: Path) -> N
     client = LateStart(Torrent("a" * 40, "x", tmp_path, {"x": 1}, progress=1.0))
     assert check(client, "a" * 40, timeout=5)  # type: ignore[arg-type]
     assert client.looks < 0  # it waited through the whole check
+
+
+def test_mapped_consecutive_moves_use_the_client_for_both_locations(tmp_path):
+    from dataclasses import replace
+
+    from torrentlinker.config import Settings
+    from torrentlinker.domain import PathMapping
+    from torrentlinker.web.app import create_app
+
+    remote = Path("/client/storage")
+    root = tmp_path / "library"
+    for folder in ("one", "two", "three"):
+        (root / folder).mkdir(parents=True)
+    original = root / "one" / "film.mkv"
+    original.write_bytes(b"fixture")
+    torrent = Torrent("a" * 40, original.name, remote / "one", {original.name: 7})
+
+    class Client(FakeClient):
+        def torrents(self, tag=None, with_files=True):
+            return [self.t]
+
+        def set_location(self, hash, path):
+            src = root / self.t.save_path.relative_to(remote) / original.name
+            src.rename(root / Path(path).relative_to(remote) / original.name)
+            self.log.append(path)
+            self.t = replace(self.t, save_path=Path(path))
+
+    client = Client(torrent)
+    config = tmp_path / "config"
+    config.mkdir()
+    Settings(path_mappings=[PathMapping(str(root), str(remote))]).save(config / "settings.json")
+    (config / "client.ready").touch()
+    app = create_app(
+        config,
+        password="test-password-long",
+        roots=(root,),
+        monitor_verifications=False,
+        connector=lambda *args: client,
+    )
+    tasks = app.state.file_tasks
+    tasks.threaded = False
+    for old, new in (("one", "two"), ("two", "three")):
+        source, destination = root / old / original.name, root / new
+        row = tasks.submit("move", [{"from": str(source), "to": str(destination)}], "owner")
+        assert row["state"] == "done", row
+    assert client.log == [str(remote / "two"), str(remote / "three")]
+    assert (root / "three" / original.name).read_bytes() == b"fixture"
+
+
+def test_failed_rename_restores_rtorrent_registration_before_restart(tmp_path):
+    fake = RtorrentMoves()
+    api = rtorrent_for(fake)
+    old = tmp_path / "Show"
+    old.mkdir()
+    (old / "film").write_bytes(b"fixture")
+    h = api.add(make_torrent(old), str(tmp_path), [])
+    fake.missing_at = str(tmp_path / "New")
+    with pytest.raises(StorageMoveError, match="does not find all the pieces"):
+        rename_in_torrent(api, h, "Show", "New")
+    assert (old / "film").read_bytes() == b"fixture"
+    assert fake.torrents[h.upper()]["d.directory"] == str(old)
+    assert fake.calls[-1][0] == "d.start"
+
+
+def test_failed_rechecks_keep_both_copies_and_leave_client_stopped(tmp_path, monkeypatch):
+    from tests.test_file_tasks import SeedClient
+    from torrentlinker.file_storage import FileStorage, StorageError
+    from torrentlinker.file_tasks import Tasks
+
+    root = tmp_path / "library"
+    old, new = root / "old", root / "new"
+    old.mkdir(parents=True)
+    new.mkdir()
+    (old / "film").write_bytes(b"fixture")
+    torrent = Torrent("a" * 40, "film", old, {"film": 7}, progress=1)
+    client = SeedClient(torrent, native=False)
+    client.recheck = lambda hash: None  # idle, stale 100% throughout both requests
+    monkeypatch.setattr("torrentlinker.storage_moves.CHECK_STARTS_WITHIN", 0)
+    data = tmp_path / "app"
+    data.mkdir()
+    tasks = Tasks(FileStorage(data, (root,)), threaded=False)
+    info = {"hash": torrent.hash, "client": "fixture"}
+    with pytest.raises(StorageError, match="Both copies were kept"):
+        tasks._copy_then_repoint(old / "film", new / "film", info, client, {}, lambda: False)
+    assert (old / "film").read_bytes() == (new / "film").read_bytes() == b"fixture"
+    assert ("start", torrent.hash) not in client.calls
+
+
+def test_mapped_rtorrent_renames_then_moves_the_renamed_folder(tmp_path):
+    from torrentlinker.domain import PathMapping
+    from torrentlinker.paths import MappedStorageClient, PathMapper
+
+    remote = "/seed"
+    old = tmp_path / "Show"
+    old.mkdir()
+    (old / "film").write_bytes(b"fixture")
+    rpc = RtorrentMoves()
+    raw = rtorrent_for(rpc)
+    h = raw.add(make_torrent(old), remote, [])
+    client = MappedStorageClient(raw, PathMapper([PathMapping(str(tmp_path), remote)]))
+    assert client.set_location is None and callable(client.repoint)
+    rename_in_torrent(client, h, "Show", "New")
+    assert client.torrent(h).files == {"New/film": 7}
+    assert client.files(h) == {"New/film": 7}
+    destination = tmp_path / "done"
+    move_torrent(client, h, destination)
+    assert client.torrent(h).content_path == destination / "New"
+    assert rpc.torrents[h.upper()]["d.directory"] == "/seed/done/New"
+    assert (destination / "New" / "film").read_bytes() == b"fixture"
+
+
+def test_utorrent_relocation_requires_matching_cached_metadata_before_it_stops(tmp_path):
+    from torrentlinker.paths import MappedStorageClient, PathMapper
+    from torrentlinker.storage_moves import metadata
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    original, unrelated = make_torrent(first), make_torrent(second)
+    raw = utorrent_for(WebUI())
+    key = raw.add(original, "C:\\Downloads\\Old", [])
+    for data in (None, unrelated):
+        client = MappedStorageClient(raw, PathMapper([]), lambda _, data=data: data)
+        with pytest.raises(StorageMoveError, match="original .torrent"):
+            metadata(client, key)
+    client = MappedStorageClient(raw, PathMapper([]), lambda _: original)
+    assert metadata(client, key) == original
+    with pytest.raises(UtorrentError, match="does not match"):
+        raw.repoint(key, "C:\\Downloads\\New", unrelated)
+    assert raw.torrent(key).save_path == Path("C:\\Downloads\\Old")
+
+
+def test_native_move_without_disk_change_is_reported_as_failed(tmp_path):
+    from dataclasses import replace
+
+    from tests.test_file_tasks import SeedClient
+    from torrentlinker.file_storage import FileStorage, StorageError
+    from torrentlinker.file_tasks import Tasks
+
+    root = tmp_path / "library"
+    old, new = root / "old", root / "new"
+    old.mkdir(parents=True)
+    new.mkdir()
+    source = old / "film"
+    source.write_bytes(b"fixture")
+    t = Torrent("a" * 40, "film", old, {"film": 7})
+    client = SeedClient(t, native=True)
+
+    def registration_only(hash, path):
+        client.torrents[hash] = replace(t, save_path=Path(path))
+
+    client.set_location = registration_only
+    data = tmp_path / "app"
+    data.mkdir()
+    tasks = Tasks(FileStorage(data, (root,)), threaded=False)
+    info = {"hash": t.hash, "client_id": "default", "client": "fixture", "save_path": str(old)}
+    with pytest.raises(StorageError, match="did not move"):
+        tasks._move_in_client(source, new / "film", source, info, client, {}, lambda: False)
+    assert source.read_bytes() == b"fixture" and not (new / "film").exists()
+
+
+@pytest.mark.parametrize("kind", ["move", "trash"])
+@pytest.mark.parametrize("with_follower", [False, True])
+def test_one_sibling_of_a_multitop_torrent_cannot_move_or_unregister_it(
+    tmp_path, kind, with_follower
+):
+    from tests.test_file_tasks import SeedClient, one
+    from torrentlinker.file_annotations import seeds_of, seeds_under
+    from torrentlinker.file_storage import FileStorage
+    from torrentlinker.file_tasks import Tasks
+
+    root = tmp_path / "library"
+    save, destination = root / "in", root / "out"
+    save.mkdir(parents=True)
+    destination.mkdir()
+    for name in ("film", "extra"):
+        (save / name).write_text(name)
+    torrents = [Torrent("a" * 40, "pair", save, {"film": 4, "extra": 5})]
+    if with_follower:
+        torrents.insert(0, Torrent("b" * 40, "single", save, {"film": 4}))
+    clients = {t.hash: SeedClient(t, native=True) for t in torrents}
+    known = seeds_of([(t.hash, t.hash, t) for t in torrents])
+    data = tmp_path / "app"
+    data.mkdir()
+    tasks = Tasks(
+        FileStorage(data, (root,)),
+        seeds=lambda path: seeds_under(path, known),
+        client_of=clients.get,
+        threaded=False,
+    )
+    _, item = one(tasks, kind, save / "film", destination if kind == "move" else "")
+    assert item["state"] == "failed", item
+    assert all(not client.calls for client in clients.values())
+    assert {p.name: p.read_text() for p in save.iterdir()} == {"film": "film", "extra": "extra"}
+    assert not list(destination.iterdir())
+
+
+def test_nested_torrent_top_refuses_a_different_destination_layout(tmp_path):
+    from tests.test_file_tasks import SeedClient
+    from torrentlinker.file_storage import FileStorage, StorageError
+    from torrentlinker.file_tasks import Tasks
+
+    root = tmp_path / "library"
+    top = root / "Series" / "Season"
+    top.mkdir(parents=True)
+    (top / "episode").write_bytes(b"test")
+    torrent = Torrent("a" * 40, "Season", root, {"Series/Season/episode": 4})
+    client = SeedClient(torrent, native=True)
+    data = tmp_path / "app"
+    data.mkdir()
+    tasks = Tasks(FileStorage(data, (root,)), threaded=False)
+    with pytest.raises(StorageError, match="layout"):
+        tasks._move_in_client(
+            top,
+            root / "destination" / "Season",
+            top,
+            {"save_path": str(root), "hash": torrent.hash},
+            client,
+            {},
+            lambda: False,
+        )
+    assert (top / "episode").read_bytes() == b"test"
+    assert not client.calls

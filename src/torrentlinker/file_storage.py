@@ -8,12 +8,16 @@ Only emptying the trash deletes data for good.
 
 from __future__ import annotations
 
+import ctypes
 import errno
+import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
+import stat
+import sys
 import threading
 import time
 import uuid
@@ -30,6 +34,46 @@ DAY = 86400.0
 
 class StorageError(ValueError):
     """An operation refused or failed; the message says why."""
+
+
+def rename_new(source: Path, target: Path) -> None:
+    """Rename atomically without overwriting a destination another process just created."""
+    if os.name == "nt":
+        return os.rename(source, target)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        result = libc.renamex_np(os.fsencode(source), os.fsencode(target), 4)  # RENAME_EXCL
+    elif hasattr(libc, "renameat2"):
+        result = libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1)
+    else:
+        raise StorageError("Atomic rename without overwrite is unavailable on this platform.")
+    if result:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number), str(target))
+
+
+def inventory(path: Path) -> dict[Path, tuple[int, ...]]:
+    """Identity of every entry, including empty directories. Never follow symlinks."""
+    entries: dict[Path, tuple[int, ...]] = {}
+
+    def visit(relative: Path) -> None:
+        current = path / relative
+        st = current.lstat()
+        identity = (st.st_mode, st.st_dev, st.st_ino)
+        if stat.S_ISDIR(st.st_mode):
+            entries[relative] = identity
+            for child in sorted(current.iterdir()):
+                visit(relative / child.name)
+        else:
+            entries[relative] = (*identity, st.st_size, st.st_ctime_ns, st.st_mtime_ns)
+
+    visit(Path("."))
+    return entries
+
+
+def fingerprint(path: Path) -> str:
+    contents = [(str(name), ident) for name, ident in inventory(path).items()]
+    return hashlib.sha256(json.dumps(contents).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -63,6 +107,7 @@ class FileStorage:
     def __init__(self, directory: Path, roots: tuple[Path, ...], now=time.time) -> None:
         self.roots = tuple(p.resolve() for p in roots)
         self.now = now
+        self.mutations = threading.RLock()
         self._settings = directory / "files-settings.json"
         self._lock = threading.RLock()
         self._db = concurrent(sqlite3.connect(directory / "files.sqlite", check_same_thread=False))
@@ -82,6 +127,9 @@ class FileStorage:
                     reason TEXT NOT NULL DEFAULT '');
                 """
             )
+
+            if "identity" not in {r[1] for r in self._db.execute("PRAGMA table_info(trash)")}:
+                self._db.execute("ALTER TABLE trash ADD COLUMN identity TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         with self._lock:
@@ -246,6 +294,27 @@ class FileStorage:
                 (state, self.now(), error, identifier),
             )
 
+    def finish_item(self, identifier: str, item: dict[str, Any]) -> None:
+        """Commit the final state and undo record together, before reporting completion."""
+        with self._lock, self._db:
+            undo = (
+                {"item": {k: item[k] for k in ("from", "final", "undo")}}
+                if item.get("undo")
+                else {}
+            )
+            self._db.execute(
+                "UPDATE operations SET state='done', finished=?, undo=? WHERE id=?",
+                (self.now(), json.dumps(undo), identifier),
+            )
+
+    def undo_item(self, identifier: str) -> dict | None:
+        row = self._db.execute(
+            "SELECT state,undo FROM operations WHERE id=?", (identifier,)
+        ).fetchone()
+        if row is None or row["state"] != "done":
+            raise StorageError("Only a finished operation can be undone.")
+        return json.loads(row["undo"]).get("item")
+
     def journal(self, limit: int = 200) -> list[dict[str, Any]]:
         rows = self._db.execute(
             "SELECT * FROM operations ORDER BY started DESC, rowid DESC LIMIT ?", (limit,)
@@ -254,8 +323,10 @@ class FileStorage:
         return [
             {
                 "undoable": r["state"] == "done"
-                and r["kind"] == "trash"
-                and json.loads(r["undo"]).get("restore") in trashed,
+                and (
+                    (r["kind"] == "trash" and json.loads(r["undo"]).get("restore") in trashed)
+                    or (r["kind"] in {"move", "rename"} and "item" in json.loads(r["undo"]))
+                ),
                 "id": r["id"],
                 "kind": r["kind"],
                 "actor": r["actor"],
@@ -287,14 +358,51 @@ class FileStorage:
             ).fetchall():
                 detail = json.loads(row["detail"])
                 source, target = Path(detail.get("from", "")), Path(detail.get("to", ""))
-                if row["kind"] in {"trash", "restore"} and target.exists() and not source.exists():
+                if row["kind"] == "trash" and target.exists() and not source.exists():
+                    # The rename may have reached disk just before the trash row was committed.
+                    restore_id = json.loads(row["undo"]).get("restore") or target.parent.name
+                    disk = self.disk_of(source)
+                    if target != disk.trash / restore_id / source.name:
+                        self.finish(row["id"], "failed", "Unexpected trash destination.")
+                        settled += 1
+                        continue
+                    with self._db:
+                        self._db.execute(
+                            "INSERT OR IGNORE INTO trash VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                restore_id,
+                                disk.id,
+                                source.name,
+                                str(source),
+                                str(target),
+                                row["actor"],
+                                row["started"],
+                                self._size(target),
+                                int(target.is_dir()),
+                                detail.get("reason", ""),
+                                "",
+                            ),
+                        )
+                        self._db.execute(
+                            "UPDATE operations SET undo=? WHERE id=?",
+                            (json.dumps({"restore": restore_id}), row["id"]),
+                        )
+                    self.finish(row["id"], "done")
+                elif row["kind"] == "restore" and target.exists() and not source.exists():
+                    with self._db:
+                        self._db.execute(
+                            "DELETE FROM trash WHERE stored=? AND original=?",
+                            (str(source), str(target)),
+                        )
                     self.finish(row["id"], "done")
                 elif (
                     row["kind"] in {"trash", "restore"} and source.exists() and not target.exists()
                 ):
                     self.finish(row["id"], "failed", "Interrupted before anything moved.")
                 elif row["kind"] in {"purge", "empty"}:
-                    self.finish(row["id"], "done", "Finished at startup.")
+                    self.finish(
+                        row["id"], "failed", "Interrupted during deletion; check the trash."
+                    )
                 else:
                     self.finish(row["id"], "failed", "Interrupted; check both places.")
                 settled += 1
@@ -309,6 +417,10 @@ class FileStorage:
         return sum(f.lstat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
 
     def trash(self, path: Path, actor: str, reason: str = "") -> dict[str, Any]:
+        with self.mutations:
+            return self._trash(path, actor, reason)
+
+    def _trash(self, path: Path, actor: str, reason: str = "") -> dict[str, Any]:
         """Move a file or folder into its disk's trash. Never deletes."""
         path = Path(os.path.abspath(path))
         self.under_roots(path)
@@ -327,14 +439,15 @@ class FileStorage:
         operation = self.begin(
             "trash",
             actor,
-            {"from": str(path), "to": str(stored), "size": size},
+            {"from": str(path), "to": str(stored), "size": size, "reason": reason},
             {"restore": identifier},
         )
         try:
             stored.parent.mkdir(parents=True)
             os.rename(path, stored)
         except OSError as error:
-            shutil.rmtree(stored.parent, ignore_errors=True)
+            if stored.parent.is_dir() and not any(stored.parent.iterdir()):
+                stored.parent.rmdir()
             if error.errno != errno.ENOSPC:
                 self.finish(operation, "failed", error.strerror or str(error))
                 raise StorageError(
@@ -347,7 +460,7 @@ class FileStorage:
             reason = reason or "Disque plein : mis à la corbeille sur place"
         with self._lock, self._db:
             self._db.execute(
-                "INSERT INTO trash VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO trash VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     identifier,
                     disk.id,
@@ -359,6 +472,7 @@ class FileStorage:
                     size,
                     int(is_dir),
                     reason,
+                    fingerprint(path) if path == stored else "",
                 ),
             )
         self.finish(operation, "done")
@@ -407,6 +521,10 @@ class FileStorage:
         }
 
     def restore(self, identifier: str, actor: str) -> str:
+        with self.mutations:
+            return self._restore(identifier, actor)
+
+    def _restore(self, identifier: str, actor: str) -> str:
         """Put an item back where it came from; refuses to overwrite what is there now."""
         row = self._row(identifier)
         original, stored = Path(row["original"]), Path(row["stored"])
@@ -424,7 +542,7 @@ class FileStorage:
         )
         try:
             original.parent.mkdir(parents=True, exist_ok=True)
-            os.rename(stored, original)
+            rename_new(stored, original)
         except OSError as error:
             self.finish(operation, "failed", error.strerror or str(error))
             raise StorageError(f"Could not restore: {error.strerror or error}") from error
@@ -445,14 +563,13 @@ class FileStorage:
             self._db.execute("DELETE FROM trash WHERE id=?", (row["id"],))
 
     def _erase_in_place(self, row: sqlite3.Row) -> None:
-        """Delete an item trashed where it lay, only if it is still what was trashed: the same
-        kind and the same size. Anything else there now is left alone."""
+        """Delete only a still-identical tree. A legacy row without an identity is restorable."""
         path = Path(row["original"])
         self.under_roots(path)
         if os.path.lexists(path):
             if path.is_symlink() or path.is_dir() != bool(row["is_dir"]):
                 raise StorageError(f"{path} changed since it was trashed: it is kept.")
-            if self._size(path) != row["size"]:
+            if not row["identity"] or fingerprint(path) != row["identity"]:
                 raise StorageError(f"{path} changed since it was trashed: it is kept.")
             if path.is_dir():
                 shutil.rmtree(path)
@@ -467,6 +584,10 @@ class FileStorage:
         return [Path(r["original"]) for r in rows]
 
     def empty(self, actor: str, disk: str | None = None) -> int:
+        with self.mutations:
+            return self._empty(actor, disk)
+
+    def _empty(self, actor: str, disk: str | None = None) -> int:
         """Delete trashed data for good: the Owner's explicit action."""
         rows = [
             r
@@ -484,6 +605,10 @@ class FileStorage:
         return len(rows)
 
     def purge_expired(self) -> int:
+        with self.mutations:
+            return self._purge_expired()
+
+    def _purge_expired(self) -> int:
         """The daily purge: what stayed past the retention is deleted for good."""
         limit = self.now() - self.retention_days() * DAY
         rows = self._db.execute("SELECT * FROM trash WHERE at <= ?", (limit,)).fetchall()
@@ -491,10 +616,12 @@ class FileStorage:
             return 0
         operation = self.begin("purge", "system", {"items": len(rows)}, {})
         failed = ""
+        removed = 0
         for row in rows:
             try:
                 self._erase(row)
+                removed += 1
             except (OSError, StorageError) as error:
                 failed = str(error)
         self.finish(operation, "failed" if failed else "done", failed)
-        return len(rows)
+        return removed

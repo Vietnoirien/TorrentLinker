@@ -231,11 +231,17 @@ class SeedClient:
 
     def __init__(self, torrent, native: bool) -> None:
         self.torrents = {torrent.hash: torrent}
+        self.checking = set()
         self.calls: list[tuple] = []
         if not native:
             self.repoint = self._repoint
 
     def torrent(self, hash, with_files=True):
+        if hash in self.checking:
+            from dataclasses import replace
+
+            self.checking.remove(hash)
+            return replace(self.torrents[hash], state="checkingUP")
         return self.torrents.get(hash)
 
     def set_location(self, hash, path):
@@ -277,6 +283,7 @@ class SeedClient:
 
     def recheck(self, hash):
         self.calls.append(("recheck", hash))
+        self.checking.add(hash)
 
 
 def seeded_world(world, native=True):
@@ -357,7 +364,6 @@ def test_a_seeded_move_across_disks_copies_verifies_repoints_then_trashes_the_so
 ):
     root, storage, tasks, client = seeded_world(world, native=False)
     monkeypatch.setattr(file_tasks, "same_device", lambda a, b: False)
-    monkeypatch.setattr("torrentlinker.storage_moves._wait", lambda *a, **k: True)
     client.torrents["a" * 40] = __import__("dataclasses").replace(
         client.torrents["a" * 40], progress=1.0
     )
@@ -400,3 +406,182 @@ def test_a_file_a_season_and_the_whole_series_share_is_renamed_in_both(world):
     for torrent in (season, whole):
         assert "X/Saison 01/X S01E01.mkv" in client.torrents[torrent.hash].files
     assert not any(call[0] in {"recheck", "set_location"} for call in client.calls)
+
+
+@pytest.mark.parametrize("conflict,shared", [("replace", "destination"), ("keep-one", "source")])
+def test_conflicts_keep_live_torrent_files_in_place(world, conflict, shared):
+    root, storage, tasks = world
+    source = root / "Films" / "Dune.mkv"
+    target = root / "Downloads" / source.name
+    target.write_bytes(source.read_bytes())
+    live = source if shared == "source" else target
+    tasks.seeds = lambda p: [(live, {})] if p == live else []
+    task, item = one(tasks, "move", source, target.parent, conflict=conflict)
+    assert task["state"] == "failed" and "torrent" in item["reason"]
+    assert source.read_bytes() == target.read_bytes()
+    assert not storage.listing()["disks"][0]["items"]
+
+
+def test_directory_move_preserves_empty_subtrees_and_refuses_links_before_copy(world, monkeypatch):
+    root, _, tasks = world
+    source = root / "Films" / "Pack"
+    (source / "sub" / "empty").mkdir(parents=True)
+    (source / "movie").write_bytes(b"movie")
+    link = source / "link"
+    link.symlink_to("movie")
+    monkeypatch.setattr(file_tasks, "same_device", lambda a, b: False)
+    task, _ = one(tasks, "move", source, root / "Downloads")
+    dest = root / "Downloads" / "Pack"
+    assert task["state"] == "failed" and link.is_symlink() and not dest.exists()
+    link.unlink()
+    task, _ = one(tasks, "move", source, dest.parent)
+    assert task["state"] == "done" and (dest / "sub" / "empty").is_dir()
+    assert (dest / "movie").read_bytes() == b"movie" and not source.exists()
+
+
+def test_a_destination_that_appears_during_publication_is_never_overwritten(world, monkeypatch):
+    root, _, tasks = world
+    source = root / "Films" / "Dune.mkv"
+    target = root / "Downloads" / source.name
+    real = file_tasks.rename_new
+
+    def competing_rename(a, b):
+        b.write_bytes(b"arrived from another app")
+        real(a, b)
+
+    monkeypatch.setattr(file_tasks, "rename_new", competing_rename)
+    task, _ = one(tasks, "move", source, target.parent)
+    assert task["state"] == "failed" and source.is_file()
+    assert target.read_bytes() == b"arrived from another app"
+
+
+def test_source_change_during_copy_keeps_original_and_previous_destination(world, monkeypatch):
+    root, _, tasks = world
+    source = root / "Films" / "Pack"
+    source.mkdir()
+    (source / "one").write_text("one")
+    target = root / "Downloads" / "Pack"
+    target.write_bytes(b"previous")
+    original = file_tasks.digest
+
+    def changed(path, *args):
+        (source / "new").write_text("new")
+        return original(path, *args)
+
+    monkeypatch.setattr(file_tasks, "digest", changed)
+    monkeypatch.setattr(file_tasks, "same_device", lambda a, b: False)
+    task, _ = one(tasks, "move", source, target.parent, conflict="replace")
+    assert task["state"] == "failed" and (source / "new").exists()
+    assert target.read_bytes() == b"previous"
+
+
+def test_adapter_error_does_not_strand_a_batch(world):
+    root, _, tasks = world
+    source = root / "Films"
+
+    def seeds(path):
+        if path.name == "Dune.mkv":
+            raise RuntimeError("client is offline")
+        return []
+
+    tasks.seeds = seeds
+    task = tasks.submit(
+        "move",
+        [
+            {"from": str(source / n), "to": str(root / "Downloads")}
+            for n in ("Dune.mkv", "Alien.mkv")
+        ],
+        "owner",
+    )
+    assert task["state"] == "failed"
+    assert [i["state"] for i in task["items"]] == ["failed", "done"]
+    assert "client is offline" in task["items"][0]["reason"]
+
+
+def test_undo_checks_copy_identity_before_moving_the_only_verified_copy(world, monkeypatch):
+    root, _, tasks = world
+    source = root / "Films" / "Dune.mkv"
+    target = root / "Downloads" / source.name
+    monkeypatch.setattr(file_tasks, "same_device", lambda a, b: False)
+    task, _ = one(tasks, "move", source, target.parent)
+    target.write_bytes(b"another film".ljust(target.stat().st_size))
+    with pytest.raises(file_tasks.StorageError, match="changed"):
+        tasks.undo(task["id"], 0, "owner")
+    assert target.read_bytes().startswith(b"another film")
+
+
+def test_move_undo_survives_restart(world):
+    root, storage, tasks = world
+    source = root / "Films" / "Dune.mkv"
+    task, _ = one(tasks, "move", source, root / "Downloads")
+    assert task["state"] == "done"
+    [entry] = storage.journal()
+    assert entry["undoable"]
+    storage.close()
+    reopened = FileStorage(root.parent / "data", (root,))
+    new = Tasks(reopened, threaded=False)
+    assert new.undo_operation(entry["id"], "owner") == str(source)
+    assert source.read_bytes() == b"d" * 3000 and not reopened.journal()[0]["undoable"]
+
+
+def test_changed_source_at_publication_keeps_both_versions(world, monkeypatch):
+    root, _, tasks = world
+    source = root / "Films" / "Dune.mkv"
+    target = root / "Downloads" / source.name
+    publish = file_tasks.rename_new
+    original = source.read_bytes()
+
+    def publish_and_edit(staged, destination):
+        publish(staged, destination)
+        source.write_bytes(b"new version")
+
+    monkeypatch.setattr(file_tasks, "rename_new", publish_and_edit)
+    monkeypatch.setattr(file_tasks, "same_device", lambda *_: False)
+    task, _ = one(tasks, "move", source, target.parent)
+    assert task["state"] == "failed"
+    assert target.read_bytes() == original and source.read_bytes() == b"new version"
+
+
+@pytest.mark.parametrize("operation", ["move", "rename"])
+def test_client_undo_rechecks_ownership_and_follows_the_file(world, operation):
+    root, _, tasks, client = seeded_world(world)
+    original = root / "Films" / "Dune.mkv"
+    current = (
+        root / "Downloads" / original.name if operation == "move" else original.with_suffix(".mp4")
+    )
+    changes = []
+    tasks.followed = lambda before, after: changes.append((before, after))
+    task, item = one(tasks, operation, original, current.parent if operation == "move" else current)
+    assert item["verified"]
+    original.write_bytes(b"occupied")
+    with pytest.raises(file_tasks.StorageError, match="changed"):
+        tasks.undo(task["id"], 0, "owner")
+    assert original.read_bytes() == b"occupied"
+    original.unlink()
+
+    seeds = tasks.seeds
+    tasks.seeds = lambda p: (
+        seeds(p) + ([(p, {"client_id": "other", "hash": "a" * 40})] if p == current else [])
+    )
+    with pytest.raises(file_tasks.StorageError, match="owners"):
+        tasks.undo(task["id"], 0, "owner")
+    assert current.is_file() and not original.exists()
+
+    # The client can move the torrent while the filesystem still shows the earlier copy.
+    from dataclasses import replace
+
+    reported = seeds(current)
+    tasks.seeds = lambda p: reported if p == current else []
+    torrent = client.torrents["a" * 40]
+    client.torrents[torrent.hash] = replace(torrent, save_path=root / "Elsewhere")
+    with pytest.raises(file_tasks.StorageError, match="since this task"):
+        tasks.undo(task["id"], 0, "owner")
+    assert current.is_file() and not original.exists()
+    client.torrents[torrent.hash] = torrent
+
+    tasks.seeds = seeds
+    assert tasks.undo(task["id"], 0, "owner") == str(original)
+    assert changes == [(original, current), (current, original)]
+    assert original.read_bytes() == b"d" * 3000 and not current.exists()
+    torrent = client.torrents["a" * 40]
+    assert torrent.save_path / next(iter(torrent.files)) == original

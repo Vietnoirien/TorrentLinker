@@ -544,20 +544,29 @@ def create_app(
 
     seeding_cache: dict[str, Any] = {"at": 0.0, "seeds": []}
 
-    def seeding() -> list[tuple[Path, dict[str, Any]]]:
+    def storage_client(client_id: str):
+        from torrentlinker.paths import MappedStorageClient, PathMapper
+
+        target = service.for_client(client_id)
+        return MappedStorageClient(
+            target.client(), PathMapper(target.settings.path_mappings), target.store.cached_torrent
+        )
+
+    def seeding(*, fresh: bool = False) -> list[tuple[Path, dict[str, Any]]]:
         """What each torrent puts on disk, read from the clients themselves every few seconds.
         Fichiers moves a seeded file through its client and copies a free one: a client that
         cannot answer stops the move rather than have its files taken for free."""
         from collections import Counter
 
-        from torrentlinker.file_annotations import seeds_of
+        from torrentlinker.file_annotations import link_sources, seeds_of
         from torrentlinker.file_storage import StorageError
         from torrentlinker.paths import MappedQbit, PathMapper
 
-        if time.monotonic() - seeding_cache["at"] < SEEDING_FOR:
+        if not fresh and time.monotonic() - seeding_cache["at"] < SEEDING_FOR:
             return seeding_cache["seeds"]
         names = {p.id: p.name for p in service.settings.client_profiles if p.enabled}
         rows = []
+        originals = []
         for client_id, name in names.items():
             try:
                 target = service.for_client(client_id)
@@ -565,6 +574,7 @@ def create_app(
                     continue  # no client set up: nothing seeds
                 mapped = MappedQbit(target.client(), PathMapper(target.settings.path_mappings))
                 live = mapped.torrents(with_files=False)
+                link_root = target.settings.profile(client_id).reseed_link_root
                 # A torrent whose files sit in several folders says its save folder is its
                 # content: only its file list tells which folders are its own.
                 # Several torrents in one folder (a series' seasons) each say that folder too.
@@ -573,19 +583,31 @@ def create_app(
                     replace(torrent, files=mapped.files(torrent.hash))
                     if not torrent.files
                     and (
-                        torrent.content_path == torrent.save_path
+                        (link_root and torrent.save_path.is_relative_to(link_root))
+                        or torrent.content_path == torrent.save_path
                         or (torrent.content_path is not None and shared[torrent.content_path] > 1)
                     )
                     else torrent
                     for torrent in live
                 ]
+                if link_root:
+                    for torrent in live:
+                        if torrent.save_path.is_relative_to(link_root):
+                            originals.extend(
+                                link_sources(
+                                    client_id,
+                                    name,
+                                    torrent,
+                                    PathMapper(target.settings.path_mappings),
+                                )
+                            )
             except Exception as error:  # noqa: BLE001 - any client failure stops the moves
                 raise StorageError(
                     f"{name} ne répond pas : rien n'est déplacé tant qu'on ne sait pas "
                     "quels fichiers il partage."
                 ) from error
             rows += [(client_id, name, torrent) for torrent in live]
-        seeding_cache.update(at=time.monotonic(), seeds=seeds_of(rows))
+        seeding_cache.update(at=time.monotonic(), seeds=seeds_of(rows) + originals)
         return seeding_cache["seeds"]
 
     def annotate_entries(folder: Path, entries: list[dict[str, Any]]) -> None:
@@ -598,7 +620,7 @@ def create_app(
     def seeds_of_path(path: Path) -> list[tuple[Path, dict[str, Any]]]:
         from torrentlinker.file_annotations import seeds_under
 
-        return seeds_under(path, seeding())
+        return seeds_under(path, seeding(fresh=True))
 
     def rebalancing(cards: list[dict[str, Any]]) -> dict[str, Any]:
         from torrentlinker.file_annotations import media_films
@@ -621,7 +643,7 @@ def create_app(
         annotate=lambda folder, entries: annotate_entries(folder, entries),
         seeds=lambda path: seeds_of_path(path),
         rebalance=lambda cards: rebalancing(cards),
-        client_of=lambda client_id: for_client(client_id).setup.client(),
+        client_of=storage_client,
         link_root_of=lambda client_id: service.settings.profile(client_id).reseed_link_root,
     )
     from torrentlinker.library_replace import Replacements
@@ -690,7 +712,7 @@ def create_app(
         lambda: service.settings.library_folders,
         lambda: storage_folders()[1],
         seeding,
-        lambda client_id: for_client(client_id).setup.client(),
+        storage_client,
         lambda: service.settings.default_client_id,
         lambda client_id: service.settings.profile(client_id).reseed_link_root,
         lambda path, kind: register_library(service, path, kind),

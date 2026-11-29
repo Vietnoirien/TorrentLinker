@@ -20,14 +20,19 @@ class Follower(SeedClient):
     def __init__(self, torrent, native=True, rechecked=1.0):
         super().__init__(torrent, native)
         self.rechecked = rechecked
+        self.original = torrent.save_path
 
     def set_location(self, hash, path):
         self.calls.append(("set_location", hash, path))
         self.torrents[hash] = replace(self.torrents[hash], save_path=Path(path))
 
     def recheck(self, hash):
+        self.checking.add(hash)
         self.calls.append(("recheck", hash))
-        self.torrents[hash] = replace(self.torrents[hash], progress=self.rechecked)
+        self.torrents[hash] = replace(
+            self.torrents[hash],
+            progress=1.0 if self.torrents[hash].save_path == self.original else self.rechecked,
+        )
 
 
 def shared_world(world, link_root="", rechecked=1.0):
@@ -86,9 +91,117 @@ def test_without_a_link_folder_a_layout_that_differs_is_refused_before_anything_
 
 def test_a_failed_recheck_puts_every_torrent_back_at_its_old_place_still_seeding(world):
     root, tasks, first, second = shared_world(world, rechecked=0.5)
+    second.torrents[A] = replace(second.torrents.pop(B), hash=A)
     _, item = one(tasks, "move", root / "Films" / "Dune.mkv", root / "Downloads")
     assert item["state"] == "failed", item
     assert (root / "Films" / "Dune.mkv").exists() and not (root / "Downloads" / "Dune.mkv").exists()
     assert first.torrents[A].save_path == root / "Films"
-    assert second.torrents[B].save_path == root / "Films"
-    assert second.calls[-1] == ("start", B)  # it seeds again
+    assert second.torrents[A].save_path == root / "Films"
+    assert second.calls[-1] == ("start", A)  # it seeds again
+
+
+def test_same_hash_in_two_profiles_is_moved_and_rechecked_in_both(world):
+    root, tasks, first, second = shared_world(world)
+    second.torrents[A] = replace(second.torrents.pop(B), hash=A)
+    _, item = one(tasks, "move", root / "Films" / "Dune.mkv", root / "Downloads")
+    assert item["verified"] and item["state"] == "done", item
+    assert first.torrents[A].save_path == second.torrents[A].save_path == root / "Downloads"
+    assert ("recheck", A) in second.calls
+    assert (root / "Downloads" / "Dune.mkv").read_bytes() == b"d" * 3000
+    assert not (root / "Films" / "Dune.mkv").exists()
+
+
+def test_original_behind_a_mapped_link_is_protected_in_a_fresh_listing(world, tmp_path):
+    from torrentlinker.file_annotations import link_sources
+    from torrentlinker.paths import PathMapper, PathMapping
+
+    root, storage, _ = world
+    original = root / "Films" / "Dune.mkv"
+    links = tmp_path / "Links" / "layout"
+    links.mkdir(parents=True)
+    (links / "renamed.mkv").symlink_to("/media/Films/Dune.mkv")
+    mapper = PathMapper([PathMapping(str(root), "/media")])
+    torrent = Torrent(A, "renamed.mkv", links, {"renamed.mkv": 3000}, state="uploading")
+    originals = link_sources("box", "box", torrent, mapper)
+    tasks = Tasks(storage, threaded=False, seeds=lambda path: seeds_under(path, originals))
+    _, item = one(tasks, "move", original, root / "Downloads")
+    assert item["state"] == "failed" and "Link Folder" in item["reason"]
+    assert original.read_bytes() == b"d" * 3000
+
+
+def test_repoint_only_single_file_rename_uses_client_namespace(world, tmp_path):
+    root, storage, _ = world
+    links = tmp_path / "Links"
+    links.mkdir()
+    old = root / "Films" / "Dune.mkv"
+    new = old.parent / "Dune (2021)" / "Dune (2021).mkv"
+    torrent = Torrent(A, old.name, old.parent, {old.name: 3000}, state="uploading")
+    client = Follower(torrent, native=False)
+    client.client_path = lambda path: str(path).replace(str(root), "/remote")
+    tasks = Tasks(
+        storage,
+        seeds=lambda path: seeds_under(path, seeds_of([("box", "box", torrent)])),
+        client_of=lambda _: client,
+        link_root_of=lambda _: str(links),
+        threaded=False,
+    )
+    _, item = one(tasks, "rename", old, new)
+    assert item["state"] == "done", item
+    assert new.read_bytes() == b"d" * 3000 and not old.exists()
+    layout = client.torrents[A].save_path
+    assert layout.parent == links and (layout / old.name).readlink() == Path(
+        client.client_path(new)
+    )
+    assert ("recheck", A) in client.calls and client.calls[-1] == ("start", A)
+
+
+def test_failed_shared_rename_keeps_link_layout_when_follower_cannot_roll_back(world, tmp_path):
+    links = tmp_path / "links"
+    links.mkdir()
+    root, tasks, _, follower = shared_world(world, link_root=str(links), rechecked=0.5)
+    relocate = follower.set_location
+
+    def refuse_original(hash, path):
+        if Path(path) == follower.original:
+            raise RuntimeError("original location refused")
+        relocate(hash, path)
+
+    follower.set_location = refuse_original
+    source = root / "Films" / "Dune.mkv"
+    _, item = one(tasks, "rename", source, source.with_name("Dune (2021).mkv"))
+    assert item["state"] == "failed" and "Recovery needs attention" in item["reason"]
+    assert not item["verified"]
+    assert source.read_bytes() == b"d" * 3000
+    assert (follower.torrents[B].save_path / source.name).is_symlink()
+    assert ("start", B) not in follower.calls
+
+
+def test_overlapping_torrents_restore_names_when_client_applies_rename_then_errors(world):
+    root, storage, _ = world
+    save = root / "Films"
+    season = save / "series" / "season"
+    season.mkdir(parents=True)
+    source = season / "episode.mkv"
+    target = season / "new.mkv"
+    source.write_bytes(b"episode")
+    old = source.relative_to(save).as_posix()
+    new = target.relative_to(save).as_posix()
+    primary = SeedClient(Torrent(A, "series", save, {old: 7}), True)
+    secondary = SeedClient(Torrent(B, "season", save, {old: 7}), True)
+    apply = secondary.rename_file
+
+    def rename(hash, before, after):
+        apply(hash, before, after)
+        if after == new:
+            raise RuntimeError("lost client response")
+
+    secondary.rename_file = rename
+    clients = {"primary": primary, "secondary": secondary}
+    seeds = seeds_of([(name, name, t) for name, c in clients.items() for t in c.torrents.values()])
+    tasks = Tasks(
+        storage, seeds=lambda p: seeds_under(p, seeds), client_of=clients.get, threaded=False
+    )
+    _, item = one(tasks, "rename", source, target)
+    assert item["state"] == "failed" and "lost client response" in item["reason"]
+    assert source.read_bytes() == b"episode" and not target.exists()
+    assert old in primary.torrents[A].files and old in secondary.torrents[B].files

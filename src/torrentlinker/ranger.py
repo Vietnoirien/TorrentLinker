@@ -438,6 +438,8 @@ class Board:
         item = self._find(path)
         if item is None:
             raise StorageError("This item is not in a folder the board knows.")
+        if not any("sample" not in Path(name).stem.lower() for name, _ in item.videos):
+            raise StorageError("Only sample videos are present.")
         item.title, item.recognised = title, True
         if item.kind != "series":  # a series' folder keeps its kind (#223)
             item.kind = fixed_kind(Path(path).name)
@@ -478,6 +480,9 @@ class Board:
         libs = self.libraries()
         own = next((lib for lib in libs if lib["path"] == prov), None)
         if own is not None and own["kind"] in {_wanted(item.kind), "other"}:
+            disk = self._card_of(cards, prov)
+            if not any(c["id"] == disk and c["writable"] for c in cards):
+                return {"lib": None, "why": "no-room", "routed": False}
             return {"lib": own, "why": "", "routed": False}  # ranged where it is
         want = _wanted(item.kind)
         fitting = [lib for lib in libs if lib["kind"] == want] or [
@@ -505,7 +510,14 @@ class Board:
                     ),
                     None,
                 )
-                decided = place(cards, item.size, together)
+                eligible = {self._card_of(cards, lib["path"]) for lib in fitting}
+                candidates = [card for card in cards if card["id"] in eligible]
+                decided = place(candidates, item.size, together)
+                if decided["disk"] is None:
+                    local = self._card_of(cards, item.path)
+                    # An in-place rename needs no extra disk space.
+                    decided = place([c for c in candidates if c["id"] == local], 0)
+
                 chosen = next(
                     (
                         lib for lib in fitting
@@ -516,7 +528,9 @@ class Board:
                 if chosen is None:
                     return {"lib": None, "why": "no-room", "routed": routed}
         card = next((c for c in cards if c["id"] == self._card_of(cards, chosen["path"])), None)
-        if card is not None and self._root(item.path) != self._root(chosen["path"]):
+        if card is None or not card["writable"]:
+            return {"lib": None, "why": "no-room", "routed": routed}
+        if self._card_of(cards, item.path) != card["id"]:
             if card["usable"] < item.size:
                 return {"lib": None, "why": "no-room", "routed": routed}
             if reserve:
@@ -716,7 +730,7 @@ class Board:
         for item in ready:
             if item.group:
                 groups[item.group] = groups.get(item.group, 0) + 1
-        torrents = {t["hash"] for i in ready for t in i.torrents}
+        torrents = {(t["client_id"], t["hash"]) for i in ready for t in i.torrents}
         routes = {
             kind: self.route(path, sample, cards, reserve=False)["lib"]
             for kind, sample in (
@@ -755,6 +769,7 @@ class Board:
         routed: dict[tuple[str, str, str], int] = {}
         unrouted: dict[tuple[str, str, str], int] = {}
         blocked: list[dict[str, str]] = []
+        link_roots: set[str] = set()
         examples: dict[str, list[dict[str, str]]] = {"film": [], "series": []}
         review = 0
         known = set(self.provenances()) | {lib["path"] for lib in self.libraries()}
@@ -771,8 +786,11 @@ class Board:
                     key = (prov, item.kind, found["why"])
                     unrouted[key] = unrouted.get(key, 0) + 1
                     continue
-                if why := self._blocked(item):
-                    blocked.append({"name": item.name, "reason": why})
+                example_needed = len(examples[item.kind]) < (3 if item.kind == "film" else 1)
+                plan = self.plan_item(item, lib["path"]) if item.torrents or example_needed else {}
+                why, links = self._seed_plan(item, plan)
+                if why or plan.get("error"):
+                    blocked.append({"name": item.name, "reason": why or plan["error"]})
                     continue
                 key2 = (lib["path"], item.kind)
                 row = dests.setdefault(key2, {"lib": lib["path"], "kind": item.kind, "n": 0,
@@ -781,22 +799,21 @@ class Board:
                 row["bytes"] += item.size
                 total["n"] += 1
                 total["bytes"] += item.size
-                if self._root(item.path) != self._root(lib["path"]):
+                if self._card_of(cards, item.path) != self._card_of(cards, lib["path"]):
                     total["crossing"] += item.size
-                total["torrents"].update(t["hash"] for t in item.torrents)
-                total["liens"] += max(0, len(item.torrents) - 1)
+                total["torrents"].update((t["client_id"], t["hash"]) for t in item.torrents)
+                total["liens"] += len(links)
+                link_roots.update(links)
                 total["cross"] += 1 if len(item.torrents) > 1 else 0
                 if found["routed"]:
                     key3 = (prov, item.kind, lib["path"])
                     routed[key3] = routed.get(key3, 0) + 1
-                if len(examples[item.kind]) < (3 if item.kind == "film" else 1):
-                    plan = self.plan_item(item, lib["path"])
-                    if not plan.get("error") and plan["renames"]:
-                        main = plan["renames"][0]
-                        examples[item.kind].append({
-                            "from": item.name,
-                            "to": Path(main["to"]).relative_to(Path(item.path).parent).as_posix(),
-                        })  # fmt: skip
+                if example_needed and plan["renames"]:
+                    main = plan["renames"][0]
+                    examples[item.kind].append({
+                        "from": item.name,
+                        "to": Path(main["to"]).relative_to(Path(item.path).parent).as_posix(),
+                    })  # fmt: skip
         return {
             "paths": paths, "n": total["n"], "bytes": total["bytes"],
             "seconds": round(total["crossing"] / SPEED),
@@ -808,31 +825,64 @@ class Board:
             "blocked": blocked[:50], "nblocked": len(blocked),
             "torrents": len(total["torrents"]), "liens": total["liens"], "cross": total["cross"],
             "examples": [*examples["film"], *examples["series"]], "review": review,
-            "link_root": self._link_root(),
+            "link_root": ", ".join(sorted(link_roots)),
         }  # fmt: skip
 
-    def _blocked(self, item: Item) -> str:
-        """Why a torrent's files cannot follow, found before anything moves."""
-        if item.torrents and any(i.get("verifying") for i in item.torrents):
-            return "This torrent is being checked."
-        if any(i.get("complete") is False for i in item.torrents):
-            return "Téléchargement en cours : il sera rangé une fois terminé."
-        for info in item.torrents:
+    def _seed_plan(self, item: Item, plan: dict[str, Any]) -> tuple[str, list[str]]:
+        """Check the client operations and identify Link Folder paths needed by this plan."""
+        if any(t.get("linked") for t in item.torrents):
+            return "This torrent already shares the file through a Link Folder.", []
+        if any(t.get("verifying") for t in item.torrents):
+            return "This torrent is being checked.", []
+        if any(t.get("complete") is False for t in item.torrents):
+            return "Téléchargement en cours : il sera rangé une fois terminé.", []
+        if not item.torrents or plan.get("error"):
+            return "", []
+        top, destination = Path(item.path), Path(plan["dest"])
+        renames = plan["renames"]
+        in_place = top.parent == destination
+        single_file_rename = (
+            len(item.torrents) == 1
+            and top.is_file()
+            and in_place
+            and len(renames) == 1
+            and renames[0]["from"] == item.path
+            and not plan.get("duplicate")
+            and not plan.get("merge")
+        )
+        primary_save = Path(item.torrents[0]["save_path"])
+        links = []
+        for index, info in enumerate(item.torrents):
             client = self.client_of(info["client_id"])
-            if client is not None and getattr(client, "repoint", None) is not None:
-                return (
-                    f"Dossier de liens requis : {info['client']} ne sait pas renommer les "
-                    "fichiers d'un torrent."
+            if client is None:
+                return f"{info['client']} is not reachable.", []
+            repoint_only = getattr(client, "repoint", None) is not None
+            needs_link = False
+            if repoint_only and renames:
+                if not single_file_rename:
+                    return f"{info['client']} cannot apply this multi-step rename.", []
+                needs_link = True
+            elif index:
+                # Tasks renames members of a folder through their native clients. A rename
+                # of a shared standalone file instead preserves each secondary's old name.
+                needs_link = (top.is_file() and bool(renames)) or (
+                    not in_place
+                    and (Path(info["save_path"]) != primary_save or primary_save != top.parent)
                 )
-        others = {t["hash"]: t for t in item.torrents}
-        if len(others) > 1:
-            for info in list(others.values())[1:]:
-                if not self.link_root_of(info["client_id"]):
-                    return (
-                        f"Dossier de liens requis : {info['name']} ({info['client']}) garde "
-                        "ses noms, il faut un Dossier de liens pour ce client (Paramètres)."
-                    )
-        return ""
+            if needs_link:
+                root = self.link_root_of(info["client_id"])
+                if not root:
+                    return f"Dossier de liens requis : {info['name']} ({info['client']}).", []
+                torrent = client.torrent(info["hash"], with_files=True)
+                if torrent is None or not torrent.files:
+                    return f"{info['client']} did not provide the files of {info['name']}.", []
+                if repoint_only and (
+                    len(torrent.files) != 1
+                    or Path(info["save_path"]) / next(iter(torrent.files)) != top
+                ):
+                    return f"{info['client']} can only rename the whole single-file torrent.", []
+                links.extend([root] * len(torrent.files))
+        return "", links
 
     # -- Planning one item ---------------------------------------------------------------------
 
@@ -857,6 +907,8 @@ class Board:
             return {"error": f"{top.name} no longer holds a video."}
         biggest = max(sizes.values())
         main = [p for p in videos if sizes[p] >= biggest * 0.1 and "sample" not in p.stem.lower()]
+        if not main:
+            return {"error": "Only sample videos are present.", "review": True}
         if item.kind == "film":
             parts = {p: part_number(p.name) for p in main}
             if len(main) > 1 and None not in parts.values():
@@ -1011,9 +1063,9 @@ class Board:
                            "no-library": "Aucune bibliothèque organisée pour ce type."}  # fmt: skip
                 return {"error": reasons.get(found["why"], "Pas de bibliothèque.")}
             library = found["lib"]["path"]
-        if why := self._blocked(item):
-            return {"error": why}
-        return self.plan_item(item, library)
+        plan = self.plan_item(item, library)
+        why, _ = self._seed_plan(item, plan)
+        return {"error": why} if why else plan
 
     def _item_of(self, entry: dict[str, Any]) -> Item | None:
         path = entry["from"]

@@ -316,7 +316,16 @@ def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = Fa
     )
     relative = Path(path).relative_to(base).as_posix()
     group = relative.split("/")[0] if "/" in relative else ""
-    return Item(path, relative, kind, sum(s for _, s in videos), videos, title, ok, group=group)
+    return Item(
+        path,
+        relative,
+        kind,
+        sum(s for _, s in videos),
+        videos,
+        title,
+        ok and bool(main),
+        group=group,
+    )
 
 
 def one(path: Path, bodies=None, titles=None, series_folder: bool = False) -> Item | None:
@@ -391,14 +400,14 @@ class SeedIndex:
         self.sorted = sorted(self.by_top)
 
     def under(self, path: str) -> list[dict[str, Any]]:
-        found: dict[str, dict[str, Any]] = {}
+        found: dict[tuple[str, str], dict[str, Any]] = {}
         for candidate in (path, *map(str, Path(path).parents)):
             for info in self.by_top.get(candidate, []):
-                found[info["hash"]] = info
+                found[info["client_id"], info["hash"]] = info
         prefix = path.rstrip("/") + "/"
         at = bisect.bisect_left(self.sorted, prefix)
         while at < len(self.sorted) and self.sorted[at].startswith(prefix):
             for info in self.by_top[self.sorted[at]]:
-                found[info["hash"]] = info
+                found[info["client_id"], info["hash"]] = info
             at += 1
         return list(found.values())

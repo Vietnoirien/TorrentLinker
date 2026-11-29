@@ -15,6 +15,7 @@ import hashlib
 import logging
 import os
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -23,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from torrentlinker.file_storage import FileStorage, StorageError
+from torrentlinker.file_storage import FileStorage, StorageError, fingerprint, inventory, rename_new
 
 logger = logging.getLogger(__name__)
 CHUNK = 1024 * 1024
@@ -142,6 +143,11 @@ class Tasks:
         path and the destination library (empty: the planner picks), and any other key a
         planner needs, kept in the item's `meta`. `on_item(task, item)` is called as each item
         ends and `on_done(task)` when the task does."""
+        if any(
+            not i.get("from") or (kind in {"move", "rename", "copy"} and not i.get("to"))
+            for i in items
+        ):
+            raise StorageError("Every item needs its source and destination paths.")
         if kind not in {"move", "copy", "rename", "mkdir", "trash", "ranger"}:
             raise StorageError("Unknown operation.")
         if conflict not in CONFLICTS:
@@ -207,21 +213,27 @@ class Tasks:
                 continue
             item["state"] = "running"
             started = time.monotonic()
-            operation = self.storage.begin(
-                task["kind"], task["actor"], {"from": item["from"], "to": item["to"]}, {}
-            )
+            operation = None
             try:
-                self._item(task, item, stop.is_set, self._allowed.get(identifier, self.allowed))
-            except InterruptedError:
-                item.update(state="cancelled", reason="Cancelled; the source is untouched.")
-                self.storage.finish(operation, "failed", "cancelled")
-            except (StorageError, OSError, ValueError) as error:
-                item.update(state="failed", reason=str(error) or type(error).__name__)
-                self.storage.finish(operation, "failed", item["reason"])
-            else:
-                if item["state"] == "running":
-                    item.update(state="done", progress=1.0)
-                self.storage.finish(operation, "done")
+                with self.storage.mutations:
+                    if stop.is_set():
+                        raise InterruptedError("cancelled")
+                    operation = self.storage.begin(
+                        task["kind"], task["actor"], {"from": item["from"], "to": item["to"]}, {}
+                    )
+                    self._item(task, item, stop.is_set, self._allowed.get(identifier, self.allowed))
+                    if item["state"] == "running":
+                        item.update(state="done", progress=1.0)
+                    self.storage.finish_item(operation, item)
+                    item["operation"] = operation
+            except Exception as error:  # Client and journal failures also settle the item.
+                state = "cancelled" if isinstance(error, InterruptedError) else "failed"
+                item.update(state=state, reason=str(error) or type(error).__name__)
+                if operation:
+                    try:
+                        self.storage.finish(operation, "failed", item["reason"])
+                    except Exception:
+                        logger.exception("Could not journal the failed operation %s", operation)
             item["seconds"] = round(time.monotonic() - started, 2)
             self._hook(identifier, 0, task, item)
         states = {i["state"] for i in task["items"]}
@@ -267,9 +279,15 @@ class Tasks:
             self._guard(target, allowed)
             if not target.is_dir():
                 raise StorageError(f"{target} is not a folder.")
+            if item.get("meta", {}).get("rebalance") == "1":
+                from torrentlinker.disk_report import usage
+                from torrentlinker.rebalance import check_margin
+
+                check_margin(usage(target).usable, [source])
             target = target / source.name
         else:  # rename
             self._guard(target.parent, allowed)
+        self._guard(target, allowed)
         if source == target or (source.is_dir() and target.is_relative_to(source)):
             raise StorageError("The destination is the source or inside it.")
         if os.path.lexists(target):
@@ -277,7 +295,13 @@ class Tasks:
             if chosen is None:
                 return
             target = chosen
-        self._transfer(kind, source, target, item, cancelled)
+        replacement = item.pop("_replaced", None)
+        try:
+            self._transfer(kind, source, target, item, cancelled)
+        except Exception:
+            if replacement and not os.path.lexists(target):
+                self.storage.restore(replacement, task["actor"])
+            raise
 
     # -- Ranger: rename to the library's template, then move, in one pass (#223) -------------
 
@@ -301,11 +325,16 @@ class Tasks:
             r for r in plan["renames"]
             if os.path.lexists(r["from"]) or not os.path.lexists(r["to"])
         ]  # fmt: skip
-        if not steps and not os.path.lexists(new_top) and os.path.lexists(landed):
+        if plan.get("resumed") and new_top != landed and os.path.lexists(landed):
+            if os.path.lexists(new_top) or os.path.lexists(item["from"]):
+                raise StorageError(f"Both the source and {landed} exist after the interruption.")
+            if not all(
+                os.path.lexists(landed / Path(step["to"]).relative_to(new_top))
+                for step in plan["renames"]
+            ):
+                raise StorageError(f"The saved plan could not be verified at {landed}.")
             item.update(verified=True, final=str(landed), progress=1.0, note="Déjà rangé")
             return
-        if plan.get("resumed") and os.path.lexists(new_top) and os.path.lexists(landed):
-            self._discard(landed)  # the copy a stop interrupted: it is made again
         clients = sorted({info["client_id"] for _, info in self.seeds(Path(item["from"]))})
         done: list[dict[str, str]] = []
         rename = {"kind": "rename", "actor": task["actor"], "conflict": "skip"}
@@ -404,13 +433,17 @@ class Tasks:
         ]  # fmt: skip
         move = {"kind": "move", "actor": task["actor"], "conflict": "skip"}
         if os.path.lexists(top) and top.parent != destination:  # already in its library
-            if moved.is_dir() and not moved.is_symlink() and moved != landed and _empty(moved):
+            if (
+                not plan.get("resumed")
+                and moved != landed
+                and moved.is_dir()
+                and not moved.is_symlink()
+                and _empty(moved)
+            ):
                 # An attempt that stopped left an empty folder here: nothing to keep in it.
                 shutil.rmtree(moved)
             if os.path.lexists(moved) and moved != landed:
-                if not plan.get("resumed"):
-                    raise StorageError(f"« {top.name} » existe déjà dans {destination.name}.")
-                self._discard(moved)  # the copy a stop interrupted: it is made again
+                raise StorageError(f"« {top.name} » existe déjà dans {destination.name}.")
             part = _Mirror(item, {"from": str(top), "to": str(destination), "state": "running"})
             self._item(move, part, cancelled, allowed)
             if part["state"] == "skipped":
@@ -473,6 +506,8 @@ class Tasks:
             if not _identical(source, target):
                 raise StorageError(f"{target.name} differs from the source: choose another way.")
             if task["kind"] == "move":
+                if self.seeds(source):
+                    raise StorageError("The source is used by a torrent; keep both or skip it.")
                 self.storage.trash(source, task["actor"], "Doublon identique : copie gardée")
             item.update(state="done", verified=True, final=str(target), progress=1.0,
                         note="Un seul exemplaire gardé")  # fmt: skip
@@ -481,7 +516,13 @@ class Tasks:
             item.update(state="skipped", reason="Ignored: the name is taken.", progress=1.0)
             return None
         if choice == "replace":
-            self.storage.trash(target, task["actor"], "Remplacé par un autre fichier")
+            if self.seeds(target):
+                raise StorageError("The destination is used by a torrent; keep both or skip it.")
+            replaced = self.storage.trash(target, task["actor"], "Remplacé par un autre fichier")
+            if replaced["in_place"]:
+                self.storage.restore(replaced["id"], task["actor"])
+                raise StorageError("The disk cannot hold the replaced file in its trash.")
+            item["_replaced"] = replaced["id"]
             item["note"] = "Ancien fichier à la corbeille"
             return target
         return free_name(target.parent, target.name)
@@ -492,6 +533,8 @@ class Tasks:
             # Every move and rename, free or seeded, file or folder, is told once: what keeps
             # track of paths (settings, grants, Médias) follows it without reading the disk.
             final = Path(item.get("final") or target)
+            if inverse := (item.get("undo") or {}).get("client"):
+                inverse["identity"] = fingerprint(final)
             try:
                 self.followed(source, final)
             except Exception:  # noqa: BLE001 - the files moved; a stale index is read again later
@@ -503,15 +546,21 @@ class Tasks:
         target.parent.mkdir(parents=True, exist_ok=True)
         same_disk = same_device(source, target.parent)
         if kind == "rename" or (kind == "move" and same_disk):
-            os.rename(source, target)
+            rename_new(source, target)
             if kind == "rename":
                 self._prune(source.parent, target)
-            item.update(verified=target.exists() and not source.exists(), final=str(target),
-                        undo={"rename": [str(target), str(source)]}, note="instantané")  # fmt: skip
+            item.update(
+                verified=target.exists() and not source.exists(),
+                final=str(target),
+                undo={"rename": [str(target), str(source)], "identity": fingerprint(target)},
+                note="instantané",
+            )
             return
-        self._copy(source, target, item, cancelled)
+        copied = self._copy(source, target, item, cancelled)
         item.update(final=str(target), verified=True)
-        if kind == "move":  # copied and verified: only now does the source go to its trash
+        if kind == "move":  # Recheck after publication, before relinquishing the source.
+            if inventory(source) != copied:
+                raise StorageError("The source changed; the verified copy and source were kept.")
             try:
                 stored = self.storage.trash(source, "system", "Déplacé vers un autre disque")
             except StorageError as error:
@@ -519,12 +568,18 @@ class Tasks:
                 # the original stays where it was until there is room.
                 item.update(note=f"Copié ; l'original reste en place ({error})", undo=None)
                 return
-            item["undo"] = {"restore": stored["id"], "remove": str(target)}
+            item["undo"] = {
+                "restore": stored["id"],
+                "remove": str(target),
+                "identity": fingerprint(target),
+            }
 
     # -- Files a torrent seeds: through its client (ADR-0029) -----------------------------
 
     def _owner(self, source: Path, seeds, what: str) -> tuple[Path, dict[str, Any], Any]:
         """The one torrent a path belongs to, and its client; anything else is refused."""
+        if any(info.get("linked") for _, info in seeds):
+            raise StorageError("This file is shared through a protected Link Folder.")
         if len(seeds) != 1:
             raise StorageError(
                 f"{source.name} holds the files of {len(seeds)} torrents: {what} them one by one."
@@ -551,7 +606,15 @@ class Tasks:
                 raise StorageError(f"The Torrent Client {info['client']} is not reachable.")
             group.append((top, info, client))
         top, info, client = group[0]
-        others = [self._plan_other(kind, source, target, group[0], g) for g in group[1:]]
+        others = []
+        try:
+            for member in group[1:]:
+                others.append(self._plan_other(kind, source, target, group[0], member))
+        except Exception:
+            for _, _, _, links in others:
+                if links is not None:
+                    shutil.rmtree(links, ignore_errors=True)
+            raise
         item["torrents"] = [i["name"] for _, i, _ in group]
         moved = False
         done: list[tuple[Any, dict[str, Any], Path, Path | None]] = []
@@ -573,19 +636,56 @@ class Tasks:
             item["note"] = (
                 f"{len(group)} torrents partagent ces fichiers : tous continuent ({names})"
             )
-        except BaseException:
-            for other, other_info, old, _links in reversed(done):
+        except Exception as failure:
+            item["verified"] = False
+            item["undo"] = None
+            # Pause followers before restoring the bytes. Only restart once each client
+            # has verified its original registration; keep its link tree if recovery fails.
+            errors = []
+            retain = set()
+            for other, other_info, _, _ in done:
                 try:
-                    self._point(other, other_info["hash"], old)
-                    other.start(other_info["hash"])
-                except Exception:  # noqa: BLE001 - keep putting the others back
-                    pass
-            for _, _, _, links in others:
-                if links is not None:
-                    shutil.rmtree(links, ignore_errors=True)
+                    other.pause(other_info["hash"])
+                except Exception as error:
+                    errors.append(str(error))
             if moved:
-                self._shared_back(kind, source, target, info, client)
+                try:
+                    self._shared_back(kind, source, target, info, client, item)
+                except Exception as error:
+                    errors.append(str(error))
+            for other, other_info, old, links in reversed(done):
+                try:
+                    self._repoint_checked(other, other_info["hash"], old)
+                except Exception as error:
+                    errors.append(f"{other_info['client']}: {error}")
+                    retain.add(links)
+            for _, _, _, links in others:
+                if links is not None and links not in retain:
+                    shutil.rmtree(links, ignore_errors=True)
+            if not errors and item.get("trashed") and target.exists():
+                self.storage.trash(target, "system", "Shared move rolled back")
+            if errors:
+                raise StorageError(
+                    f"{failure}. Recovery needs attention: {'; '.join(errors)}"
+                ) from failure
             raise
+
+    @staticmethod
+    def _whole_torrent(torrent, source: Path, info, destination: Path | None = None) -> None:
+        """Check the client's full file list before acting on an entire registration."""
+        from torrentlinker.reseed_links import relative_path
+
+        if torrent is None or not torrent.files or torrent.save_path != Path(info["save_path"]):
+            raise StorageError("The client cannot confirm all files at the original save path.")
+        for name in torrent.files:
+            relative = relative_path(name)
+            file = torrent.save_path / relative
+            if not file.is_relative_to(source):
+                raise StorageError(f"{source.name} is part of a torrent: select the whole torrent.")
+            if destination is not None and destination.parent / relative != (
+                destination / file.relative_to(source)
+            ):
+                raise StorageError("The torrent's layout does not fit the selected destination.")
 
     def _plan_other(self, kind, source: Path, target: Path, primary, member):
         """Where another torrent of the group points after the move: (client, info, folder, the
@@ -603,6 +703,7 @@ class Tasks:
         same = (
             kind == "move" and Path(info["save_path"]) == Path(first["save_path"]) == source.parent
         )
+        self._whole_torrent(torrent, source, info, target if same else None)
         if same:
             return client, info, target.parent, None
         root = self.link_root_of(info["client_id"])
@@ -613,12 +714,21 @@ class Tasks:
             )
         links = Path(tempfile.mkdtemp(prefix="torrentlinker-", dir=root))
         try:
+            from torrentlinker.reseed_links import relative_path
+
+            links.chmod(Path(root).stat().st_mode & 0o777)
             for name in torrent.files:
+                name = relative_path(name)
                 old = Path(info["save_path"]) / name
                 rel = old.relative_to(source) if old != source else Path()
                 link = links / name
                 link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to(target / rel if str(rel) != "." else target)
+                translated = getattr(client, "client_path", str)(str(target / rel))
+                if not Path(translated).is_absolute():
+                    raise StorageError(
+                        "The client needs an absolute, compatible Link Folder target."
+                    )
+                link.symlink_to(translated)
         except Exception:
             shutil.rmtree(links, ignore_errors=True)
             raise
@@ -627,36 +737,43 @@ class Tasks:
     def _point(self, client, hash: str, folder: Path) -> None:
         repoint = getattr(client, "repoint", None)
         if repoint is not None:
-            data = getattr(client, "export_torrent", lambda h: None)(hash)
-            repoint(hash, str(folder), data)
+            from torrentlinker.storage_moves import metadata
+
+            repoint(hash, str(folder), metadata(client, hash))
         else:
             client.set_location(hash, str(folder))
 
     def _repoint_checked(self, client, hash: str, folder: Path) -> None:
-        from torrentlinker.storage_moves import check
+        from torrentlinker.storage_moves import verify_at
 
         client.pause(hash)
         self._point(client, hash, folder)
-        check(client, hash)
-        after = client.torrent(hash, with_files=False)
-        if after is None or after.progress < 1:
-            raise StorageError("The client does not find all the pieces at the new place.")
+        verify_at(client, hash, folder)
         client.start(hash)
 
-    def _shared_back(self, kind, source: Path, target: Path, info, client) -> None:
+    def _shared_back(self, kind, source: Path, target: Path, info, client, item) -> None:
         from torrentlinker.storage_moves import move_torrent, rename_in_torrent
 
-        try:
-            save = Path(info["save_path"])
-            if kind == "rename":
-                rename_in_torrent(
-                    client, info["hash"], target.relative_to(save).as_posix(),
-                    source.relative_to(save).as_posix(),
-                )  # fmt: skip
-            else:
-                move_torrent(client, info["hash"], save)
-        except Exception:  # noqa: BLE001 - the original error is the one to report
-            pass
+        save = Path(info["save_path"])
+        if item.get("trashed"):
+            self.storage.restore(item["trashed"], "system")
+            self._repoint_checked(client, info["hash"], save)
+        elif item.get("link_layout"):
+            client.pause(info["hash"])
+            if os.path.lexists(source):
+                raise StorageError(f"Cannot restore {source}: the name is in use.")
+            rename_new(target, source)
+            self._repoint_checked(client, info["hash"], save)
+            shutil.rmtree(item["link_layout"])
+        elif kind == "rename":
+            rename_in_torrent(
+                client, info["hash"], target.relative_to(save).as_posix(),
+                source.relative_to(save).as_posix(),
+            )  # fmt: skip
+        else:
+            move_torrent(client, info["hash"], save)
+        if not source.exists():
+            raise StorageError(f"The original data was not restored at {source}.")
 
     def _unseed(self, source: Path, actor: str) -> None:
         """Trashing seeded files takes the torrent out of its client, without its data."""
@@ -665,12 +782,17 @@ class Tasks:
         top, info, client = self._owner(source, seeds, "trash")
         if top != source:
             raise StorageError(f"{source.name} is part of a torrent: trash the torrent as a whole.")
+        self._whole_torrent(client.torrent(info["hash"], with_files=True), source, info)
         client.remove(info["hash"], delete_files=False)
 
     def _seeded(self, kind: str, source: Path, target: Path, seeds, item, cancelled) -> None:
         from torrentlinker.storage_moves import StorageMoveError
 
-        seeds = list({info["hash"]: (top, info) for top, info in seeds}.values())
+        seeds = list(
+            {(info["client_id"], info["hash"]): (top, info) for top, info in seeds}.values()
+        )
+        if any(info.get("linked") for _, info in seeds):
+            raise StorageError("This file is shared through a protected Link Folder.")
         if len(seeds) > 1 and all(top == source for top, _ in seeds):
             return self._shared(kind, source, target, seeds, item, cancelled)
         if len(seeds) > 1 and kind == "rename" and source.is_file():
@@ -716,34 +838,34 @@ class Tasks:
                 )
         (first, client), others = group[0], group[1:]
         self._rename_in_client(source, target, first, client, item)
-        done: list[tuple[dict[str, Any], Any, str, str]] = []
+        from torrentlinker.storage_moves import rename_in_torrent
+
+        touched = [(first, client)]
         try:
             for info, other in others:
                 save = Path(info["save_path"])
                 old, new = source.relative_to(save).as_posix(), target.relative_to(save).as_posix()
-                other.rename_file(info["hash"], old, new)
-                done.append((info, other, old, new))
-                deadline = time.monotonic() + RENAME_WITHIN
-                while time.monotonic() < deadline:
-                    now = other.torrent(info["hash"], with_files=True)
-                    if now is not None and new in now.files:
-                        break
-                    time.sleep(0.2)
-                else:
-                    raise StorageError(
-                        f"{info['client']} did not take the new name in {info['name']}."
-                    )
-        except BaseException:
-            for info, other, old, new in reversed(done):
-                with contextlib.suppress(Exception):
-                    other.rename_file(info["hash"], new, old)
-            with contextlib.suppress(Exception):
-                save = Path(first["save_path"])
-                client.rename_file(
-                    first["hash"],
-                    target.relative_to(save).as_posix(),
-                    source.relative_to(save).as_posix(),
-                )
+                touched.append((info, other))
+                rename_in_torrent(other, info["hash"], old, new, timeout=RENAME_WITHIN)
+        except Exception as failure:
+            item.update(verified=False, undo=None)
+            errors = []
+            for info, other in reversed(touched):
+                save = Path(info["save_path"])
+                old, new = source.relative_to(save).as_posix(), target.relative_to(save).as_posix()
+                try:
+                    current = other.torrent(info["hash"], with_files=True)
+                    if current is None:
+                        raise StorageError("The torrent is no longer registered.")
+                    if new in current.files and old not in current.files:
+                        rename_in_torrent(other, info["hash"], new, old, timeout=RENAME_WITHIN)
+                    elif old not in current.files or new in current.files:
+                        raise StorageError("The torrent's current filename is ambiguous.")
+                except Exception as rollback:
+                    errors.append(f"{info['client']}: {rollback}")
+            if errors or not source.exists() or target.exists():
+                reason = ", ".join(errors) or "Check both file paths."
+                raise StorageError(f"{failure}. Recovery needs attention: {reason}") from failure
             raise
         item["undo"] = None
         item["note"] = f"Renommé dans les {len(group)} torrents qui partagent ce fichier"
@@ -751,6 +873,8 @@ class Tasks:
     def _rename_in_client(self, source: Path, target: Path, info, client, item) -> None:
         from torrentlinker.storage_moves import rename_in_torrent
 
+        if source.is_file() and getattr(client, "repoint", None) is not None:
+            return self._rename_with_links(source, target, info, client, item)
         save = Path(info["save_path"])
         if not (target.is_relative_to(save) and source.is_relative_to(save)):
             raise StorageError("A seeded file is renamed inside its torrent's folder.")
@@ -760,6 +884,10 @@ class Tasks:
         deadline = time.monotonic() + RENAME_WITHIN
         while (source.exists() or not target.exists()) and time.monotonic() < deadline:
             time.sleep(0.2)
+        if source.exists() or not target.exists():
+            raise StorageError(
+                "The client recorded the rename but the files are not at the expected path."
+            )
         self._prune(source.parent, target)
         item.update(
             verified=target.exists() and not source.exists(), final=str(target),
@@ -770,6 +898,45 @@ class Tasks:
         if not item["verified"]:
             raise StorageError(f"{info['client']} did not rename {source.name} on disk.")
 
+    def _rename_with_links(self, source, target, info, client, item):
+        """Keep a single-file torrent's original name for a repoint-only client."""
+        member = (source, info, client)
+        torrent = client.torrent(info["hash"])
+        save = Path(info["save_path"])
+        if torrent is None or len(torrent.files) != 1 or save / next(iter(torrent.files)) != source:
+            raise StorageError("Link-backed rename requires the whole single-file torrent.")
+        _, _, _, links = self._plan_other("rename", source, target, member, member)
+        moved = False
+        paused = False
+        try:
+            client.pause(info["hash"])
+            paused = True
+            target.parent.mkdir(parents=True, exist_ok=True)
+            rename_new(source, target)
+            moved = True
+            self._repoint_checked(client, info["hash"], links)
+        except Exception as error:
+            if moved:
+                if source.exists() or not target.exists():
+                    raise StorageError(
+                        f"{error}. Check the current file and client location."
+                    ) from error
+                rename_new(target, source)
+            if paused:
+                try:
+                    self._repoint_checked(client, info["hash"], save)
+                except Exception as rollback:
+                    raise StorageError(f"{error}. Recovery needs attention: {rollback}") from error
+            shutil.rmtree(links)
+            raise
+        item.update(
+            verified=True,
+            final=str(target),
+            undo=None,
+            link_layout=str(links),
+            note="Renommé ; le client partage le fichier via son Dossier de liens",
+        )
+
     def _move_in_client(self, source, target, top, info, client, item, cancelled) -> None:
         from torrentlinker.storage_moves import move_torrent
 
@@ -779,12 +946,13 @@ class Tasks:
             raise StorageError(
                 f"A seeded torrent keeps its name: {target.name} is taken. Skip it or replace it."
             )
+        self._whole_torrent(client.torrent(info["hash"], with_files=True), source, info, target)
         destination, save = target.parent, Path(info["save_path"])
         destination.mkdir(parents=True, exist_ok=True)
         if same_device(source, destination):
             move_torrent(client, info["hash"], destination)
             item.update(
-                final=str(target), verified=target.exists() and not source.exists(),
+                final=str(target), verified=target.exists() and not os.path.lexists(source),
                 undo={"client": {"id": info["client_id"], "hash": info["hash"], "back": str(save)}},
                 note=f"Déplacé par {info['client']} : instantané, il continue de partager",
             )  # fmt: skip
@@ -813,39 +981,46 @@ class Tasks:
 
     @staticmethod
     def _recheck(client, hash: str, source: Path, target: Path, save: Path) -> None:
-        from torrentlinker.storage_moves import StorageMoveError, check, move_torrent
+        from torrentlinker.storage_moves import move_torrent, verify_at
 
-        if getattr(client, "recheck", None) is not None:
-            check(client, hash)
-        after = client.torrent(hash, with_files=False)
-        if after is None or after.progress < 1:
+        try:
+            verify_at(client, hash, target.parent)
+            if not target.exists() or os.path.lexists(source):
+                raise StorageError(f"The move to {target} was not confirmed on disk.")
+        except Exception as error:
+            if os.path.lexists(source):
+                client.pause(hash)
+                raise StorageError(f"{error} Rollback would overwrite {source}.") from error
             try:
                 move_torrent(client, hash, save)
-            except StorageMoveError:
-                pass
-            raise StorageError("The client does not find all the pieces at the destination.")
+                verify_at(client, hash, save)
+            except Exception as rollback:
+                client.pause(hash)
+                raise StorageError(f"{error}. Could not verify rollback: {rollback}.") from error
+            raise StorageError(str(error)) from error
 
     def _copy_then_repoint(self, source, target, info, client, item, cancelled) -> None:
-        """Copy and verify, point the client at the copy and recheck; only then does the
-        source go to its disk's trash. Any failure leaves the torrent seeding at the source."""
-        from torrentlinker.storage_moves import StorageMoveError, _found, check
+        """Keep the original until the client verifies its copy at the new location."""
+        from torrentlinker.storage_moves import _found, metadata, verify_at
 
-        torrent = _found(client, info["hash"])
-        data = getattr(client, "export_torrent", lambda h: None)(info["hash"])
+        hash = info["hash"]
+        torrent = _found(client, hash)
+        data = metadata(client, hash)
         self._copy(source, target, item, cancelled)
-        client.pause(info["hash"])
+        client.pause(hash)
         try:
-            client.repoint(info["hash"], str(target.parent), data)
-            check(client, info["hash"])
-            after = client.torrent(info["hash"], with_files=False)
-            if after is None or after.progress < 1:
-                raise StorageMoveError("The client does not find all the pieces at the copy.")
-        except Exception:
-            client.repoint(info["hash"], str(torrent.save_path), data)
+            client.repoint(hash, str(target.parent), data)
+            verify_at(client, hash, target.parent)
+        except Exception as error:
+            try:
+                client.repoint(hash, str(torrent.save_path), data)
+                verify_at(client, hash, torrent.save_path)
+            except Exception as rollback:
+                raise StorageError(f"{error}. Both copies were kept: {rollback}.") from error
             self._discard(target)
+            client.start(hash)
             raise
-        finally:
-            client.start(info["hash"])
+        client.start(hash)
         stored = self.storage.trash(source, "system", "Déplacé vers un autre disque")
         item.update(
             final=str(target), verified=True, undo=None,
@@ -861,74 +1036,143 @@ class Tasks:
         else:
             copy.unlink(missing_ok=True)
 
-    def _copy(self, source: Path, target: Path, item, cancelled) -> None:
-        total = max(1, sum(f.stat().st_size for f in self._files(source)))
+    def _copy(self, source: Path, target: Path, item, cancelled) -> dict[Path, tuple[int, ...]]:
+        tree = inventory(source)
+        if any(not (stat.S_ISREG(info[0]) or stat.S_ISDIR(info[0])) for info in tree.values()):
+            raise StorageError(
+                "The source contains a symbolic link or special file; nothing copied."
+            )
+        total = max(1, sum(info[3] for info in tree.values() if stat.S_ISREG(info[0])))
         done = 0
         began = time.monotonic()
-        made: list[Path] = []
-        try:
-            for src in self._files(source):
-                dst = target if source.is_file() else target / src.relative_to(source)
-                dst.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".tl-copy-", dir=target.parent) as temporary:
+            staged = Path(temporary) / target.name
+            for relative, info in tree.items():
+                if cancelled():
+                    raise InterruptedError("cancelled")
+                src, dst = source / relative, staged / relative
+                if stat.S_ISDIR(info[0]):
+                    dst.mkdir()
+                    continue
                 with src.open("rb") as r, dst.open("xb") as w:
-                    made.append(dst)
                     while chunk := r.read(CHUNK):
                         if cancelled():
                             raise InterruptedError("cancelled")
                         w.write(chunk)
                         done += len(chunk)
                         item["progress"] = round(done / total, 3)
-                        # What is left, at the speed so far (the verification is not counted).
                         item["eta"] = round((time.monotonic() - began) * (total - done) / done)
                 shutil.copystat(src, dst)
-                if src.stat().st_size != dst.stat().st_size or digest(src) != digest(dst):
+                if src.stat().st_size != dst.stat().st_size or digest(src, cancelled) != digest(
+                    dst, cancelled
+                ):
                     raise StorageError(f"Verification failed for {src.name}: the copy was removed.")
-        except BaseException:
-            for path in made:  # a failed or cancelled copy leaves nothing behind
-                path.unlink(missing_ok=True)
-            raise
-
-    @staticmethod
-    def _files(path: Path) -> list[Path]:
-        if path.is_file():
-            return [path]
-        return sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+            if inventory(source) != tree:
+                raise StorageError("The source changed during the copy; it was kept.")
+            rename_new(staged, target)
+        return tree
 
     # -- Undo ---------------------------------------------------------------------------
 
-    def undo(self, identifier: str, index: int, actor: str) -> str:
-        item = self.tasks[identifier]["items"][index]
+    def undo(self, identifier: str, index: int, actor: str, allowed=None) -> str:
+        with self.storage.mutations:
+            if index < 0:
+                raise StorageError("Unknown task item.")
+            item = self.tasks[identifier]["items"][index]
+            if item["state"] != "done" or not item.get("undo"):
+                raise StorageError("This cannot be undone.")
+            return self.undo_operation(item["operation"], actor, allowed)
+
+    def undo_operation(self, operation: str, actor: str, allowed=None) -> str:
+        with self.storage.mutations:
+            item = self.storage.undo_item(operation)
+            if item is None:
+                return self.storage.undo(operation, actor)
+            result = self._reverse_item(item, actor, allowed)
+            self.storage.finish(operation, "undone")
+            with self._lock:
+                for task in self.tasks.values():
+                    for live_item in task["items"]:
+                        if live_item.get("operation") == operation:
+                            live_item.update(state="undone", undo=None)
+            return result
+
+    def _reverse_item(self, item: dict, actor: str, allowed) -> str:
         action = item.get("undo")
-        if item["state"] != "done" or not action:
+        if not action:
             raise StorageError("This cannot be undone.")
+        for path in (item["from"], item.get("final")):
+            if path:
+                self._guard(Path(path), allowed)
+        if "identity" in action:
+            current = Path(item["final"])
+            if (
+                not current.exists()
+                or fingerprint(current) != action["identity"]
+                or self.seeds(current)
+            ):
+                raise StorageError("The files changed since: nothing was undone.")
         if "client" in action:
-            result = self._undo_in_client(action["client"])
+            result = self._undo_in_client(action["client"], Path(item["final"]), Path(item["from"]))
         elif "rename" in action:
             now, before = Path(action["rename"][0]), Path(action["rename"][1])
             if os.path.lexists(before) or not os.path.lexists(now):
                 raise StorageError("The files changed since: nothing was undone.")
-            os.rename(now, before)
-            if before.is_dir():
-                self.followed(now, before)
+            rename_new(now, before)
+            self.followed(now, before)
             result = str(before)
         else:
-            if "remove" in action and (copy := Path(action["remove"])).exists():
-                self.storage.trash(copy, actor, "Déplacement annulé")
             result = self.storage.restore(action["restore"], actor)
-        item.update(state="undone", undo=None)
+            if "remove" in action:
+                copy = Path(action["remove"])
+                self.storage.trash(copy, actor, "Déplacement annulé")
+                self.followed(copy, Path(result))
         return result
 
-    def _undo_in_client(self, action: dict[str, Any]) -> str:
-        from torrentlinker.storage_moves import StorageMoveError, move_torrent, rename_in_torrent
+    def _undo_in_client(self, action: dict[str, Any], current: Path, original: Path) -> str:
+        """Only reverse the recorded operation while the same torrent still owns the files."""
+        from torrentlinker.storage_moves import StorageMoveError
 
+        if os.path.lexists(original) or not current.exists():
+            raise StorageError("The files changed since: nothing was undone.")
+        if action.get("identity") and action["identity"] != fingerprint(current):
+            raise StorageError("The files changed since: nothing was undone.")
+        owner = (action["id"], action["hash"])
+        seeds = self.seeds(current)
+        owners = {(info["client_id"], info["hash"]) for _, info in seeds}
+        if owners != {owner} or any(info.get("linked") for _, info in seeds):
+            raise StorageError("The current file has different torrent owners; nothing was undone.")
+        if any((i["client_id"], i["hash"]) != owner for _, i in self.seeds(original)):
+            raise StorageError("Another torrent uses the original path; nothing was undone.")
         client = self.client_of(action["id"])
         if client is None:
             raise StorageError("The Torrent Client is not reachable.")
+        torrent = client.torrent(action["hash"], with_files=True)
+        if torrent is None or not torrent.files:
+            raise StorageError("The client cannot confirm the recorded files.")
+        save = Path(torrent.save_path)
+        files = [save / name for name in torrent.files]
+        top, info = seeds[0]
         try:
             if "back" in action:
-                move_torrent(client, action["hash"], Path(action["back"]))
-                return action["back"]
-            rename_in_torrent(client, action["hash"], action["new"], action["old"])
+                if (
+                    save != current.parent
+                    or original.parent != Path(action["back"])
+                    or top != current
+                    or not all(p.is_relative_to(current) for p in files)
+                ):
+                    raise StorageError("The torrent has moved since this task.")
+                self._move_in_client(current, original, top, info, client, {}, lambda: False)
+            else:
+                if (
+                    save / action["new"] != current
+                    or save / action["old"] != original
+                    or not any(p.is_relative_to(current) for p in files)
+                    or any(p.is_relative_to(original) for p in files)
+                ):
+                    raise StorageError("The torrent has been renamed since this task.")
+                self._rename_in_client(current, original, info, client, {})
         except StorageMoveError as error:
             raise StorageError(str(error)) from error
-        return action["old"]
+        self.followed(current, original)
+        return str(original)

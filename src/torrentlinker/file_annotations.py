@@ -3,7 +3,9 @@ that seeds them (ADR-0029, #207, #208)."""
 
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +58,46 @@ def seeds_of(torrents: list[tuple[str, str, Any]]) -> list[tuple[Path, dict[str,
                     },
                 )
             )  # fmt: skip
+    return found
+
+
+def link_sources(client_id, client_name, torrent, mapper):
+    """Locate originals behind links in a client's configured Link Folder.
+
+    The symlink text belongs to the client namespace, including relative links on
+    SSHFS. The torrent still owns the original even when its save path names links.
+    """
+    from torrentlinker.reseed_links import relative_path
+
+    save = Path(torrent.save_path)
+    found = []
+    for filename in torrent.files:
+        link = save / relative_path(filename)
+        if not link.is_symlink():
+            continue
+        raw = os.readlink(link)
+        parent = mapper.to_qbit(str(link.parent))
+        namespace = ntpath if ntpath.splitdrive(parent)[0] or "\\" in parent else posixpath
+        remote = namespace.normpath(namespace.join(parent, raw))
+        source = Path(mapper.to_local(remote))
+        if source.is_absolute():
+            found.append(
+                (
+                    source,
+                    {
+                        "client": client_name,
+                        "client_id": client_id,
+                        "hash": torrent.hash.lower(),
+                        "name": torrent.name,
+                        "save_path": str(save),
+                        "ratio": round(torrent.ratio, 2),
+                        "seeding": torrent.is_seeding,
+                        "complete": torrent.progress >= 1.0,
+                        "verifying": "check" in torrent.state.lower(),
+                        "linked": True,
+                    },
+                )
+            )
     return found
 
 
