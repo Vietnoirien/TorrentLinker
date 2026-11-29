@@ -1250,10 +1250,9 @@ async function loadSearchPage() {
     searchRetranslate();
     if (!SS.loading) {
       const loading = (async () => {
-        // The first search does not depend on the options: on a cold panel the category is
-        // every category and no facet is chosen, so both go out at once instead of the page
-        // waiting for the tree, then the facets, then the rows.
-        await Promise.all([loadSearchOptions(), runSearch(1)]);
+        // Options select the available Trackers and their initial sort for this client.
+        await loadSearchOptions();
+        await runSearch(1);
       })();
       SS.loading = loading;
       try {

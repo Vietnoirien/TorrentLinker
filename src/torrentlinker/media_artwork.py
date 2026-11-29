@@ -57,7 +57,8 @@ def variant(path: Path, folder: Path, size: str) -> Path:
         from PIL import Image
 
         target.parent.mkdir(parents=True, exist_ok=True)
-        with Image.open(path) as picture:
+        formats = ("PNG", "WEBP") if path.parent == folder else ("PNG", "JPEG")
+        with Image.open(path, formats=formats) as picture:
             if picture.width * picture.height > 32_000_000:
                 raise ValueError("Artwork dimensions are too large.")
             picture.load()

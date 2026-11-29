@@ -1,5 +1,7 @@
 """Posters as small cached WebP copies: generated once, never stale, still checked."""
 
+import builtins
+import io
 import random
 import threading
 from io import BytesIO
@@ -52,18 +54,21 @@ def test_a_size_is_generated_once_and_the_local_poster_read_once_per_size(tmp_pa
     app, root = media_app(tmp_path)
     poster(root / "track.jpg", "#335577")
     opened = []
-    real = Image.open
 
-    def counting(target, *args, **kwargs):
-        if str(target).endswith("track.jpg"):
-            opened.append(str(target))
-        return real(target, *args, **kwargs)
+    def count_opens(original):
+        def counted(target, *args, **kwargs):
+            if target == root / "track.jpg" or target == str(root / "track.jpg"):
+                opened.append(target)
+            return original(target, *args, **kwargs)
+
+        return counted
 
     with TestClient(app) as browser:
         login(browser)
         scan(browser)
         url = "/" + shown(browser)["artwork_url"]
-        monkeypatch.setattr(Image, "open", counting)
+        monkeypatch.setattr(io, "open", count_opens(io.open))
+        monkeypatch.setattr(builtins, "open", count_opens(builtins.open))
         for _ in range(3):
             assert browser.get(url + "&size=grid").status_code == 200
         assert len(opened) == 1

@@ -471,10 +471,16 @@ def create_app(
                 except Exception:  # noqa: BLE001 - tried again a minute later
                     logger.warning("Auto could not run.", exc_info=True)
 
+        storage_workers = []
         if monitor_verifications:
-            threading.Thread(target=auto_tidy_loop, daemon=True, name="auto-tidy").start()
-            threading.Thread(target=trash_loop, daemon=True, name="trash-purge").start()
-            threading.Thread(target=replace_loop, daemon=True, name="replacements").start()
+            for target, name in (
+                (auto_tidy_loop, "auto-tidy"),
+                (trash_loop, "trash-purge"),
+                (replace_loop, "replacements"),
+            ):
+                worker = threading.Thread(target=target, name=name, daemon=True)
+                worker.start()
+                storage_workers.append(worker)
         if monitor_verifications:
             threading.Thread(target=catalogue_loop, daemon=True, name="catalogue-refresh").start()
             threading.Thread(
@@ -503,6 +509,14 @@ def create_app(
                 app.state.notifications.close()
             assistant.close()
             jobs.close()
+            for worker in storage_workers:
+                worker.join()
+            app.state.file_tasks.wait_for_workers()
+            board.wait_for_scan()
+            auto_tidy.close()
+            ranger.close()
+            replacements.close()
+            file_storage.close()
             app.state.media_conversions.close()
             agent_service.media.close()
             agent_service.torrents_workspace.close()

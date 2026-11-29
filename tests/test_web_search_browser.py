@@ -215,7 +215,7 @@ def test_shared_search_panel_preserves_results_when_visiting_queue(
 
                 Path(folder).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(Path(folder) / f"search-web-{locale}-{scheme}.png"))
-            panel.locator("#search-queue-link").click()
+            panel.locator("#search-tab-queue").click()
             # An empty queue offers no queue actions (#161), only the way back.
             expect(panel.locator("#back-results")).to_be_visible()
             expect(panel.locator("#start-selected-queue")).to_be_hidden()
@@ -287,7 +287,7 @@ def test_missing_category_folder_is_picked_once_and_reused(tmp_path, monkeypatch
             expect(panel.locator("#folder-dialog input")).to_have_value(str(target))
             panel.locator("#folder-dialog .primary").click()
             try:
-                expect(panel.locator("#search-queue-link")).to_contain_text("(1)")
+                expect(panel.locator("#search-tab-queue")).to_contain_text("(1)")
             except AssertionError:
                 print(panel.locator("body").inner_text())
                 raise
@@ -305,7 +305,7 @@ def test_missing_category_folder_is_picked_once_and_reused(tmp_path, monkeypatch
             assert len(starts) == 1 and len(starts[0]["keys"]) == 1
             chosen = panel.locator("#queue-table tr[data-key]").filter(has_text="Release.2")
             assert chosen.get_attribute("data-key") == starts[0]["keys"][0]
-            expect(panel.locator("#search-queue-link")).to_contain_text("(2)")
+            expect(panel.locator("#search-tab-queue")).to_contain_text("(2)")
             expect(panel.locator("#folder-dialog")).not_to_be_visible()
             expect(panel.locator("#queue-table")).to_contain_text(str(target))
             assert not errors
@@ -368,7 +368,7 @@ def test_entering_search_loads_latest_once_and_keeps_results_on_return(tmp_path,
             expect(panel.locator(".sr-row")).to_have_count(2)
             listings = lambda: [r for r in seen if r.url.path == "/api/torrents"]  # noqa: E731
             assert len(listings()) == 1
-            panel.locator("#search-queue-link").click()
+            panel.locator("#search-tab-queue").click()
             panel.locator("#back-results").click()
             expect(panel.locator(".sr-row")).to_have_count(2)
             shell_navigate(page, "setup")

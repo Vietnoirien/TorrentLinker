@@ -453,12 +453,14 @@ class TrackerRows:
                 found.append({"hash": entry["releases"][0]["hash"], "entry": entry})
         return found
 
-    def tracker_artwork(self, client_id, infohash: str, entry: dict[str, Any] | None = None):
+    def tracker_artwork(
+        self, client_id, infohash: str, entry: dict[str, Any] | None = None, *, for_variant=False
+    ):
         """An upgrade shows the library film's poster; a new film its c411 poster, once."""
         entry = entry if entry is not None else self.tracker_entry(client_id, infohash)
         if entry.get("library_id"):
             try:  # the library film's own poster, while it is where the list last saw it
-                found = self.artwork(client_id, entry["library_id"])  # type: ignore[attr-defined]
+                found = self.artwork(client_id, entry["library_id"], for_variant=for_variant)  # type: ignore[attr-defined]
             except (KeyError, ValueError, LookupError):
                 found = None  # renamed or moved since: its id changed
             if not found and (sizes := [f.get("size") for f in entry.get("files") or []]):
@@ -470,7 +472,7 @@ class TrackerRows:
                     ).fetchall()
                 if len(rows) == 1:
                     try:
-                        found = self.artwork(client_id, rows[0][0])  # type: ignore[attr-defined]
+                        found = self.artwork(client_id, rows[0][0], for_variant=for_variant)  # type: ignore[attr-defined]
                     except (KeyError, ValueError, LookupError):
                         found = None
             if found:

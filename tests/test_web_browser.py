@@ -187,7 +187,8 @@ def test_guided_setup_and_management_on_small_screen(tmp_path: Path):
             candidate = Candidate(
                 "Assistant queue entry", 1024, "https://example.test/a", 2, "b" * 40
             )
-            shell_navigate(page, "queue")
+            shell_navigate(page, "search")
+            page.frame_locator("#search-frame").locator("#search-tab-queue").click()
             queue = page.frame_locator("#search-frame")
             enqueue(writer, indexer, candidate, tmp_path)
             expect(queue.locator("#queue-table")).to_contain_text(candidate.title, timeout=6000)
