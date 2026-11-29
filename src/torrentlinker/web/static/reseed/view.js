@@ -101,13 +101,15 @@ const api = async (action, body = {}) =>
     _client: environment.client,
   });
 let refreshing = false;
-async function refresh() {
-  if (!active || refreshing) return;
+let refreshRequest = 0;
+async function refresh(force = false) {
+  if (!active || (refreshing && !force)) return;
   refreshing = true;
+  const request = ++refreshRequest;
   const g = generation;
   try {
     const value = await api("state");
-    if (g !== generation) return;
+    if (g !== generation || request !== refreshRequest) return;
     if (JSON.stringify(snapshot) === JSON.stringify(value)) return;
     snapshot = value;
     const paths = new Set(snapshot.rows.map(r=>r.path));
@@ -119,8 +121,8 @@ async function refresh() {
       selected = snapshot.rows[0]?.path || "";
     render();
   } catch (e) {
-    $("error").textContent = e.message;
-  } finally { refreshing = false; }
+    if (g === generation && request === refreshRequest) $("error").textContent = e.message;
+  } finally { if (request === refreshRequest) refreshing = false; }
 }
 async function perform(action, body = {}) {
   busy = true;
@@ -718,7 +720,10 @@ async function submit(e) {
     const g=generation;
     const result=await perform("combine", {paths:[...checked],name:body.name});
     if (g !== generation) return;
-    selected=result.path; checked.clear(); await api("selection", {paths:[]}); localFolder=""; localState=""; filter=""; query=""; drawer=true;
+    checked.clear();
+    await api("selection", {paths:[]});
+    if (g !== generation) return;
+    selected=result.path; localFolder=""; localState=""; filter=""; query=""; drawer=true;
   } else if (e.target.id === "folder-form") {
     const scan = !!body.scan;
     delete body.scan;
@@ -727,7 +732,7 @@ async function submit(e) {
   } else if (e.target.id === "client-form") await perform("add-client", body);
   else if (e.target.id === "root-form") await perform("save-root", body);
   $("dialog").close();
-  await refresh();
+  await refresh(true);
 }
 window.addEventListener("reseed-environment", (e) => {
   const value = e.detail;
