@@ -6,6 +6,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.film_support import request_storage_snapshot
 from tests.test_members_signin import member, sign_in
 from tests.test_web_jobs import login
 from torrentlinker.accounts import Permission
@@ -29,6 +30,7 @@ def server(tmp_path):
     app = create_app(
         tmp_path, members_enabled=True, password="test-password-long", monitor_verifications=False
     )
+    app.state.request_storage.snapshot = request_storage_snapshot
     media = app.state.agent_service.media
     with media.lock, media.db:
         db = media.db
@@ -171,6 +173,7 @@ def test_shared_integrale_preview_claim_and_retry_on_original_client(server, mon
     assert pack["torrent_note"] is not None and pack["estimated_zen_per_day"] is not None
     assert row["catalogue"]["title"] == "Severance"
 
+    monkeypatch.setattr(app.state.request_approval, "receipt", lambda *_: False)
     sends = []
 
     def send(infohash, client, destination):
@@ -203,7 +206,7 @@ def test_shared_integrale_preview_claim_and_retry_on_original_client(server, mon
     assert sends == [(pack["hash"], other)] * 2
 
 
-def test_single_season_can_request_the_only_covering_integrale(server):
+def test_single_season_can_request_the_only_covering_integrale(server, monkeypatch):
     app, browser = server
     media = app.state.agent_service.media
     with media.lock, media.db:
@@ -213,3 +216,13 @@ def test_single_season_can_request_the_only_covering_integrale(server):
     lea(app, browser)
     made = browser.post("/api/requests/series", json={"series": "tv-95396", "seasons": [1]})
     assert made.status_code == 200 and made.json()["requests"][0]["size"] == 50 * GB
+    browser.cookies.clear()
+    login(browser)
+    [row] = browser.get("/api/requests/review").json()["requests"]
+    assert not row["preselected"]
+    path = f"/api/requests/{row['id']}/accept"
+    assert browser.post(path, json={}).status_code == 409
+    monkeypatch.setattr(app.state.request_approval, "send", lambda *_: None)
+    assert (
+        browser.post(path, json={"infohash": row["releases"][0]["hash"]}).json()["state"] == "sent"
+    )

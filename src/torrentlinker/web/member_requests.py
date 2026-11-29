@@ -125,7 +125,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
         entry = next(e for e in media.series_index() if e["id"] == body.series)
         packs = view.preselect(
             entry, asked["seasons"], media.series_score(client), media.series_order(client),
-            len(panel["seasons"]),
+            len(panel["seasons"]), quote_only=True,
         )["per_season"]  # fmt: skip
         shares = Counter(pack["infohash"] for pack in packs.values() if pack)
         made, failed = [], ""
@@ -436,34 +436,16 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             release = (
                 approval.release(infohash, client) if infohash and action == "accept" else None
             )
-            if destination and action == "accept":
-                operations = media.agent.for_client(client)
-                if destination not in operations.download_destinations():
-                    raise ValueError("Choose a configured Download Folder on the selected client.")
-                operations.setup.configure_download_folder(destination)
-                storage = getattr(app.state, "request_storage", None)
-                if storage is None:
-                    raise ValueError("The selected destination's capacity is unavailable.")
-                entry = media.tracker_entry(client, infohash or old["infohash"])["release"]
-                snapshot = storage.snapshot(client, entry.get("category"))
-                option = next(
-                    (d for d in snapshot["destinations"] if d["local_path"] == destination), None
+            received = False
+            if action != "refuse":
+                destination, received = approval.placement(
+                    app.state.request_storage,
+                    old,
+                    client,
+                    infohash or old["infohash"],
+                    destination,
+                    retry=action == "retry",
                 )
-                disk = next(
-                    (d for d in snapshot["disks"] if option and d["id"] == option["disk_id"]), None
-                )
-                if (
-                    not option
-                    or not option["verified"]
-                    or not disk
-                    or disk["stale"]
-                    or disk["available_bytes"] is None
-                ):
-                    raise ValueError(
-                        "The selected destination has no current verified measurement."
-                    )
-                if disk["available_bytes"] < entry["size"]:
-                    raise ValueError("The release exceeds the available space on this destination.")
             row = requests.answer(
                 identifier,
                 actor(request).account,
@@ -481,9 +463,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             raise HTTPException(409, str(error)) from error
         if action != "refuse":
             try:
-                if client == approval.client_id and not destination:
-                    approval.send(row["infohash"])
-                else:
+                if not received:
                     approval.send(row["infohash"], client, destination)
             except Exception:
                 # Provider errors can contain URLs, credentials or local paths. Keep those

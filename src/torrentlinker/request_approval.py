@@ -133,11 +133,77 @@ class RequestApproval:
                     )
         return list(found.values())[:100]
 
+    def received_folder(self, client_id: str, infohash: str) -> str | None:
+        """Map the confirmed client receipt back to the local folder namespace."""
+        from torrentlinker.paths import PathMapper
+
+        setup = self.media.setup(client_id)
+        for torrent in setup.client().torrents(with_files=False):
+            if torrent.hash.lower() != infohash:
+                continue
+            return PathMapper(setup.settings.path_mappings).to_local(str(torrent.save_path))
+        return None
+
+    def receipt(self, client_id: str, infohash: str, destination: str) -> bool:
+        folder = self.received_folder(client_id, infohash)
+        if folder is None:
+            return False
+        if destination and Path(folder) != Path(destination):
+            raise ValueError("This torrent already exists in a different Download Folder.")
+        return True
+
+    def placement(
+        self, storage, row, client: str, infohash: str, destination: str, *, retry: bool
+    ) -> tuple[str, bool]:
+        """Resolve an approver's target before claiming the quota or starting a new send."""
+        if not infohash:
+            raise ValueError("Choose a release first.")
+        if retry:
+            if not destination:
+                # Older requests stored neither the folder nor a receipt. Look for the
+                # original download before falling back to the current verified default.
+                destination = self.received_folder(client, infohash) or ""
+                if not destination:
+                    queued = {
+                        str(e.folder)
+                        for e in entries(self.media.setup(client).store)
+                        if e.candidate.infohash == infohash
+                    }
+                    if len(queued) > 1:
+                        raise ValueError("Choose the original queued Download Folder.")
+                    destination = next(iter(queued), "")
+            if destination and self.receipt(client, infohash, destination):
+                return destination, True
+
+        try:
+            release = self.media.tracker_entry(client, infohash)["release"]
+        except ValueError:
+            # A hash-bound request keeps its original size if the catalogue entry expires.
+            if infohash != row["infohash"]:
+                raise
+            release = {"size": row["chosen_size"] or row["size"], "category": None}
+        snapshot = storage.snapshot(client, release.get("category"))
+        if destination:
+            option = next(
+                (d for d in snapshot["destinations"] if d["local_path"] == destination), None
+            )
+        else:
+            option = next(
+                (d for d in snapshot["destinations"] if d["id"] == snapshot["selected_id"]), None
+            )
+        if not option or not option["verified"]:
+            raise ValueError("The selected destination has no current verified measurement.")
+        disk = next((d for d in snapshot["disks"] if d["id"] == option["disk_id"]), None)
+        if not disk or disk["stale"] or disk["available_bytes"] is None:
+            raise ValueError("The selected destination has no current verified measurement.")
+        if disk["available_bytes"] < release["size"]:
+            raise ValueError("The release exceeds the available space on this destination.")
+        return option["local_path"], False
+
     def send(self, infohash: str, client_id: str = "", destination: str = "") -> None:
         client_id = client_id or self.client_id
         setup = self.media.setup(client_id)
-        client = setup.client()
-        if any(t.hash.lower() == infohash for t in client.torrents(with_files=False)):
+        if self.receipt(client_id, infohash, destination):
             return  # A lost receipt or retried Request must not add the torrent twice.
         matching = [e for e in entries(setup.store) if e.candidate.infohash == infohash]
         for entry in matching:

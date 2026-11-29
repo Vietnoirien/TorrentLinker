@@ -4,7 +4,7 @@ shared size. No Catalogue, TMDb or tracker is read."""
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.film_support import seed_index
+from tests.film_support import request_storage_snapshot, seed_index
 from tests.test_members_signin import member, sign_in
 from tests.test_web_jobs import login
 from torrentlinker.accounts import OWNER, Accounts, Caps, Permission
@@ -170,6 +170,7 @@ def server(tmp_path):
     app = create_app(
         tmp_path, members_enabled=True, password="test-password-long", monitor_verifications=False
     )
+    app.state.request_storage.snapshot = request_storage_snapshot
     seed_index(
         app.state.agent_service.media,
         {"1": ("Dune", "Dune", "2021", ["Science-Fiction"], "12", 155)},
@@ -204,7 +205,9 @@ def test_the_approver_sees_one_group_with_the_films_releases_and_accepts_the_pre
     assert entry["releases"][0]["hash"] == entry["preselected"] and entry["quoted"] > 0
     assert isinstance(entry["below_threshold"], bool)
     sent = []
-    monkeypatch.setattr(app.state.request_approval, "send", lambda infohash: sent.append(infohash))
+    monkeypatch.setattr(
+        app.state.request_approval, "send", lambda infohash, *_: sent.append(infohash)
+    )
     answered = browser.post(f"/api/requests/{entry['id']}/accept", json={})
     assert answered.status_code == 200 and answered.json()["state"] == "sent"
     assert sent == [entry["preselected"]]  # sent once, for both Members
@@ -220,7 +223,7 @@ def test_the_approver_can_choose_another_release_and_read_its_description(server
     assert browser.get(f"/api/requests/releases/{'a' * 40}/description").status_code == 403
     browser.cookies.clear()
     login(browser)
-    monkeypatch.setattr(app.state.request_approval, "send", lambda infohash: None)
+    monkeypatch.setattr(app.state.request_approval, "send", lambda infohash, *_: None)
     chosen = browser.post(f"/api/requests/{identifier}/accept", json={"infohash": "b" * 40})
     assert chosen.json()["infohash"] == "b" * 40
     row = app.state.requests.get(identifier)
@@ -288,3 +291,70 @@ def test_wish_search_uses_local_catalogue_and_checks_selected_disk(server, monke
     disk["available_bytes"] += 1
     assert browser.post(path, json=body).json()["state"] == "sent"
     assert sent == [(release["hash"], "default", folder)]
+
+
+def test_default_capacity_is_checked_and_the_approved_path_survives_a_failed_send(
+    server, monkeypatch
+):
+    app, browser = server
+    login(browser)
+    store = app.state.requests
+    row = store.ask_film(OWNER, DUNE)
+    path = f"/api/requests/{row['id']}"
+    snapshot = request_storage_snapshot("default")
+    disk = snapshot["disks"][0]
+    disk["available_bytes"] = 4 * GB - 1
+    calls = []
+
+    def snapshot_at(client, category):
+        assert client == "default" and category == 2030
+        return snapshot
+
+    app.state.request_storage.snapshot = snapshot_at
+
+    def fail(infohash, client, destination):
+        calls.append(destination)
+        raise ValueError("no receipt")
+
+    monkeypatch.setattr(app.state.request_approval, "send", fail)
+    choice = {"infohash": "a" * 40}
+    assert browser.post(path + "/accept", json=choice).status_code == 409
+    assert store.get(row["id"])["state"] == "pending" and calls == []
+    disk["available_bytes"] += 1
+    assert browser.post(path + "/accept", json=choice).json()["state"] == "send_failed"
+    assert store.send_target(row["id"]) == ("default", "/films")
+    snapshot["selected_id"] = "new"
+    snapshot["destinations"].append(
+        {"id": "new", "local_path": "/new", "disk_id": "disk", "verified": True}
+    )
+    assert browser.post(path + "/retry", json={"destination": "/new"}).status_code == 409
+    received = False
+    monkeypatch.setattr(
+        app.state.request_approval,
+        "receipt",
+        lambda client, infohash, dest: received and dest == "/films",
+    )
+    disk["available_bytes"] = 0
+    assert browser.post(path + "/retry", json={}).status_code == 409
+    assert calls == ["/films"]
+    received = True
+    assert browser.post(path + "/retry", json={}).json()["state"] == "sent"
+    assert calls == ["/films"]
+
+
+def test_pending_shared_group_survives_more_than_500_newer_history_rows(store):
+    from time import time
+
+    _, requests, (lea, hugo, _) = store
+    clock = time()
+    first = requests.ask_film(lea, DUNE, now=clock - 10)
+    with requests.lock, requests.db:
+        requests.db.executemany(
+            "INSERT INTO requests(id,account,kind,state,title,created,updated) "
+            "VALUES(?,?,'wish','refused','Old wish',?,?)",
+            [(str(n), lea, clock, clock) for n in range(501)],
+        )
+    requests.ask_film(hugo, DUNE, now=clock + 1)
+    pending = [r for r in requests.review() if r["state"] == "pending"]
+    assert len(pending) == 1 and pending[0]["id"] == first["id"]
+    assert {p["account"] for p in pending[0]["participants"]} == {lea, hugo}
