@@ -55,6 +55,7 @@ window.addEventListener("media-environment",event=>{
   environment=event.detail;
   if(panelRequest)guard(applyEnvironment);
 });
+let appliedNavigationRevision;
 async function applyEnvironment(){
   const env=environment;
   language=env.language||"en";state.clientId=env.client_id||"default";state.view=env.active?"media":"";
@@ -78,15 +79,24 @@ async function applyEnvironment(){
   client.value=env.client_id||"";client.disabled=!!env.client_busy;client.hidden=!clients.length;
   mediaQueueLabel();
   if(!env.active)return;
-  const key=JSON.stringify([env.client_id,env.language,env.adult_content,env.revision]);
+  const key=JSON.stringify([env.client_id,env.language,env.adult_content,env.revision,env.navigation?.revision]);
   if(loadedEnvironment===key||pendingEnvironment===key)return;
   const version=++environmentVersion;
   pendingEnvironment=key;media.request++;
+  // Only a host navigation can select a web panel view. A scan or player refresh can
+  // arrive before the host has received the panel's latest selection.
+  if (env.mode === "web" && env.navigation && env.navigation.revision !== appliedNavigationRevision) {
+    appliedNavigationRevision = env.navigation.revision;
+    media.kind = env.navigation.kind;
+    media.view = env.navigation.view;
+    media.gridMode = false;
+    media.films = null;
+  }
   try {
     const preferences=await panelRequest("preferences",{});
     if(version!==environmentVersion)return;
     media.layout=mediaLayoutValue(preferences.layout);media.horizon=mediaHorizonValue(preferences.horizon);
-    if(mediaViewsByKind[env.kind]&&(env.kind!==media.kind||env.view)){media.kind=env.kind;media.view=mediaViewsByKind[env.kind].includes(env.view)||env.view==="adult"&&state.setup.adult_content?env.view:mediaViewsByKind[env.kind][0]}
+    if(!env.navigation&&mediaViewsByKind[env.kind]&&(env.kind!==media.kind||env.view)){media.kind=env.kind;media.view=mediaViewsByKind[env.kind].includes(env.view)||env.view==="adult"&&state.setup.adult_content?env.view:mediaViewsByKind[env.kind][0]}
     translate();mediaViews();$("view-media").inert=false;
     await loadMedia();
     if(version===environmentVersion)loadedEnvironment=key;

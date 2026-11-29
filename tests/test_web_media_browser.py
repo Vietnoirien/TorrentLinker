@@ -1044,7 +1044,35 @@ def test_explicit_fixed_prefix_video_preview_can_refresh_and_stop(tmp_path):
             expect(media_locator(page, "#view-media")).to_have_attribute("data-layout", "cinematic")
             media_locator(page, "#media-library-options summary").click()
             media_locator(page, "#media-refresh").click()
-            open_video_grid(page)
+            # Refresh the host while the panel's new grid is still loading. The host
+            # still knows the previous view until the panel publishes its selection.
+            pending = []
+
+            def hold_grid(route):
+                if not pending and "view=all" in route.request.url:
+                    pending.append(route)
+                else:
+                    route.continue_()
+
+            page.route("**/api/media?*", hold_grid)
+            media_option(page, "#media-view").select_option("all")
+            for _ in range(100):
+                if pending:
+                    break
+                page.wait_for_timeout(20)
+            assert pending
+            with page.expect_request(
+                lambda request: (
+                    "/api/media?" in request.url
+                    and re.search(r"[?&]view=(all|recent)(&|$)", request.url) is not None
+                )
+            ) as refresh:
+                page.evaluate("() => mediaRefreshView()")
+            assert "view=all" in refresh.value.url
+            pending[0].continue_()
+            page.unroute("**/api/media?*", hold_grid)
+            media_locator(page, "#media-library-options > summary").click()
+            expect(media_locator(page, "#media-results")).to_be_visible()
             card = media_locator(page, ".media-card").filter(has_text="Preview Film")
             expect(card).to_be_visible(timeout=15000)
             expect(
@@ -1192,6 +1220,9 @@ def test_explicit_fixed_prefix_video_preview_can_refresh_and_stop(tmp_path):
                     None if decision == "stop" else normal_source
                 )
 
+            # Explicit host navigation still takes precedence over the last panel view.
+            page.evaluate("location.hash = '#/media/video/films'")
+            expect(media_locator(page, "#media-view")).to_have_value("films")
             browser.close()
     finally:
         server.should_exit = True

@@ -509,6 +509,7 @@ async function navigate(view, section, detail) {
   if (view === "media") {
     media.kind = section;
     media.view = detail || mediaViewsByKind[section][0];
+    media.navigation = {revision: (media.navigation?.revision || 0) + 1, kind: media.kind, view: media.view};
     await loadMedia(); guard(mediaAutoScan);
   }
   if (view !== "setup") clearAgentToken();
