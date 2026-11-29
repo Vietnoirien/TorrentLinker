@@ -24,6 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from torrentlinker import ranger_undo
 from torrentlinker.file_storage import FileStorage, StorageError, fingerprint, inventory, rename_new
 
 logger = logging.getLogger(__name__)
@@ -326,6 +327,7 @@ class Tasks:
         landed = destination / new_top.name
         if plan.get("merge") or not same_device(Path(item["from"]).parent, destination):
             return self._ranger_across(task, item, plan, cancelled, allowed)
+        journal = ranger_undo.RangerSteps(self)
         steps = [
             r for r in plan["renames"]
             if os.path.lexists(r["from"]) or not os.path.lexists(r["to"])
@@ -348,7 +350,7 @@ class Tasks:
                 if cancelled():
                     raise InterruptedError("cancelled")
                 part = {"from": step["from"], "to": step["to"], "state": "running", "note": ""}
-                self._item(rename, part, cancelled, allowed)
+                journal.run(rename, part, cancelled, allowed)
                 if part["state"] == "skipped":
                     raise StorageError(f"« {Path(step['to']).name} » existe déjà.")
                 done.append(step)
@@ -361,7 +363,7 @@ class Tasks:
                     part = _Mirror(
                         item, {"from": str(season), "to": str(landed), "state": "running"}
                     )
-                    self._item(move, part, cancelled, allowed)
+                    journal.run(move, part, cancelled, allowed)
                     if part["state"] == "skipped":
                         raise StorageError(f"« {season.name} » existe déjà dans {landed.name}.")
                 with contextlib.suppress(OSError):
@@ -372,7 +374,7 @@ class Tasks:
                 part = _Mirror(
                     item, {"from": str(new_top), "to": str(destination), "state": "running"}
                 )
-                self._item(move, part, cancelled, allowed)
+                journal.run(move, part, cancelled, allowed)
                 if part["state"] == "skipped":
                     raise StorageError(f"« {new_top.name} » existe déjà dans {destination.name}.")
         except BaseException:
@@ -389,7 +391,7 @@ class Tasks:
             verified=part.get("verified", True),
             final=str(landed),
             progress=1.0,
-            undo=None,
+            undo=None if plan.get("resumed") else journal.receipt(),
             note=part.get("note") or "Rangé",
         )
         if clients:
@@ -429,6 +431,7 @@ class Tasks:
         """To another disk: move the item as it is named first, then rename it there. Nothing
         is made on the source disk, which may be full; a season or a part joins the folder the
         library already has, file by file."""
+        journal = ranger_undo.RangerSteps(self)
         top, destination = Path(item["from"]), Path(plan["dest"])
         base, landed = top.parent, destination / Path(plan["new_top"]).name
         moved = destination / top.name
@@ -450,13 +453,13 @@ class Tasks:
             if os.path.lexists(moved) and moved != landed:
                 raise StorageError(f"« {top.name} » existe déjà dans {destination.name}.")
             part = _Mirror(item, {"from": str(top), "to": str(destination), "state": "running"})
-            self._item(move, part, cancelled, allowed)
+            journal.run(move, part, cancelled, allowed)
             if part["state"] == "skipped":
                 raise StorageError(f"« {top.name} » existe déjà dans {destination.name}.")
         for side in loose:  # the subtitles beside a lone file follow it
             if os.path.lexists(side):
                 aside = {"from": str(side), "to": str(destination), "state": "running", "note": ""}
-                self._item(move, aside, cancelled, allowed)
+                journal.run(move, aside, cancelled, allowed)
         clients = sorted({info["client_id"] for _, info in self.seeds(moved)})
         if clients:
             self.refresh(clients)
@@ -471,7 +474,7 @@ class Tasks:
                 if not os.path.lexists(old) and os.path.lexists(new):
                     continue  # renamed before a stop
                 renamed = {"from": str(old), "to": str(new), "state": "running", "note": ""}
-                self._item(rename, renamed, cancelled, allowed)
+                journal.run(rename, renamed, cancelled, allowed)
                 if renamed["state"] == "skipped":
                     raise StorageError(f"« {new.relative_to(destination)} » existe déjà.")
                 done.append((old, new))
@@ -497,11 +500,16 @@ class Tasks:
             left = [p for p in moved.rglob("*") if p.is_file()] if moved.is_dir() else []
             if moved.is_dir() and all(junk(p.name) for p in left):
                 with contextlib.suppress(StorageError):
-                    self.storage.trash(
+                    journal.leftover = self.storage.trash(
                         moved, "system", "Fichiers sans intérêt laissés par un rangement"
                     )
-        item.update(verified=True, final=str(landed), progress=1.0, undo=None,
-                    note=item.get("note") or "Rangé")  # fmt: skip
+        item.update(
+            verified=True,
+            final=str(landed),
+            progress=1.0,
+            undo=None if plan.get("resumed") else journal.receipt(),
+            note=item.get("note") or "Rangé",
+        )
         if clients:
             self.refresh(clients)
 
@@ -1129,6 +1137,9 @@ class Tasks:
         for path in (item["from"], item.get("final")):
             if path:
                 self._guard(Path(path), allowed)
+        if "ranger_steps" in action:
+            ranger_undo.reverse(self, action["ranger_steps"], actor, allowed)
+            return str(item["from"])
         if "identity" in action:
             current = Path(item["final"])
             if (
