@@ -325,7 +325,10 @@ class FileStorage:
                 "undoable": r["state"] == "done"
                 and (
                     (r["kind"] == "trash" and json.loads(r["undo"]).get("restore") in trashed)
-                    or (r["kind"] in {"move", "rename"} and "item" in json.loads(r["undo"]))
+                    or (
+                        r["kind"] in {"move", "rename", "ranger"}
+                        and "item" in json.loads(r["undo"])
+                    )
                 ),
                 "id": r["id"],
                 "kind": r["kind"],
@@ -477,6 +480,10 @@ class FileStorage:
             )
         self.finish(operation, "done")
         return self._item(self._row(identifier), self.retention_days())
+
+    def trash_identity(self, identifier: str) -> str:
+        """Verify the retained original while preparing or replaying a composite undo."""
+        return fingerprint(Path(self._row(identifier)["stored"]))
 
     def _row(self, identifier: str) -> sqlite3.Row:
         row = self._db.execute("SELECT * FROM trash WHERE id=?", (identifier,)).fetchone()
