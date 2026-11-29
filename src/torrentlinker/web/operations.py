@@ -1281,7 +1281,9 @@ class Operations:
             )
             report = run_queue(
                 self.setup.store,
-                self.setup.indexer(),
+                self.setup.tracker_indexer(request.tracker_id)
+                if request.tracker_id != "c411"
+                else self.setup.indexer(),
                 client,
                 self.setup.settings.indexer_categories,
                 stop,

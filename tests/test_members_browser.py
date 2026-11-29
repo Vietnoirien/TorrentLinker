@@ -521,11 +521,11 @@ def test_approver_accepts_a_request_and_sees_it_in_history(tmp_path):
         lea, Release("a" * 40, "Example.2025.1080p", 2 * 1024**3, "Example", "2025")
     )
     app.state.request_approval.send = lambda _hash: None
-    app.state.request_approval.release = lambda _hash: Release(
+    app.state.request_approval.release = lambda _hash, client_id="": Release(
         "a" * 40, "Example.2025.1080p", 2 * 1024**3, "Example", "2025"
     )
     app.state.request_approval.refresh = lambda _requests: None
-    app.state.request_approval.margin = lambda pending: {
+    app.state.request_approval.margin = lambda pending, client_id="": {
         "capacity": 20 * 1024**3,
         "downloading": 0,
         "pending": pending,

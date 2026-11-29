@@ -248,6 +248,7 @@ def _releases(
         found.append(
             {"hash": r["infohash"], "name": r["name"], "size": r["size"], "seeders": r["seeders"],
              "tracker": r["tracker"], "kind": kind, "episode": r["episode"],
+             "category": r.get("category"), "covers": r["seasons"],
              **(scorer(r) if scorer else {})}
         )  # fmt: skip
     return sorted(found, key=lambda x: (x["kind"], x["episode"], -x["seeders"]))
@@ -305,9 +306,22 @@ def preselect(
                 "integrale": True, "hashes": [integrale["infohash"]], "size": integrale["size"],
                 "per_season": {n: integrale for n in seasons},
             }  # fmt: skip
-    chosen = [p for p in packs.values() if p]
-    return {"integrale": False, "hashes": [p["infohash"] for p in chosen],
-            "size": sum(p["size"] for p in chosen), "per_season": packs}  # fmt: skip
+    for season in seasons:
+        if packs[season] is None:
+            packs[season] = best(
+                [
+                    r
+                    for r in entry["releases"]
+                    if r["pack"] == "complete" and (not r["seasons"] or season in r["seasons"])
+                ]
+            )
+    chosen = {p["infohash"]: p for p in packs.values() if p}
+    return {
+        "integrale": len(chosen) == 1 and next(iter(chosen.values()))["pack"] == "complete",
+        "hashes": list(chosen),
+        "size": sum(p["size"] for p in chosen.values()),
+        "per_season": packs,
+    }
 
 
 def quote(media: Any, client_id: str, identifier: str, seasons: list[int], actor: Any) -> dict:
@@ -346,8 +360,11 @@ def approver_choices(
     found = []
     for r in _releases(entry, season, scorer):
         if r["kind"] != "episode":
+            if not r["covers"]:
+                r["covers"] = sorted({*pending, season})
             found.append(r)
     return {
-        "releases": found, "preselected": pick["infohash"] if pick else "",
+        "catalogue": _card(entry, set(), count), "releases": found,
+        "preselected": pick["infohash"] if pick else "",
         "series_id": entry["id"], "season": season,
     }  # fmt: skip

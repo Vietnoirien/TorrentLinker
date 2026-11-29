@@ -228,3 +228,63 @@ def test_the_approver_can_choose_another_release_and_read_its_description(server
     # The description is read from the Indexer; with none reachable it says so.
     answer = browser.get(f"/api/requests/releases/{'a' * 40}/description").json()
     assert answer["unavailable"] is True and answer["text"] == ""
+
+
+def test_compare_release_preserves_unknowns_and_deduplicates_tracker_reservations():
+    from torrentlinker.request_catalogue import compare_release, reservations
+    from torrentlinker.zen import ZenClass, ZenProfile
+
+    profile = ZenProfile(zen_class=ZenClass.SWARM_KEEPER)
+    release = {"hash": "a" * 40, "size": 900, "tracker": "c411", "seeders": -1}
+    assert compare_release(release, profile)["torrent_note"] is None
+    assert compare_release({**release, "seeders": 0}, profile)["torrent_note"] is not None
+    other = {**release, "tracker": "tr4ker", "hash": "b" * 40}
+    assert compare_release(other, profile)["zen_assumptions"] is None
+
+    def row(i, release):
+        return {"id": i, "state": "pending", "releases": [release], "preselected": release["hash"]}
+
+    assert reservations([row("1", release), row("2", release), row("3", other)]) == [
+        {"hash": release["hash"], "size": 900, "tracker": "c411", "request_ids": ["1", "2"]},
+        {"hash": other["hash"], "size": 900, "tracker": "tr4ker", "request_ids": ["3"]},
+    ]
+
+
+def test_wish_search_uses_local_catalogue_and_checks_selected_disk(server, monkeypatch):
+    from types import SimpleNamespace
+
+    import torrentlinker.torrent_search as search
+
+    app, browser = server
+    login(browser)
+    monkeypatch.setattr(
+        search, "native_search", lambda *_: pytest.fail("unexpected tracker search")
+    )
+    choices = browser.get("/api/requests/releases", params={"q": "Dune"}).json()["releases"]
+    assert {r["tracker"] for r in choices} == {"c411", "tr4ker"}
+    assert all(r["catalogue"]["title"] == "Dune" for r in choices)
+    [release] = [r for r in choices if r["tracker"] == "tr4ker"]
+    assert release["estimated_zen_per_day"] is None
+    wish = app.state.requests.wish(OWNER, "Dune")
+    path = f"/api/requests/{wish['id']}/resolve"
+    assert browser.post(path, json={}).status_code == 409
+    operations = app.state.agent_service.for_client("default")
+    folder = "/configured"
+    monkeypatch.setattr(app.state.agent_service, "for_client", lambda _: operations)
+    monkeypatch.setattr(operations, "download_destinations", lambda: {folder})
+    monkeypatch.setattr(operations.setup, "configure_download_folder", lambda _: {})
+    disk = {"id": "disk", "stale": False, "available_bytes": release["size"] - 1}
+    app.state.request_storage = SimpleNamespace(
+        snapshot=lambda *_: {
+            "disks": [disk],
+            "destinations": [{"local_path": folder, "disk_id": "disk", "verified": True}],
+        }
+    )
+    sent = []
+    monkeypatch.setattr(app.state.request_approval, "send", lambda *args: sent.append(args))
+    body = {"infohash": release["hash"], "destination": folder}
+    assert browser.post(path, json=body).status_code == 409
+    assert app.state.requests.get(wish["id"])["state"] == "pending"
+    disk["available_bytes"] += 1
+    assert browser.post(path, json=body).json()["state"] == "sent"
+    assert sent == [(release["hash"], "default", folder)]

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from torrentlinker.accounts import OWNER_ACTOR, PICKING, Actor, Permission
 from torrentlinker.member_requests import CapReached, FilmAsk, Requests
 from torrentlinker.request_approval import RequestApproval
+from torrentlinker.request_catalogue import catalogue_card, compare_release, reservations
 from torrentlinker.web.permissions import Audience, needs
 
 NOT_FOUND = "This Request no longer exists."
@@ -40,6 +41,9 @@ class Wish(BaseModel):
 
 
 class Answer(BaseModel):
+    covered_request_ids: list[str] | None = Field(default=None, max_length=500)
+    client_id: str = Field(default="", max_length=128)
+    destination: str = Field(default="", max_length=4096)
     infohash: str = Field(default="", pattern="^([0-9a-fA-F]{40})?$")
     note: str = Field(default="", max_length=500)
 
@@ -116,15 +120,20 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                 raise HTTPException(409, "None of these seasons can be asked for.")
             app.state.series_follows.follow(found.account, body.series)
             return {"requests": []}
-        each = -(-asked["size"] // len(asked["seasons"]))  # an Intégrale's size is split
+        from collections import Counter
+
         entry = next(e for e in media.series_index() if e["id"] == body.series)
         packs = view.preselect(
             entry, asked["seasons"], media.series_score(client), media.series_order(client),
             len(panel["seasons"]),
         )["per_season"]  # fmt: skip
+        shares = Counter(pack["infohash"] for pack in packs.values() if pack)
         made, failed = [], ""
         for n in asked["seasons"]:
-            size = each if asked["integrale"] else int(packs[n]["size"])
+            pack = packs[n]
+            if not pack:
+                continue
+            size = -(-pack["size"] // shares[pack["infohash"]])
             try:
                 made.append(
                     requests.ask_film(
@@ -254,12 +263,21 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
 
+    def target(value: str) -> str:
+        client = value or approval.client_id
+        try:
+            media.setup(client)
+        except (ValueError, KeyError) as error:
+            raise HTTPException(400, "Unknown or disabled Torrent Client.") from error
+        return client
+
     @app.get("/api/requests/review")
     @needs(Permission.APPROVE)
-    def review() -> dict:
+    def review(client_id: str = "") -> dict:
         approval.refresh(requests)
         rows = requests.review()
-        client = approval.client_id
+        client = target(client_id)
+        profile = media.setup(client).settings.zen
         for row in rows:
             row["score"] = None
             row["releases"] = []
@@ -278,6 +296,16 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                     media.series_order(client),
                 )  # fmt: skip
                 if found:
+                    found["catalogue"] = catalogue_card(found["catalogue"], client)
+                    for release in found["releases"]:
+                        release["covered_request_ids"] = [
+                            r["id"]
+                            for r in rows
+                            if r["state"] == "pending"
+                            and (key := view.split_key(r["film"]))
+                            and key[0] == found["series_id"]
+                            and key[1] in release["covers"]
+                        ]
                     row.update(
                         found, below_threshold=False, in_library=False, film_id=found["series_id"]
                     )
@@ -290,6 +318,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                 except KeyError:
                     film = None
                 if film:
+                    row["catalogue"] = catalogue_card(film, client)
                     row["releases"] = film["releases"]
                     row["preselected"] = film["tracker"]["hash"]
                     row["below_threshold"] = film["below_threshold"]
@@ -304,18 +333,29 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                         row["chosen_size"] or row["size"],
                         entry.get("facts") or {},
                     ).get("score")
+                    if not any(r["hash"] == row["infohash"] for r in row["releases"]):
+                        row["releases"].append({**entry["release"], "score": row["score"]})
                 except ValueError:
                     pass
+            row["artwork_url"] = (row.get("catalogue") or {}).get("artwork_url", "")
+            row["releases"] = [compare_release(r, profile) for r in row["releases"]]
+        reserved = reservations(rows)
+        margin = approval.margin(sum(r["size"] for r in reserved if r["tracker"] == "c411"), client)
+        downloading = {r["hash"] for r in margin.get("transfers", []) if r["client_id"] == client}
+        margin["pending"] = sum(
+            r["size"] for r in reserved if r["tracker"] == "c411" and r["hash"] not in downloading
+        )
+        margin["reservations"] = reserved
         return {
             "requests": rows,
             "members": requests.review_members(),
-            "margin": approval.margin(sum(r["size"] or 0 for r in rows if r["state"] == "pending")),
+            "margin": margin,
         }
 
     @app.get("/api/requests/releases")
     @needs(Permission.APPROVE)
-    def releases(q: str = "") -> dict:
-        return {"releases": approval.choices(q[:200])}
+    def releases(q: str = "", client_id: str = "") -> dict:
+        return {"releases": approval.choices(q[:200], target(client_id))}
 
     @app.get("/api/requests/releases/{infohash}/description")
     @needs(Permission.APPROVE)
@@ -336,45 +376,101 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             return {"text": "", "unavailable": True}  # tr4ker's, or the Indexer not answering
         return {"text": re.sub(r"\s+", " ", text).strip()[:4000], "unavailable": False}
 
-    def preselected(identifier: str) -> str:
-        """The film's best release now, for an acceptance that chose none."""
-        row = requests.get(identifier)
-        if not row["film"] or row["infohash"]:
-            return ""
-        client = approval.client_id
-        from torrentlinker import tracker_series_view as view
-
-        if view.split_key(row["film"]):
-            siblings = [
-                p[1]
-                for r in requests.review(group=False)
-                if r["state"] == "pending"
-                and (p := view.split_key(r["film"]))
-                and p[0] == view.split_key(row["film"])[0]  # type: ignore[index]
-            ]
-            found = view.approver_choices(
-                media, client, row["film"], siblings, media.series_score(client),
-                media.series_order(client),
-            )  # fmt: skip
-            if not found or not found["preselected"]:
-                raise ValueError("This season has no pack now. Refuse it or wait.")
-            return str(found["preselected"])
-        try:
-            found = media.tracker_film_detail(client, media.setup(client), OWNER_ACTOR, row["film"])
-        except KeyError:
-            raise ValueError("This film has no seeded release now. Refuse it or wait.") from None
-        return str(found["tracker"]["hash"])
-
     def answer(identifier: str, body: Answer, request: Request, action: str) -> dict:
         try:
+            from torrentlinker import tracker_series_view as view
+
+            old = requests.get(identifier)
+            saved_client, saved_dest = requests.send_target(identifier)
+            if action == "retry" and (
+                body.client_id
+                and saved_client
+                and body.client_id != saved_client
+                or body.destination
+                and saved_dest
+                and body.destination != saved_dest
+                or body.infohash
+                and body.infohash.lower() != old["infohash"]
+            ):
+                raise ValueError("Retry this send with its original release and destination.")
+            client = target(saved_client or body.client_id)
+            destination = saved_dest or body.destination
             infohash = body.infohash.lower()
-            if not infohash and action == "accept":
-                infohash = preselected(identifier)
-            release = approval.release(infohash) if infohash else None
+            covered = ()
+            if action == "accept" and (series := view.split_key(old["film"])):
+                siblings = {
+                    r["id"]: key[1]
+                    for r in requests.review()
+                    if r["state"] == "pending"
+                    and (key := view.split_key(r["film"]))
+                    and key[0] == series[0]
+                }
+                found = view.approver_choices(
+                    media,
+                    client,
+                    old["film"],
+                    list(siblings.values()),
+                    media.series_score(client),
+                    media.series_order(client),
+                )
+                if not found:
+                    raise ValueError("This series is no longer in the catalogue.")
+                infohash = infohash or found["preselected"]
+                choice = next((r for r in found["releases"] if r["hash"] == infohash), None)
+                if not choice:
+                    raise ValueError("Choose a pack covering the requested season.")
+                covered = tuple(
+                    key for key, season in siblings.items() if season in choice["covers"]
+                )
+                if body.covered_request_ids is not None and set(body.covered_request_ids) != set(
+                    covered
+                ):
+                    raise ValueError("The covered seasons changed. Review the release again.")
+            elif action == "accept" and old["film"] and (not old["infohash"] or infohash):
+                film = media.tracker_film_detail(
+                    client, media.setup(client), OWNER_ACTOR, old["film"]
+                )
+                infohash = infohash or film["tracker"]["hash"]
+                if not any(r["hash"] == infohash for r in film["releases"]):
+                    raise ValueError("Choose a release of the requested film.")
+            release = (
+                approval.release(infohash, client) if infohash and action == "accept" else None
+            )
+            if destination and action == "accept":
+                operations = media.agent.for_client(client)
+                if destination not in operations.download_destinations():
+                    raise ValueError("Choose a configured Download Folder on the selected client.")
+                operations.setup.configure_download_folder(destination)
+                storage = getattr(app.state, "request_storage", None)
+                if storage is None:
+                    raise ValueError("The selected destination's capacity is unavailable.")
+                entry = media.tracker_entry(client, infohash or old["infohash"])["release"]
+                snapshot = storage.snapshot(client, entry.get("category"))
+                option = next(
+                    (d for d in snapshot["destinations"] if d["local_path"] == destination), None
+                )
+                disk = next(
+                    (d for d in snapshot["disks"] if option and d["id"] == option["disk_id"]), None
+                )
+                if (
+                    not option
+                    or not option["verified"]
+                    or not disk
+                    or disk["stale"]
+                    or disk["available_bytes"] is None
+                ):
+                    raise ValueError(
+                        "The selected destination has no current verified measurement."
+                    )
+                if disk["available_bytes"] < entry["size"]:
+                    raise ValueError("The release exceeds the available space on this destination.")
             row = requests.answer(
                 identifier,
                 actor(request).account,
                 release=release,
+                covered_ids=covered,
+                client_id=client,
+                destination=destination,
                 note=body.note,
                 retry=action == "retry",
                 refuse=action == "refuse",
@@ -385,7 +481,10 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             raise HTTPException(409, str(error)) from error
         if action != "refuse":
             try:
-                approval.send(row["infohash"])
+                if client == approval.client_id and not destination:
+                    approval.send(row["infohash"])
+                else:
+                    approval.send(row["infohash"], client, destination)
             except Exception:
                 # Provider errors can contain URLs, credentials or local paths. Keep those
                 # out of the Request seen by a Member, including the shared timeline.
@@ -418,12 +517,18 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
 
     @app.get("/api/requests/artwork/{infohash}")
     @needs(Permission.APPROVE)
-    def artwork(infohash: str) -> FileResponse:
-        if len(infohash) != 40 or any(c not in "0123456789abcdef" for c in infohash):
-            raise HTTPException(404, "Artwork unavailable.")
+    def artwork(infohash: str, client_id: str = "") -> FileResponse:
+        import re
+
+        client = target(client_id)
         try:
-            path = media.tracker_artwork(approval.client_id, infohash)
-        except (ValueError, OSError):
+            if re.fullmatch(r"(film-|tseries-)[a-z]+-[a-f0-9]{1,40}", infohash):
+                path = media.artwork_variant(client, infohash, "grid")
+            elif re.fullmatch(r"[a-f0-9]{40}", infohash):
+                path = media.tracker_artwork(client, infohash)
+            else:
+                path = None
+        except (KeyError, ValueError, OSError):
             path = None
         if path is None or not path.is_file():
             raise HTTPException(404, "Artwork unavailable.")
