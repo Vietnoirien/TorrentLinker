@@ -233,3 +233,69 @@ def test_web_opens_both_populated_tracker_grids(tmp_path, monkeypatch):
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_owner_sees_enriched_film_and_series_credits(tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+
+    from torrentlinker.store import CatalogueRow
+
+    def seed(media):
+        setup = media.setup("default")
+        movie = CatalogueRow("a" * 40, "Dune.2021.1080p", 1000, 4, 2030, "", "", 0, root=1)
+        series = CatalogueRow(
+            "b" * 40, "Severance.2022.S01.1080p", 2000, 5, 5000, "", "", 0, root=1
+        )
+        metadata = {
+            movie.infohash: {
+                "media": {
+                    "kind": "movie",
+                    "title": "Dune",
+                    "year": 2021,
+                    "directors": ["Film Director"],
+                    "cast": ["Film Actor"],
+                    "rating": 8.2,
+                }
+            },
+            series.infohash: {
+                "media": {
+                    "kind": "tv",
+                    "title": "Severance",
+                    "year": 2022,
+                    "cast": ["Series Actor"],
+                }
+            },
+        }
+        setup.store.save_catalogue([movie, series], metadata=metadata)
+        media.films_sync("default", setup)
+        media.series_sync("default", setup)
+        media._films_stamp("films-run:default")
+        media._series_stamp("series-run:default")
+
+    server, thread, base = serve(tmp_path, "en", seed)
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(locale="en-US")
+            page.goto(base)
+            page.locator("#login-password").fill("test-password-long")
+            page.locator("#login-form button.primary").click()
+            page.locator("#workspace").wait_for(state="visible")
+            page.goto(base + "#/media/video/tracker")
+            frame = page.frame_locator("#media-frame")
+            frame.locator(".media-row-card", has_text="Dune").first.click()
+            feature = frame.locator("#media-feature")
+            for credit in (
+                "Director · Film Director",
+                "Cast · Film Actor",
+                "Audience score · 8.2/10",
+            ):
+                expect(feature.get_by_text(credit, exact=True)).to_be_visible()
+            frame.locator('[data-media-view="series"]').click()
+            frame.locator(".media-row-card", has_text="Severance").first.click()
+            expect(feature.get_by_text("Cast · Series Actor", exact=True)).to_be_visible()
+            expect(feature.get_by_text("Audience score", exact=False)).to_have_count(0)
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
