@@ -191,6 +191,29 @@ class RemotePath:
         a, b = self.stat(), other.stat()
         return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
+    def disk_usage(self):
+        from hashlib import sha256
+
+        from torrentlinker.disk_report import Usage
+
+        async def run():
+            sftp, mapped = await self.access.check_path(self.identifier, str(self))
+            if not await sftp.isdir(mapped):
+                raise ValueError("Remote destination is not a directory")
+            try:
+                vfs = await sftp.statvfs(mapped)
+            except asyncssh.SFTPOpUnsupported:
+                raise ValueError("The server does not report available space") from None
+            host_key = self.access.profiles[self.identifier]["host_key"]
+            device = sha256(f"{host_key}:{vfs.fsid}".encode()).hexdigest()[:32]
+            return f"sftp-{device}", Usage(
+                vfs.blocks * vfs.frsize,
+                (vfs.blocks - vfs.bfree) * vfs.frsize,
+                vfs.bavail * vfs.frsize,
+            )
+
+        return self.access.call(run())
+
     def free_space(self):
         async def run():
             sftp, mapped = await self.access.check_path(self.identifier, str(self))

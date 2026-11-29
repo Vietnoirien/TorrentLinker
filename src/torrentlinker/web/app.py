@@ -766,6 +766,9 @@ def create_app(
 
         follows = app.state.series_follows = SeriesFollows(requests, agent_service.media)
         agent_service.media.series_followed = follows.tick
+        from torrentlinker.web.request_storage import request_storage_routes
+
+        request_storage_routes(app, service, agent_service.torrents_workspace)
         request_routes(app, requests, agent_service.media, household_asks)
         from torrentlinker.web.member_workspace import member_workspace_routes
 
