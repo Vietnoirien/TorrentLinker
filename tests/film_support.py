@@ -52,3 +52,14 @@ def seed_index(media, films, releases, poster=True):
     # The seeded index is as fresh as a run just made: no job reads the Catalogues over it.
     media._films_stamp("films-sync:default")
     media._films_changed()
+
+
+def request_storage_snapshot(client_id, category=None, destination_id=""):
+    """Known storage for request tests whose client send is replaced with a receipt."""
+    return {
+        "selected_id": "films",
+        "destinations": [
+            {"id": "films", "local_path": "/films", "disk_id": "disk", "verified": True}
+        ],
+        "disks": [{"id": "disk", "available_bytes": 10**12, "stale": False}],
+    }

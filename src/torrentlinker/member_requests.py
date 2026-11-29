@@ -372,7 +372,11 @@ class Requests:
         self.expire()
         with self.lock:
             rows = self.db.execute(
-                "SELECT * FROM requests ORDER BY created DESC LIMIT 500"
+                "SELECT * FROM requests WHERE state IN "
+                "('pending','send_failed','accepted','sent','downloading') "
+                "OR id IN (SELECT id FROM requests WHERE state NOT IN "
+                "('pending','send_failed','accepted','sent','downloading') "
+                "ORDER BY created DESC LIMIT 500) ORDER BY created DESC"
             ).fetchall()
             entries: dict[tuple, dict] = {}
             for row in rows:

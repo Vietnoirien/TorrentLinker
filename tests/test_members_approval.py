@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from tests.film_support import request_storage_snapshot
 from tests.test_members_requests import server as requests_server
 from tests.test_members_signin import PASSWORD, member
 from tests.test_web_jobs import login
@@ -70,7 +71,10 @@ def test_approval_permissions_failure_and_retry(server, monkeypatch):
     login(browser)
     sent = []
 
-    def fail(infohash):
+    app.state.request_storage.snapshot = request_storage_snapshot
+    monkeypatch.setattr(app.state.request_approval, "receipt", lambda *_: False)
+
+    def fail(infohash, *_):
         sent.append(infohash)
         raise ValueError("https://secret:password@tracker/private")
 
@@ -80,7 +84,9 @@ def test_approval_permissions_failure_and_retry(server, monkeypatch):
     assert result.json()["state"] == "send_failed"
     assert "secret" not in result.text
     assert browser.post(path + "/accept", json={}).status_code == 409
-    monkeypatch.setattr(app.state.request_approval, "send", lambda infohash: sent.append(infohash))
+    monkeypatch.setattr(
+        app.state.request_approval, "send", lambda infohash, *_: sent.append(infohash)
+    )
     result = browser.post(path + "/retry", json={})
     assert result.json()["state"] == "sent"
     assert sent == [RELEASE.infohash, RELEASE.infohash]
@@ -96,7 +102,9 @@ def test_client_handoff_requires_receipt(monkeypatch, confirmed):
 
     sent = []
     client = SimpleNamespace(torrents=lambda **kwargs: [])
-    setup = SimpleNamespace(client=lambda: client, store=object())
+    setup = SimpleNamespace(
+        client=lambda: client, store=object(), settings=SimpleNamespace(path_mappings=[])
+    )
     operations = SimpleNamespace(
         run=lambda request, stop, progress: {
             "rows": [{"hash": RELEASE.infohash, "outcome": "sent" if confirmed else "failed"}]
@@ -120,7 +128,7 @@ def test_client_handoff_requires_receipt(monkeypatch, confirmed):
         with pytest.raises(ValueError, match="did not confirm"):
             approval.send(RELEASE.infohash)
     assert sent == [RELEASE.infohash]
-    client.torrents = lambda **kwargs: [SimpleNamespace(hash=RELEASE.infohash)]
+    client.torrents = lambda **kwargs: [SimpleNamespace(hash=RELEASE.infohash, save_path="/films")]
     approval.send(RELEASE.infohash)
     assert sent == [RELEASE.infohash]  # Retry detects a previous successful send.
 
@@ -265,3 +273,40 @@ def test_c411_margin_across_clients_distinguishes_unknown_and_zero():
     assert approval.margin(0)["downloading"] is None
     del rows["a"]
     assert approval.margin(0)["unavailable_clients"] == ["a"]
+
+
+def test_client_receipt_requires_same_mapped_folder():
+    from types import SimpleNamespace
+
+    from torrentlinker.domain import PathMapping
+    from torrentlinker.request_approval import RequestApproval
+
+    torrent = SimpleNamespace(hash=RELEASE.infohash, save_path="/remote/films")
+    setup = SimpleNamespace(
+        settings=SimpleNamespace(path_mappings=[PathMapping("/mnt", "/remote")]),
+        client=lambda: SimpleNamespace(torrents=lambda **_: [torrent]),
+    )
+    approval = RequestApproval(SimpleNamespace(setup=lambda _: setup))
+    assert approval.receipt("a", RELEASE.infohash, "/mnt/films")
+    with pytest.raises(ValueError, match="different Download Folder"):
+        approval.receipt("a", RELEASE.infohash, "/mnt/new")
+
+
+def test_legacy_failed_send_recovers_its_client_receipt_before_measuring_disk(server, monkeypatch):
+    app, browser = server
+    login(browser)
+    requests = app.state.requests
+    row = requests.ask("owner", RELEASE)
+    requests.answer(row["id"], "owner", release=RELEASE)
+    requests.recover_sends()
+    assert requests.send_target(row["id"]) == ("", "")
+    monkeypatch.setattr(app.state.request_approval, "received_folder", lambda *_: "/old")
+    monkeypatch.setattr(
+        app.state.request_approval, "send", lambda *_: pytest.fail("duplicate send")
+    )
+    monkeypatch.setattr(
+        app.state.request_storage, "snapshot", lambda *_: pytest.fail("already present")
+    )
+    retry = browser.post(f"/api/requests/{row['id']}/retry", json={})
+    assert retry.status_code == 200 and retry.json()["state"] == "sent"
+    assert requests.send_target(row["id"]) == ("default", "/old")

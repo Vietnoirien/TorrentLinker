@@ -268,6 +268,8 @@ def preselect(
     scorer: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     order: list[str] | None = None,
     season_count: int = 0,
+    *,
+    quote_only: bool = False,
 ) -> dict[str, Any]:
     """What the Approver gets pre-selected for these asked seasons: the best season pack of
     each (ReleaseScore, then Tracker order, then seeders: ADR-0025), or an Intégrale instead when
@@ -306,15 +308,17 @@ def preselect(
                 "integrale": True, "hashes": [integrale["infohash"]], "size": integrale["size"],
                 "per_season": {n: integrale for n in seasons},
             }  # fmt: skip
-    for season in seasons:
-        if packs[season] is None:
-            packs[season] = best(
-                [
-                    r
-                    for r in entry["releases"]
-                    if r["pack"] == "complete" and (not r["seasons"] or season in r["seasons"])
-                ]
-            )
+    # A manual-only pack still needs a byte quote when the member asks.
+    if quote_only:
+        for season in seasons:
+            if packs[season] is None:
+                packs[season] = best(
+                    [
+                        r
+                        for r in entry["releases"]
+                        if r["pack"] == "complete" and (not r["seasons"] or season in r["seasons"])
+                    ]
+                )
     chosen = {p["infohash"]: p for p in packs.values() if p}
     return {
         "integrale": len(chosen) == 1 and next(iter(chosen.values()))["pack"] == "complete",
@@ -331,7 +335,9 @@ def quote(media: Any, client_id: str, identifier: str, seasons: list[int], actor
     askable = {s["n"] for s in panel["seasons"] if s["askable"]}
     chosen = sorted(set(seasons) & askable)
     scorer = media.series_score(client_id)
-    found = preselect(entry, chosen, scorer, media.series_order(client_id), len(panel["seasons"]))
+    found = preselect(
+        entry, chosen, scorer, media.series_order(client_id), len(panel["seasons"]), quote_only=True
+    )
     return {"seasons": chosen, "size": found["size"], "integrale": found["integrale"]}
 
 

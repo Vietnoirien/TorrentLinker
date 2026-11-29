@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from tests.film_support import seed_index
+from tests.film_support import request_storage_snapshot, seed_index
 from tests.shell_support import shell_navigate
 from tests.test_web_plan_execution import prepared
 from torrentlinker.web.app import create_app
@@ -520,7 +520,8 @@ def test_approver_accepts_a_request_and_sees_it_in_history(tmp_path):
     app.state.requests.ask(
         lea, Release("a" * 40, "Example.2025.1080p", 2 * 1024**3, "Example", "2025")
     )
-    app.state.request_approval.send = lambda _hash: None
+    app.state.request_storage.snapshot = request_storage_snapshot
+    app.state.request_approval.send = lambda *_: None
     app.state.request_approval.release = lambda _hash, client_id="": Release(
         "a" * 40, "Example.2025.1080p", 2 * 1024**3, "Example", "2025"
     )
