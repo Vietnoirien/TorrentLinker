@@ -208,12 +208,15 @@ window.dispatchEvent(new MessageEvent('message', {
             page.set_viewport_size({"width": 390, "height": 844})
             expect(panel.locator("#columns")).to_be_visible()
             # On a phone the sidebar opens over the page at full height; a tap beside it closes it.
+            # The resize handler closes the desktop sidebar before the drawer can be opened.
+            expect(page.locator("#navigation-toggle")).to_have_attribute("aria-expanded", "false")
             shell_open_navigation(page)
-            page.wait_for_function(
-                "Math.abs(document.querySelector('#shell-navigation-frame')"
-                ".getBoundingClientRect().height - innerHeight) < 2"
-            )
+            frame = page.locator("#shell-navigation-frame")
+            expect(frame).to_be_visible()
+            box = frame.bounding_box()
+            assert box is not None and abs(box["height"] - 844) < 2
             shell_close_drawer(page)
+            expect(page.locator("#navigation-backdrop")).to_be_hidden()
             page.locator("#torrents-frame").scroll_into_view_if_needed()
             if folder := os.getenv("TL_TORRENTS_SCREENSHOTS"):
                 Path(folder).mkdir(parents=True, exist_ok=True)
