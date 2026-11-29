@@ -216,12 +216,25 @@ const entryOf = (path) => S.panes.map((p) => p.entries.find((e) => `${p.path}/${
 function seedNotes(f, paths, crossing) {
   const seeded = paths.map((p) => entryOf(p)).filter((e) => e?.seed);
   if (!seeded.length) return "";
-  const clients = [...new Set(seeded.map((e) => e.seed.client))].join(", ");
+  const affected = new Map();
+  for (const entry of seeded) {
+    for (const torrent of entry.seeds || [entry.seed]) {
+      affected.set(JSON.stringify([torrent.client_id, torrent.hash]), torrent);
+    }
+  }
+  const torrents = [...affected.values()];
+  const clients = [...new Set(torrents.map((t) => t.client))].join(", ");
   const bytes = seeded.reduce((a, e) => a + (e.size || 0), 0);
   const speed = 150e6;
-  const many = seeded.find((e) => e.seeds);
-  const list = many ? many.seeds.map((t) => `${t.name} (${t.client})`).join("\n") : "";
-  const row = (cls, line, en, french) => `<div class="note ${cls} row">${many ? `${many.seeds.length} ${say("torrents", "torrents")} · ` : ""}${line} ${tip(en + (many ? `\n\nTorrents concerned:\n${list}\nThe data moves once; each other torrent is re-pointed and rechecked, through its Link Folder if its names differ.` : ""), french + (many ? `\n\nTorrents concernés :\n${list}\nLes données bougent une seule fois ; chaque autre torrent est re-pointé et revérifié, par son Dossier de liens si ses noms diffèrent.` : ""), say("Details", "Détails"))}</div>`;
+  const list = torrents.map((t) => `${t.name} (${t.client})`).join("\n");
+  const repoint = (f === "move" || f === "rename") && seeded.some((e) => e.seeds?.length > 1);
+  const row = (cls, line, en, french) => {
+    const details = say(
+      `${en}\n\nTorrents concerned:\n${list}${repoint ? "\nFor each shared file, the data moves once. The other torrents are re-pointed and rechecked, using their Link Folder if their names differ." : ""}`,
+      `${french}\n\nTorrents concernés :\n${list}${repoint ? "\nChaque fichier partagé est déplacé une seule fois. Les autres torrents sont re-pointés et revérifiés, via leur Dossier de liens si leurs noms diffèrent." : ""}`,
+    );
+    return `<div class="note ${cls} row">${torrents.length} ${torrents.length === 1 ? "torrent" : "torrents"} · ${line} ${TLInfo.html(details, say("Details", "Détails"))}</div>`;
+  };
   if (f === "trash") return row("warn", say(`${seeded.length} shared (${esc(clients)}): leaves the client`, `${seeded.length} en partage (${esc(clients)}) : retiré du client`), "The torrent leaves the client without its data, as with Replace. To keep it, restore it from the trash, then point it again.", "Le torrent est retiré du client sans ses données, comme pour « Remplacer ». Pour le garder, restaurez-le depuis la corbeille puis re-pointez-le.");
   if (f === "rename") return row("", say(`Shared in <b>${esc(clients)}</b>: renamed in the client too`, `En partage dans <b>${esc(clients)}</b> : renommé aussi dans le client`), "The name is changed in the client (the torrent's path), not only on the disk.", "Le nom est changé dans le client (chemin du torrent), pas seulement sur le disque.");
   if (f === "copy") return row("", say(`Shared in <b>${esc(clients)}</b>: the copy is not shared`, `En partage dans <b>${esc(clients)}</b> : la copie n'est pas partagée`), "The torrent stays in place and keeps sharing the original.", "Le torrent reste en place et continue de partager l'original.");
@@ -234,7 +247,7 @@ function operate(f, drop) {
   const from = drop ? drop.from : picked(), here = S.panes[S.active], there = drop ? { path: drop.to } : S.panes[1 - S.active];
   const list = from.map((p) => `<div class="dlg-item"><span>${esc(name(p))}</span></div>`).join("");
   if (f === "mkdir") return ask(`<h2>${say("New folder", "Nouveau dossier")}</h2><input type="text" placeholder="${say("Name", "Nom")}" style="width:100%">`, ({ text }) => text && submit("mkdir", [{ from: `${here.path}/${text}` }]));
-  if (f === "rename") return ask(`<h2>${say("Rename", "Renommer")}</h2><input type="text" value="${esc(name(from[0]))}" style="width:100%">${seedNotes("rename", from)}`, ({ text }) => text && submit("rename", [{ from: from[0], to: `${here.path}/${text}` }]));
+  if (f === "rename") return ask(`<h2>${say("Rename", "Renommer")}</h2><input type="text" value="${esc(name(from[0]))}" style="width:100%">${seedNotes("rename", from.slice(0, 1))}`, ({ text }) => text && submit("rename", [{ from: from[0], to: `${here.path}/${text}` }]));
   if (f === "trash") return ask(`<h2>${say("Move to the trash", "Mettre à la corbeille")}</h2><p class="row">${from.length} ${say("item(s)", "élément(s)")} ${tip("Nothing is deleted: each disk's trash keeps it for the retention delay and you can restore it.", "Rien n'est supprimé : la corbeille de chaque disque le garde pendant le délai de conservation et vous pouvez le restaurer.", say("Details", "Détails"))}</p><div class="dlg-list">${list}</div>${seedNotes("trash", from)}`, () => submit("trash", from.map((x) => ({ from: x }))));
   if (!there.path) return TLToast.show(say("Open a destination in the other pane first.", "Ouvrez d'abord une destination dans l'autre panneau."), "bad");
   const crossing = rootOf(here.path) !== rootOf(there.path);

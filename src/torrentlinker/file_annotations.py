@@ -84,10 +84,11 @@ def annotate(
         related = [info for top, info in seeds if _related(path, top)]
         if related:
             entry["seed"] = related[0]
-            if len({i["hash"] for i in related}) > 1:  # the confirmation lists each of them
+            torrents = {(i["client_id"], i["hash"]): i for i in related}
+            if len(torrents) > 1:
                 entry["seeds"] = [
-                    {"client": i["client"], "name": i["name"]}
-                    for i in {i["hash"]: i for i in related}.values()
+                    {key: info[key] for key in ("client_id", "hash", "client", "name")}
+                    for info in torrents.values()
                 ]
         inside = [f for f in films if Path(f["path"]).is_relative_to(path)]
         if inside and (not entry["dir"] or len(inside) == 1 or _one_film(inside)):
