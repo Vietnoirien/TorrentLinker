@@ -47,6 +47,8 @@ from torrentlinker.organisation import (
     fill,
     template_error,
 )
+from torrentlinker.reseed_links import plain_path, relative_path, source_identity
+from torrentlinker.storage_moves import refusal
 
 logger = logging.getLogger(__name__)
 SPEED = 150e6  # bytes per second of a copy to another disk, for the estimate
@@ -773,6 +775,7 @@ class Board:
         examples: dict[str, list[dict[str, str]]] = {"film": [], "series": []}
         review = 0
         known = set(self.provenances()) | {lib["path"] for lib in self.libraries()}
+        seed_index = SeedIndex(self.seeds())
         for prov in paths:
             if prov not in known:
                 raise StorageError("This folder is not a provenance.")
@@ -787,8 +790,9 @@ class Board:
                     unrouted[key] = unrouted.get(key, 0) + 1
                     continue
                 example_needed = len(examples[item.kind]) < (3 if item.kind == "film" else 1)
-                plan = self.plan_item(item, lib["path"]) if item.torrents or example_needed else {}
-                why, links = self._seed_plan(item, plan)
+                plan = self.plan_item(item, lib["path"])
+                members = self._plan_members(item, plan, seed_index)
+                why, links = self._seed_plan(item, plan, members)
                 if why or plan.get("error"):
                     blocked.append({"name": item.name, "reason": why or plan["error"]})
                     continue
@@ -801,10 +805,10 @@ class Board:
                 total["bytes"] += item.size
                 if self._card_of(cards, item.path) != self._card_of(cards, lib["path"]):
                     total["crossing"] += item.size
-                total["torrents"].update((t["client_id"], t["hash"]) for t in item.torrents)
+                total["torrents"].update((t["client_id"], t["hash"]) for t in members)
                 total["liens"] += len(links)
                 link_roots.update(links)
-                total["cross"] += 1 if len(item.torrents) > 1 else 0
+                total["cross"] += 1 if len(members) > 1 else 0
                 if found["routed"]:
                     key3 = (prov, item.kind, lib["path"])
                     routed[key3] = routed.get(key3, 0) + 1
@@ -828,60 +832,117 @@ class Board:
             "link_root": ", ".join(sorted(link_roots)),
         }  # fmt: skip
 
-    def _seed_plan(self, item: Item, plan: dict[str, Any]) -> tuple[str, list[str]]:
-        """Check the client operations and identify Link Folder paths needed by this plan."""
-        if any(t.get("linked") for t in item.torrents):
+    def _plan_members(self, item: Item, plan: dict, index: SeedIndex) -> list[dict]:
+        """Include torrents sharing a loose subtitle that will follow a standalone video."""
+        top = Path(item.path)
+        members = {(t["client_id"], t["hash"]): t for t in index.under(item.path)}
+        for step in plan.get("renames", []):
+            if not Path(step["from"]).is_relative_to(top):
+                for info in index.under(step["from"]):
+                    members[info["client_id"], info["hash"]] = info
+        return list(members.values())
+
+    def _link_descriptor(self, top, plan, info, client, root):
+        """Validate every old torrent name against its physical source and proposed landing."""
+        link_root = plain_path(Path(root))
+        if not link_root.is_dir() or not os.access(link_root, os.W_OK | os.X_OK):
+            raise ValueError(f"Choose a writable Link Folder for {info['client']}.")
+        landed = Path(plan["dest"]) / Path(plan["new_top"]).name
+        if link_root.is_relative_to(top) or link_root.is_relative_to(landed):
+            raise ValueError("Choose a Link Folder outside the item being ranged.")
+        torrent = client.torrent(info["hash"], with_files=True)
+        if torrent is None or not torrent.files:
+            raise ValueError(f"{info['client']} did not provide the files of {info['name']}.")
+        if why := refusal(torrent):
+            raise ValueError(why)
+        save = plain_path(Path(torrent.save_path))
+        if save != Path(info["save_path"]) or torrent.progress < 1:
+            raise ValueError(f"{info['name']} changed in its Torrent Client. Refresh the plan.")
+        renames = {Path(step["from"]): Path(step["to"]) for step in plan["renames"]}
+        mapped = getattr(client, "client_path", str)
+        if not Path(mapped(str(link_root))).is_absolute():
+            raise ValueError("The client needs an absolute, compatible Link Folder path.")
+        names = set()
+        for name, size in torrent.files.items():
+            rel = relative_path(name)
+            if rel in names:
+                raise ValueError(f"Duplicate filename in {info['name']}: {name}")
+            names.add(rel)
+            old = save / rel
+            if old in renames:
+                final = Path(plan["dest"]) / renames[old].relative_to(top.parent)
+            elif old.is_relative_to(top):
+                final = landed / old.relative_to(top)
+            else:
+                raise ValueError(f"{info['name']} also uses files outside the Ranger selection.")
+            if source_identity(old)[2] != size:
+                raise ValueError(f"The file size changed for {old}.")
+            if not Path(mapped(str(final))).is_absolute():
+                raise ValueError("The client needs an absolute, compatible Link Folder target.")
+        return {
+            "client_id": info["client_id"], "hash": info["hash"], "save_path": str(save),
+            "link_root": str(link_root), "files": dict(torrent.files),
+        }  # fmt: skip
+
+    def _seed_plan(self, item: Item, plan: dict, members: list[dict]) -> tuple[str, list[str]]:
+        """Check native operations or describe the complete layouts required by a linked move."""
+        if any(t.get("linked") for t in members):
             return "This torrent already shares the file through a Link Folder.", []
-        if any(t.get("verifying") for t in item.torrents):
+        if any(t.get("verifying") for t in members):
             return "This torrent is being checked.", []
-        if any(t.get("complete") is False for t in item.torrents):
+        if any(t.get("complete") is False for t in members):
             return "Téléchargement en cours : il sera rangé une fois terminé.", []
-        if not item.torrents or plan.get("error"):
+        if not members or plan.get("error"):
             return "", []
         top, destination = Path(item.path), Path(plan["dest"])
         renames = plan["renames"]
         in_place = top.parent == destination
-        single_file_rename = (
-            len(item.torrents) == 1
+        clients = []
+        for info in members:
+            client = self.client_of(info["client_id"])
+            if client is None:
+                return f"{info['client']} is not reachable.", []
+            clients.append(client)
+        repoints = [callable(getattr(client, "repoint", None)) for client in clients]
+        single_rename = (
+            len(members) == 1
             and top.is_file()
             and in_place
             and len(renames) == 1
             and renames[0]["from"] == item.path
-            and not plan.get("duplicate")
             and not plan.get("merge")
         )
-        primary_save = Path(item.torrents[0]["save_path"])
-        links = []
-        for index, info in enumerate(item.torrents):
-            client = self.client_of(info["client_id"])
-            if client is None:
-                return f"{info['client']} is not reachable.", []
-            repoint_only = getattr(client, "repoint", None) is not None
-            needs_link = False
-            if repoint_only and renames:
-                if not single_file_rename:
-                    return f"{info['client']} cannot apply this multi-step rename.", []
-                needs_link = True
-            elif index:
-                # Tasks renames members of a folder through their native clients. A rename
-                # of a shared standalone file instead preserves each secondary's old name.
-                needs_link = (top.is_file() and bool(renames)) or (
-                    not in_place
-                    and (Path(info["save_path"]) != primary_save or primary_save != top.parent)
-                )
-            if needs_link:
-                root = self.link_root_of(info["client_id"])
-                if not root:
-                    return f"Dossier de liens requis : {info['name']} ({info['client']}).", []
-                torrent = client.torrent(info["hash"], with_files=True)
-                if torrent is None or not torrent.files:
-                    return f"{info['client']} did not provide the files of {info['name']}.", []
-                if repoint_only and (
-                    len(torrent.files) != 1
-                    or Path(info["save_path"]) / next(iter(torrent.files)) != top
-                ):
+        transaction = any(repoints) and (bool(renames) or plan.get("merge")) and not single_rename
+        if any(repoints) and plan.get("duplicate") and renames:
+            return "This shared duplicate requires a separate review.", []
+        if transaction and not all(repoints):
+            return "This rename mixes clients that move data with clients that use links.", []
+        primary_save = Path(members[0]["save_path"])
+        descriptors, links = [], []
+        for index, (info, client) in enumerate(zip(members, clients, strict=True)):
+            shares_native_location = Path(info["save_path"]) == primary_save == top.parent
+            secondary_link = index > 0 and (
+                (top.is_file() and renames) or (not in_place and not shares_native_location)
+            )
+            needs_link = transaction or (repoints[index] and renames) or secondary_link
+            if not needs_link:
+                continue
+            root = self.link_root_of(info["client_id"])
+            if not root:
+                return f"Dossier de liens requis : {info['name']} ({info['client']}).", []
+            try:
+                descriptor = self._link_descriptor(top, plan, info, client, root)
+            except (OSError, ValueError) as error:
+                return str(error), []
+            if repoints[index] and single_rename:
+                files = descriptor["files"]
+                if len(files) != 1 or Path(info["save_path"]) / next(iter(files)) != top:
                     return f"{info['client']} can only rename the whole single-file torrent.", []
-                links.extend([root] * len(torrent.files))
+            descriptors.append(descriptor)
+            links.extend([root] * len(descriptor["files"]))
+        if transaction:
+            plan["link_transaction"] = uuid.uuid4().hex
+            plan["link_clients"] = descriptors
         return "", links
 
     # -- Planning one item ---------------------------------------------------------------------
@@ -1048,7 +1109,8 @@ class Board:
         top = Path(entry["from"])
         if not os.path.lexists(top):
             return {"error": f"{top} n'existe plus."}
-        item = self._item_of(entry)
+        index = SeedIndex(self.seeds())
+        item = self._item_of(entry, index)
         if item is None:
             return {"error": f"{top.name} no longer holds a video."}
         if not item.recognised:
@@ -1064,14 +1126,15 @@ class Board:
                 return {"error": reasons.get(found["why"], "Pas de bibliothèque.")}
             library = found["lib"]["path"]
         plan = self.plan_item(item, library)
-        why, _ = self._seed_plan(item, plan)
+        members = self._plan_members(item, plan, index)
+        why, _ = self._seed_plan(item, plan, members)
         return {"error": why} if why else plan
 
-    def _item_of(self, entry: dict[str, Any]) -> Item | None:
+    def _item_of(self, entry: dict[str, Any], index: SeedIndex) -> Item | None:
         path = entry["from"]
         item = self._find(path)
         if item is not None:
-            item.torrents = SeedIndex(self.seeds()).under(path)
+            item.torrents = index.under(path)
             return item
         # Read again after a restart: as the provenance reads it (a folder of series), and
         # never turned from the series it was queued as into a film.
@@ -1083,7 +1146,7 @@ class Board:
         if match is not None and entry.get("kind") == "series":
             match.kind = "series"
         if match is not None:
-            match.torrents = SeedIndex(self.seeds()).under(path)
+            match.torrents = index.under(path)
         return match
 
     # -- After a job ----------------------------------------------------------------------------

@@ -315,6 +315,11 @@ class Tasks:
         item["meta"]["plan"] = plan
         if plan.get("error"):
             raise StorageError(plan["error"])
+        if plan.get("link_transaction"):
+            from torrentlinker.ranger_links import RangerLinks
+
+            RangerLinks(self, task, item, plan, cancelled, allowed).run()
+            return
         if plan.get("duplicate"):
             return self._duplicate(task, item, plan, cancelled, allowed)
         destination, new_top = Path(plan["dest"]), Path(plan["new_top"])

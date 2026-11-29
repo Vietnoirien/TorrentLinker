@@ -115,6 +115,7 @@ class FileStorage:
         with self._db:
             self._db.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS ranger_links (id TEXT PRIMARY KEY, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS operations (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, actor TEXT NOT NULL,
                     started REAL NOT NULL, finished REAL, state TEXT NOT NULL,
@@ -348,6 +349,28 @@ class FileStorage:
         if row["kind"] != "trash" or not trashed:
             raise StorageError("This operation cannot be undone.")
         return self.restore(trashed, actor)
+
+    def ranger_checkpoint(self, identifier: str, state: dict | None = None) -> dict:
+        """Persist each Ranger phase independently of task history so a restart can finish it."""
+        with self._lock, self._db:
+            if state is not None:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO ranger_links VALUES (?,?)",
+                    (identifier, json.dumps(state)),
+                )
+                return state
+            row = self._db.execute(
+                "SELECT state FROM ranger_links WHERE id=?", (identifier,)
+            ).fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def ranger_trash_entry(self, source: Path, reason: str) -> str | None:
+        """Recover a trash operation completed just before a Ranger checkpoint."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id FROM trash WHERE original=? AND reason=?", (str(source), reason)
+            ).fetchone()
+            return row[0] if row else None
 
     def reconcile(self) -> int:
         """Settle what a stop left half done: what moved is done, what did not is failed."""
