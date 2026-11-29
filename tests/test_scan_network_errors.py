@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from torrentlinker.domain import LibraryFolder
 from torrentlinker.scan import scan
 
@@ -167,7 +169,10 @@ def test_web_partial_scan_keeps_previous_entries_and_cancellation(tmp_path, monk
     assert library.entries == previous
 
 
-def test_desktop_partial_scan_reports_error_and_preserves_seeded_item(qtbot, tmp_path, monkeypatch):
+@pytest.mark.parametrize("denied", [False, True])
+def test_desktop_partial_scan_reports_error_and_preserves_seeded_item(
+    qtbot, tmp_path, monkeypatch, denied
+):
     from PySide6.QtWidgets import QMessageBox
 
     from tests.fake_qbit import FakeQbit
@@ -190,19 +195,27 @@ def test_desktop_partial_scan_reports_error_and_preserves_seeded_item(qtbot, tmp
     window.library_model.set_entries([old])
     monkeypatch.setattr(window, "qbit", lambda: FakeQbit())
     monkeypatch.setattr(window, "restore_searches", lambda entries: None)
+    monkeypatch.setattr(main_window, "platform", "darwin")
     original = Path.stat
 
     def stat(path, *args, **kwargs):
         if path == bad:
+            if denied:
+                raise PermissionError(1, "Operation not permitted", str(path))
             raise OSError(59, "Unexpected network error", str(path))
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", stat)
     messages = []
-    monkeypatch.setattr(QMessageBox, "exec", lambda box: messages.append(box.detailedText()))
+    monkeypatch.setattr(
+        QMessageBox,
+        "exec",
+        lambda box: messages.append((box.detailedText(), box.informativeText())),
+    )
     window.scan()
     qtbot.waitUntil(lambda: bool(messages))
-    assert str(bad) in messages[0]
+    assert str(bad) in messages[0][0]
+    assert ("Files & Folders" in messages[0][1]) == denied
     assert old in window.library_model.entries
     assert any(e.item.path == good for e in window.library_model.entries)
     assert "incomplete" in window.statusBar().currentMessage()
@@ -256,8 +269,6 @@ def test_partial_web_job_status_and_client_are_preserved(tmp_path):
 
 
 def test_planning_requires_complete_scan(tmp_path, monkeypatch):
-    import pytest
-
     def denied(path):
         raise PermissionError(13, "Access denied", str(path))
 
@@ -285,3 +296,93 @@ def test_web_preflight_cancellation_keeps_previous_entries(tmp_path, monkeypatch
     monkeypatch.setattr(library, "check_tree", cancel)
     assert library.scan(stop, lambda value: None) == {"cancelled": True}
     assert library.entries is previous
+
+
+def test_automatic_scan_keeps_denied_children_and_updates_siblings(tmp_path, monkeypatch):
+    import os
+    from contextlib import contextmanager
+
+    from torrentlinker.library import build_library
+
+    folder = LibraryFolder(tmp_path, depth=None)
+    release = tmp_path / "Release"
+    release.mkdir()
+    (release / "film.mkv").write_bytes(b"video")
+    movie = tmp_path / "old.mkv"
+    movie.write_bytes(b"film")
+    removed = tmp_path / "removed.mkv"
+    removed.write_bytes(b"removed")
+    previous = build_library([folder], [])
+    assert {e.item.path for e in previous} == {release, movie, removed}
+
+    removed.unlink()
+    new = tmp_path / "new.mkv"
+    new.write_bytes(b"new")
+    real_scandir = os.scandir
+
+    class DeniedEntry:
+        def __init__(self, entry):
+            self.name, self.path = entry.name, entry.path
+
+        def is_dir(self, *, follow_symlinks):
+            if self.name == release.name:
+                raise PermissionError(13, "Access denied", self.path)
+            return False
+
+        def is_file(self):
+            raise PermissionError(13, "Access denied", self.path)
+
+    @contextmanager
+    def scandir(path):
+        with real_scandir(path) as entries:
+            yield (
+                DeniedEntry(entry)
+                if path == tmp_path and entry.name in {release.name, movie.name}
+                else entry
+                for entry in entries
+            )
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    result = build_library([folder], [], previous=previous, refresh=True)
+    assert {error.path for error in result.errors} == {movie, release}
+    assert all("Access denied" in error.message for error in result.errors)
+    assert {e.item.path for e in result} == {release, movie, new}
+    assert all(e in result for e in previous if e.item.path in {movie, release})
+
+
+def test_denied_subtitle_keeps_one_cached_release_and_reads_healthy_siblings(tmp_path):
+    import os
+    from dataclasses import replace
+
+    from torrentlinker.domain import ItemState
+    from torrentlinker.library import build_library
+    from torrentlinker.store import Store
+
+    if os.name != "posix":
+        pytest.skip("Requires POSIX directory traversal permissions.")
+    folder = LibraryFolder(tmp_path / "library", depth=None)
+    release = folder.path / "Release"
+    release.mkdir(parents=True)
+    (release / "Film.mkv").write_bytes(b"film")
+    protected = tmp_path / "subtitles"
+    protected.mkdir()
+    subtitle = protected / "Film.srt"
+    subtitle.write_text("captions")
+    link = release / subtitle.name
+    link.symlink_to(subtitle)
+    store = Store(tmp_path / "library.sqlite")
+    [old] = build_library([folder], [], cache=store)
+    old = replace(old, state=ItemState.SEEDED, torrent_hashes=frozenset({"previous"}))
+    healthy = folder.path / "new.mkv"
+    healthy.write_bytes(b"new")
+
+    protected.chmod(0)
+    try:
+        if os.access(protected, os.X_OK):
+            pytest.skip("This user can bypass POSIX directory traversal permissions.")
+        result = build_library([folder], [], cache=store, previous=[old])
+    finally:
+        protected.chmod(0o700)
+    assert [e.path for e in result.errors] == [link]
+    assert [e for e in result if e.item.path == release] == [old]
+    assert [e.item.path for e in result if e.item.path != release] == [healthy]

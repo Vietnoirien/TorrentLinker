@@ -13,9 +13,9 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QUrl, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QGuiApplication, QHideEvent, QShowEvent
-from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from torrentlinker import i18n
 from torrentlinker.community import message_library
@@ -119,6 +119,7 @@ class BundledView(QWidget):
                 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{flags} --disable-gpu".strip()
         from PySide6.QtWebChannel import QWebChannel
         from PySide6.QtWebEngineCore import (
+            QWebEngineLoadingInfo,
             QWebEnginePage,
             QWebEngineSettings,
             QWebEngineUrlRequestInfo,
@@ -300,14 +301,55 @@ class BundledView(QWidget):
         self.channel.registerObject(self.channel_name, self.bridge)
         page.setWebChannel(self.channel)
         self.web.loadFinished.connect(self.refresh)
-        self.web.loadFinished.connect(self._load_failed)
-        page.renderProcessTerminated.connect(
-            lambda status, code: log.warning(
-                "%s view lost its render process: %s (%s)", self.channel_name, status, code
-            )
-        )
+        self._entry_url = QUrl.fromLocalFile(str(assets / "view.html"))
+        self._renderer_stopped = False
+        self._error_panel = QWidget(self)
+        error_layout = QVBoxLayout(self._error_panel)
+        error_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._error_message = QLabel(self._error_panel)
+        self._error_message.setWordWrap(True)
+        error_layout.addWidget(self._error_message)
+        retry = QPushButton(QCoreApplication.translate("BundledView", "Retry"))
+        retry.clicked.connect(self._open_entry)
+        error_layout.addWidget(retry)
+        self._layout.addWidget(self._error_panel)
+        self._error_panel.hide()
+
+        def load_changed(info: QWebEngineLoadingInfo) -> None:
+            if (
+                info.url() == self._entry_url
+                and info.status() == QWebEngineLoadingInfo.LoadStatus.LoadFailedStatus
+                and not self._renderer_stopped
+            ):
+                log.warning("%s view failed to load: %s", self.channel_name, info.errorString())
+                self._show_error(
+                    QCoreApplication.translate("BundledView", "The bundled page is unavailable.")
+                )
+
+        page.loadingChanged.connect(load_changed)
+        page.renderProcessTerminated.connect(self._render_stopped)
         self._layout.addWidget(self.web)
-        self.web.setUrl(QUrl.fromLocalFile(str(assets / "view.html")))
+        self._open_entry()
+
+    def _open_entry(self) -> None:
+        if self.web is not None:
+            self._renderer_stopped = False
+            self._error_panel.hide()
+            self.web.show()
+            self.web.setUrl(self._entry_url)
+
+    def _show_error(self, message: str) -> None:
+        if self.web is not None:
+            self._error_message.setText(message)
+            self.web.hide()
+            self._error_panel.show()
+
+    def _render_stopped(self, status, code: int) -> None:
+        log.warning("%s view lost its render process: %s (%s)", self.channel_name, status, code)
+        self._renderer_stopped = True
+        self._show_error(
+            QCoreApplication.translate("BundledView", "The renderer for this page stopped.")
+        )
 
     def refresh(self) -> None:
         self.bridge.environment_value = json.dumps(
@@ -324,10 +366,6 @@ class BundledView(QWidget):
         if self.web is None:
             self._load_view()
         self.refresh()
-
-    def _load_failed(self, ok: bool) -> None:
-        if not ok:
-            log.warning("%s view failed to load", self.channel_name)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # pytest and shutdown can stop the event loop before deferred widget

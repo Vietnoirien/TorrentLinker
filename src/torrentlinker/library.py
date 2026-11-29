@@ -123,23 +123,27 @@ def build_library(
     for folder in folders:
         items = scan(folder, cache, refresh, seeded_roots=roots, catalogue_sizes=sizes)
         entries.errors.extend(items.errors)
-        entries.extend(
-            entry
-            for entry in previous
-            if entry.folder == folder
-            and any(
-                entry.item.path == error.path
-                or error.path in entry.item.path.parents
-                or entry.item.path in error.path.parents
-                for error in items.errors
-            )
-        )
+        retained: set[Path] = set()
+        for entry in previous:
+            path = entry.item.path
+            if (
+                entry.folder == folder
+                and path not in retained
+                and any(
+                    path == error.path or error.path in path.parents or path in error.path.parents
+                    for error in items.errors
+                )
+            ):
+                entries.append(entry)
+                retained.add(path)
         states = (
             classify(items, torrents, ignore)
             if torrents is not None
             else {item.path: ItemState.UNKNOWN for item in items}
         )
         for item in items:
+            if item.path in retained:
+                continue  # A cached file list cannot confirm the state of a partially read pack.
             content = [rel for rel in item.files if not ignore.matches(rel)] or list(item.files)
             hashes = frozenset(
                 hash for rel in content for hash in file_hashes.get(item.save_path / rel, ())

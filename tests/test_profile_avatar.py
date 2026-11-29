@@ -161,3 +161,88 @@ def test_the_desktop_header_shows_the_avatar_or_the_initial(qtbot, tmp_path, req
     wait_js(qtbot, view, "document.querySelector('#profile-avatar').textContent === 'V'")
     assert js(qtbot, view, "document.querySelectorAll('#profile-avatar img').length") == 0
     view.close()
+
+
+def test_unremovable_previous_avatar_is_never_served_after_switch_or_restart(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    url = "https://cdn.c411.org/current.png"
+    serve(monkeypatch, url)
+    workspace = ProfileWorkspace(tmp_path)
+    workspace.refresh(INDEXER, "old-key")
+    old_token = workspace.avatar_token()
+    workspace._pair = ("old", "connection")
+    avatar = workspace.avatar_path
+    original_unlink, original_replace = Path.unlink, os.replace
+    with monkeypatch.context() as denied:
+
+        def deny_unlink(path, *args, **kwargs):
+            if path == avatar:
+                raise PermissionError(13, "Access denied", str(path))
+            return original_unlink(path, *args, **kwargs)
+
+        def deny_replace(source, dest):
+            if dest == avatar:
+                raise PermissionError(13, "Access denied", str(dest))
+            return original_replace(source, dest)
+
+        denied.setattr(Path, "unlink", deny_unlink)
+        denied.setattr(os, "replace", deny_replace)
+        workspace.bind(INDEXER, "new-key")
+        assert workspace._pair is None and workspace.state()["api"] is None
+        assert avatar.read_bytes() == PNG
+        restarted = ProfileWorkspace(tmp_path)
+        restarted.bind(INDEXER, "new-key")
+        assert restarted.avatar() is None and restarted.avatar_token() is None
+        serve(monkeypatch, url, PNG + b"new account")
+        restarted.refresh(INDEXER, "new-key")
+        assert restarted.avatar() is None and restarted.state()["avatar"] is None
+        assert avatar.read_bytes() == PNG
+    restarted.refresh(INDEXER, "new-key")
+    assert restarted.avatar() == (PNG + b"new account", "image/png")
+    assert restarted.avatar_token() != old_token
+
+
+def test_denied_cache_stat_and_read_leave_profile_visible(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    serve(monkeypatch, "https://cdn.c411.org/a.png")
+    workspace = ProfileWorkspace(tmp_path)
+    workspace.refresh(INDEXER, "key")
+    original_stat, original_read = Path.stat, Path.read_bytes
+
+    def inaccessible(original):
+        def read(path, *args, **kwargs):
+            if path == workspace.avatar_path:
+                raise PermissionError(13, "Access denied", str(path))
+            return original(path, *args, **kwargs)
+
+        return read
+
+    with monkeypatch.context() as denied:
+        denied.setattr(Path, "stat", inaccessible(original_stat))
+        denied.setattr(Path, "read_bytes", inaccessible(original_read))
+        assert workspace.state()["api"]["username"] == "viet"
+        assert workspace.state()["avatar"] is None
+        assert workspace.avatar() is None
+    with monkeypatch.context() as denied:
+        denied.setattr(Path, "open", inaccessible(Path.open))
+        assert workspace.state()["avatar"] is None
+        assert workspace.avatar() is None
+    assert workspace.avatar() == (PNG, "image/png")
+    assert workspace.avatar_token()
+
+
+def test_same_binding_and_avatar_url_do_not_reuse_another_account_image(tmp_path, monkeypatch):
+    url = "https://cdn.c411.org/current.png"
+    serve(monkeypatch, url)
+    workspace = ProfileWorkspace(tmp_path)
+    workspace.refresh(INDEXER, "shared-key")
+    old_token = workspace.avatar_token()
+    other = parse_profile({**PROFILE, "id": "new-id", "username": "new-user", "avatarUrl": url})
+    monkeypatch.setattr("torrentlinker.profile_workspace.ProfileClient.fetch", lambda self: other)
+    monkeypatch.setattr("torrentlinker.profile_workspace.fetch_avatar", lambda _: PNG + b"other")
+    workspace.refresh(INDEXER, "shared-key")
+    assert workspace.avatar() == (PNG + b"other", "image/png")
+    assert workspace.avatar_token() != old_token
