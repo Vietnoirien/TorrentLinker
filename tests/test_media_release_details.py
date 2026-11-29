@@ -183,6 +183,8 @@ def test_home_rows_group_films_by_genre_rating_and_watch_state(tmp_path):
             number = int(film["title"].split()[-1])
             ids[number] = row["id"]
             film.update(genre=facts[number][0], rating=facts[number][1])
+            if number == 4:
+                film.pop("genre")
             media.db.execute(
                 "UPDATE media_items SET body=? WHERE id=?", (json.dumps(film), row["id"])
             )
@@ -194,6 +196,11 @@ def test_home_rows_group_films_by_genre_rating_and_watch_state(tmp_path):
     rows = {(r["key"], r["title"]): r for r in media.home_rows("default", limit=10)["rows"]}
     horror = rows[("genre", "Horreur")]
     assert horror["total"] == 3 and horror["filters"] == {"view": "films", "genre": "Horreur"}
+    assert {r["id"] for r in media.listing("default", **horror["filters"])["rows"]} == {
+        ids[0],
+        ids[1],
+        ids[2],
+    }
     assert ("genre", "Drame") not in rows  # fewer than three films
     assert [r["id"] for r in rows[("rated", "")]["rows"]] == [ids[2], ids[0]]
     assert ids[4] not in {r["id"] for r in rows[("unwatched", "")]["rows"]}
