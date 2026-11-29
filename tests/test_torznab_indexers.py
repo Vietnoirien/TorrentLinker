@@ -235,7 +235,7 @@ def test_probe_reads_caps_without_saving_and_the_panel_runs_the_same_operations(
         )
         assert refused.status_code == 400
         assert len(web.get("/api/indexers").json()["indexers"]) == 1  # nothing saved
-        assert web.get("/api/indexers").json()["cross_seed"]["threshold"] == 0.95
+        assert web.get("/api/indexers").json()["cross_seed"]["threshold"] == 1.0
 
     setup = DesktopSetup(Settings(), tmp_path / "settings.json", Store(tmp_path / "t.db"))
     setup.secrets = ServerSecrets(tmp_path)
