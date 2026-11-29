@@ -29,31 +29,13 @@ def media_ready(page):
     media_locator(page, "#view-media[data-feature]").wait_for(state="attached")
 
 
-def open_films_grid(page):
-    """Films shows rows; a row's See all opens the card grid these steps use."""
+def open_video_grid(page):
+    """Choose the permanent All videos view even when a short row has no See all link."""
     from playwright.sync_api import expect
 
     expect(page.locator("#media-frame")).to_be_visible()
-    films = media_locator(page, '[data-media-view="films"]')
-    if films.is_visible():
-        films.click()
-    else:
-        # The phone player keeps browsing filters in Options.
-        media_option(page, "#media-view").select_option("films")
-        media_locator(page, "#media-library-options > summary").click()
-    expect(media_locator(page, "#media-home-rows")).to_be_visible(timeout=15000)
-    more = media_locator(page, "#media-home-rows .media-home-row").first.get_by_role(
-        "button", name="See all", exact=True
-    )
-    if more.is_visible():
-        more.focus()
-        more.press("Enter")
-    else:
-        # A short row needs no See all link. The explicit all-videos view remains available.
-        if media_locator(page, "#media-library-options").get_attribute("open") is None:
-            media_locator(page, "#media-library-options > summary").click()
-        media_locator(page, "#media-view").select_option("all")
-        media_locator(page, "#media-library-options > summary").click()
+    media_option(page, "#media-view").select_option("all")
+    media_locator(page, "#media-library-options > summary").click()
     expect(media_locator(page, "#media-results")).to_be_visible()
 
 
@@ -232,14 +214,14 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             expect(media_locator(page, "#media-toolbar-refresh")).to_have_attribute(
                 "aria-pressed", "false", timeout=15000
             )
-            # The video home shows rows; the card grid is under Films.
+            # Switch from home rows to the All videos grid.
             expect(media_locator(page, "#media-home-rows")).to_contain_text(
                 "Validation", timeout=15000
             )
-            open_films_grid(page)
+            open_video_grid(page)
             expect(media_locator(page, "#media-home-rows")).to_be_hidden()
             expect(media_locator(page, "#media-results")).to_contain_text("Validation")
-            open_films_grid(page)
+            open_video_grid(page)
             expect(media_locator(page, "#media-results")).to_contain_text(
                 "Validation", timeout=15000
             )
@@ -509,7 +491,7 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
                 tracks["preparation"]["error"]
             )
             assert video.evaluate("node => node.paused")
-            open_films_grid(page)
+            open_video_grid(page)
             media_locator(page, ".media-card").filter(has_text="Validation Film").get_by_role(
                 "button", name="Play", exact=True
             ).click()
@@ -759,7 +741,7 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             other = opening.value
             shell_navigate(other, "media")
             expect(other.locator("#media-player-shell")).to_be_hidden()
-            open_films_grid(other)
+            open_video_grid(other)
             media_locator(other, ".media-card").filter(has_text="Validation Film").get_by_role(
                 "button", name="Play", exact=True
             ).click()
@@ -923,11 +905,14 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
                 == []
             )
             media_option(page, "#media-client").select_option("default")
+            target = page.frame_locator("#shell-header-frame").locator("#target-client")
+            expect(target).to_have_value("default")
+            expect(target).to_be_enabled()
             page.set_viewport_size({"width": 600, "height": 800})
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             media_option(page, "#media-video-tab").click()
             expect(page.locator("#media-frame")).to_be_visible()
-            open_films_grid(page)
+            open_video_grid(page)
             media_locator(page, ".media-card").filter(has_text="Unsupported Video").get_by_role(
                 "button", name="Play", exact=True
             ).click()
@@ -1059,7 +1044,7 @@ def test_explicit_fixed_prefix_video_preview_can_refresh_and_stop(tmp_path):
             expect(media_locator(page, "#view-media")).to_have_attribute("data-layout", "cinematic")
             media_locator(page, "#media-library-options summary").click()
             media_locator(page, "#media-refresh").click()
-            open_films_grid(page)
+            open_video_grid(page)
             card = media_locator(page, ".media-card").filter(has_text="Preview Film")
             expect(card).to_be_visible(timeout=15000)
             expect(
