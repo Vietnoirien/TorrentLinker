@@ -269,6 +269,7 @@ async function api(path, body, method) {
     `Le serveur n’a pas répondu (HTTP ${response.status}). Réessayez dans un instant.`);
   if (!response.ok) {
     if (response.status === 401) {
+      $("startup-screen").hidden = true;
       clearAgentToken();
       $("workspace").hidden = true;
       $("login-screen").hidden = false;
@@ -813,7 +814,11 @@ async function reseedAllMatches() {
 async function enter() {
   const shell = await api("shell");
   // A Shared Screen asks who watches first (profiles.js).
-  if (shell.actor?.screen?.picking) return whoWatches();
+  if (shell.actor?.screen?.picking) {
+    await whoWatches();
+    $("startup-screen").hidden = true;
+    return;
+  }
   state.actor = shell.actor;
   state.pages = shell.pages || null;
   state.sections = shell.sections || null;
@@ -824,6 +829,7 @@ async function enter() {
     for (const node of document.querySelectorAll("[data-adult]")) node.hidden = !state.setup.adult_content;
   } else await refreshSetup();
   shellEnvironment();
+  $("startup-screen").hidden = true;
   $("login-screen").hidden = true;
   $("workspace").hidden = false;
   guard(refreshNotices);
@@ -925,13 +931,19 @@ setInterval(() => {
   )
     guard(() => job({ kind: "refresh" }, loadTorrents));
 }, 15000);
-document.addEventListener("DOMContentLoaded", () => guard(async () => {
+async function startWorkspace() {
+  $("startup-retry").hidden = $("startup-error").hidden = true;
   try {
     await enter();
   } catch (error) {
-    if (!error.message.includes("Sign in")) toast(error.message, "bad");
+    if (!$("startup-screen").hidden) {
+      $("startup-error").textContent = error.message;
+      $("startup-retry").hidden = $("startup-error").hidden = false;
+    } else if ($("login-screen").hidden) toast(error.message, "bad");
   }
-}));
+}
+$("startup-retry").onclick = startWorkspace;
+document.addEventListener("DOMContentLoaded", startWorkspace);
 
 function setNavigation(open) {
   document.body.classList.toggle("navigation-collapsed", !open);

@@ -58,3 +58,30 @@ def test_pages_load_on_first_visit_with_their_environment(tmp_path):
     finally:
         server.should_exit = True
         thread.join(5)
+
+
+def test_shell_waits_for_auth_and_recovers_from_a_gateway_error(tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+
+    server, thread, base = serve(tmp_path)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page()
+            held = []
+            page.route("**/api/shell", lambda route: held.append(route))
+            page.goto(base, wait_until="domcontentloaded")
+            expect(page.locator("#startup-screen")).to_be_visible()
+            expect(page.locator("#login-screen")).to_be_hidden()
+            page.wait_for_function("document.readyState === 'complete'")
+            held.pop().fulfill(status=502, body="Bad gateway")
+            expect(page.locator("#startup-error")).to_contain_text("502")
+            expect(page.locator("#login-screen")).to_be_hidden()
+            page.unroute("**/api/shell")
+            page.locator("#startup-retry").click()
+            expect(page.locator("#login-screen")).to_be_visible()
+            expect(page.locator("#startup-screen")).to_be_hidden()
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(5)

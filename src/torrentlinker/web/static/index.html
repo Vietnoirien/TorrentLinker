@@ -43,7 +43,12 @@
     <script src="static/upload-workspace.js" defer></script>
   </head>
   <body>
-    <section id="login-screen" class="welcome">
+    <section id="startup-screen" class="welcome" aria-live="polite">
+      <img class="brandmark" src="static/favicon.svg" alt="TorrentLinker" width="64" height="64" />
+      <p id="startup-error" role="alert" hidden></p>
+      <button type="button" id="startup-retry" data-en="Retry" data-fr="Réessayer" hidden>Retry</button>
+    </section>
+    <section id="login-screen" class="welcome" hidden>
       <img class="brandmark" src="static/favicon.svg" alt="" width="64" height="64" />
       <h1 class="app-wordmark">Torrent<span>Linker</span></h1>
       <p data-i18n="welcome">Your torrents, wherever they live.</p>
