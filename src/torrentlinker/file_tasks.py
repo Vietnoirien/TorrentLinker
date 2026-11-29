@@ -327,7 +327,7 @@ class Tasks:
         landed = destination / new_top.name
         if plan.get("merge") or not same_device(Path(item["from"]).parent, destination):
             return self._ranger_across(task, item, plan, cancelled, allowed)
-        journal = ranger_undo.RangerSteps(self)
+        journal = ranger_undo.RangerSteps(self, item, plan.get("resumed"))
         steps = [
             r for r in plan["renames"]
             if os.path.lexists(r["from"]) or not os.path.lexists(r["to"])
@@ -340,7 +340,13 @@ class Tasks:
                 for step in plan["renames"]
             ):
                 raise StorageError(f"The saved plan could not be verified at {landed}.")
-            item.update(verified=True, final=str(landed), progress=1.0, note="Déjà rangé")
+            item.update(
+                verified=True,
+                final=str(landed),
+                progress=1.0,
+                undo=journal.receipt(),
+                note="Déjà rangé",
+            )
             return
         clients = sorted({info["client_id"] for _, info in self.seeds(Path(item["from"]))})
         done: list[dict[str, str]] = []
@@ -391,7 +397,7 @@ class Tasks:
             verified=part.get("verified", True),
             final=str(landed),
             progress=1.0,
-            undo=None if plan.get("resumed") else journal.receipt(),
+            undo=journal.receipt(),
             note=part.get("note") or "Rangé",
         )
         if clients:
@@ -431,7 +437,7 @@ class Tasks:
         """To another disk: move the item as it is named first, then rename it there. Nothing
         is made on the source disk, which may be full; a season or a part joins the folder the
         library already has, file by file."""
-        journal = ranger_undo.RangerSteps(self)
+        journal = ranger_undo.RangerSteps(self, item, plan.get("resumed"))
         top, destination = Path(item["from"]), Path(plan["dest"])
         base, landed = top.parent, destination / Path(plan["new_top"]).name
         moved = destination / top.name
@@ -500,14 +506,16 @@ class Tasks:
             left = [p for p in moved.rglob("*") if p.is_file()] if moved.is_dir() else []
             if moved.is_dir() and all(junk(p.name) for p in left):
                 with contextlib.suppress(StorageError):
+                    journal.save(pending=True)
                     journal.leftover = self.storage.trash(
                         moved, "system", "Fichiers sans intérêt laissés par un rangement"
                     )
+                    journal.save()
         item.update(
             verified=True,
             final=str(landed),
             progress=1.0,
-            undo=None if plan.get("resumed") else journal.receipt(),
+            undo=journal.receipt(),
             note=item.get("note") or "Rangé",
         )
         if clients:

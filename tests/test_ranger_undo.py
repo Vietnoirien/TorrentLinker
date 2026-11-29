@@ -89,3 +89,27 @@ def test_two_disks_restore_source_and_keep_library_neighbour(tmp_path):
         assert files(world.old) == before
         assert {p.name for p in world.films.iterdir()} - {".corbeille"} == {neighbour.name}
         assert neighbour.read_text() == "keep"
+
+
+def test_checkpointed_ranger_reopens_after_last_step_before_queue_completion(tmp_path):
+    import json
+
+    world = World(tmp_path)
+    before = files(world.old)
+    operation = organise(world)
+    [task] = world.tasks.snapshot()
+    meta = task["items"][0]["meta"]
+    plan = meta["plan"]
+    with world.queue._db as db:
+        db.execute("UPDATE jobs SET state='running' WHERE id=?", (meta["job"],))
+        db.execute(
+            "UPDATE items SET state='running', plan=? WHERE job=? AND seq=?",
+            (json.dumps(plan), meta["job"], meta["seq"]),
+        )
+    assert world.queue.resume() == 1
+    [resumed] = [t for t in world.tasks.snapshot() if t["items"][0]["operation"] != operation]
+    item = resumed["items"][0]
+    assert item["state"] == "done", item
+    fresh = Tasks(FileStorage(world.data, (world.root,)), threaded=False)
+    fresh.undo_operation(item["operation"], "owner")
+    assert files(world.old) == before

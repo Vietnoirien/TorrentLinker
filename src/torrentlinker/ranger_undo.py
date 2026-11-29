@@ -38,12 +38,35 @@ def _registration(tasks, client_id, key):
 
 
 class RangerSteps:
-    def __init__(self, tasks):
+    def __init__(self, tasks, item, resumed):
         self.tasks = tasks
-        self.steps = []
-        self.created = set()
-        self.complete = True
-        self.leftover = None
+        meta = item["meta"]
+        self.key = f"steps:{meta['job']}:{meta['seq']}" if "job" in meta and "seq" in meta else ""
+        saved = tasks.storage.ranger_checkpoint(self.key) if self.key and resumed else {}
+        self.steps = saved.get("steps", [])
+        self.created = set(saved.get("created", []))
+        self.complete = not resumed or (
+            bool(saved.get("complete"))
+            and not saved.get("pending")
+            and all(_state(Path(p)) == state for p, state in saved["paths"].items())
+        )
+        self.leftover = saved.get("leftover")
+
+    def save(self, pending=False):
+        if not self.key:
+            return
+        paths = {p for step in self.steps for p in (step["from"], step["final"])}
+        self.tasks.storage.ranger_checkpoint(
+            self.key,
+            {
+                "steps": self.steps,
+                "created": sorted(self.created),
+                "leftover": self.leftover,
+                "complete": self.complete,
+                "pending": pending,
+                "paths": {p: _state(Path(p)) for p in paths} if not pending else {},
+            },
+        )
 
     def run(self, task, part, cancelled, allowed):
         destination = Path(part["to"])
@@ -52,15 +75,19 @@ class RangerSteps:
             while not os.path.lexists(folder):
                 self.created.add(str(folder))
                 folder = folder.parent
+        self.save(pending=True)
         self.tasks._item(task, part, cancelled, allowed)
         action = part.get("undo")
         if not part.get("verified") or not action:
             self.complete = False
+            self.save()
             return
         final = Path(part["final"])
         self.steps.append(
             {"from": part["from"], "final": str(final), "undo": action, "layout": _layout(final)}
         )
+
+        self.save()
 
     def receipt(self):
         if not self.complete or not self.steps:
