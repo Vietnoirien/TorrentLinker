@@ -15,7 +15,7 @@ from tests.test_web_media_browser import media_locator
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
 
 
-def serve(tmp_path, language):
+def serve(tmp_path, language, seed=None):
     import uvicorn
 
     from torrentlinker.config import Settings
@@ -36,6 +36,8 @@ def serve(tmp_path, language):
     app = create_app(
         config, password="test-password-long", roots=(root,), monitor_verifications=False
     )
+    if seed:
+        seed(app.state.agent_service.media)
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
@@ -197,6 +199,36 @@ def test_owner_sees_missing_episode_before_the_season_pack(tmp_path):
             text = offers.inner_text()
             assert text.index("Severance.S01E02") < text.index("Severance.S01.Pack")
             assert "Severance.S01E01" not in text
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_web_opens_both_populated_tracker_grids(tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.test_media_tracker import seed_shelves
+
+    server, thread, base = serve(tmp_path, "en", seed_shelves)
+    # Entering Media schedules a disk scan. Keep the disposable shelf fixtures in place.
+    media = server.config.app.state.agent_service.media
+    monkeypatch.setattr(media, "scan", lambda *args: {"changed": False})
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
+            page.add_init_script("localStorage.setItem('tl-language','en')")
+            page.goto(base)
+            page.locator("#login-password").fill("test-password-long")
+            page.locator("#login-form button.primary").click()
+            shell_navigate(page, "media")
+            for title, count in [("On the tracker", 5), ("Better versions on the tracker", 1)]:
+                shelf = media_locator(page, f'section[aria-label="{title}"]')
+                shelf.get_by_role("button", name="See all").click()
+                expect(media_locator(page, "#media-shelf-title")).to_have_text(title)
+                expect(media_locator(page, "#media-results .media-card")).to_have_count(count)
+                media_locator(page, "#media-home-back").click()
             browser.close()
     finally:
         server.should_exit = True

@@ -14,6 +14,7 @@ import re
 import threading
 import time
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,16 @@ def plain(value: Any) -> str:
 
 def film_key(title: str, year: str) -> str:
     return json.dumps([plain(title), str(year or "")])
+
+
+@lru_cache(maxsize=16384)
+def _download_film_key(name: str) -> str:
+    if not re.search(r"(?<![0-9])(?:18|19|20)[0-9]{2}(?![0-9])", name):
+        return ""
+    parsed = guessit(name)
+    if parsed.get("type") == "movie" and parsed.get("year") and parsed.get("title"):
+        return film_key(str(parsed["title"]), str(parsed["year"]))
+    return ""
 
 
 class TrackerRows:
@@ -73,11 +84,26 @@ class TrackerRows:
 
     # -- What the library holds -------------------------------------------------------------
 
+    def _downloading_films(self, client_id, setup) -> tuple[set[str], set[str]]:
+        """Use the selected client's queue and observed inventory without network I/O."""
+        from torrentlinker.download_queue import entries
+
+        observed = self.agent.for_client(client_id).observed  # type: ignore[attr-defined]
+        releases = [(e.candidate.infohash, e.candidate.title) for e in entries(setup.store)]
+        releases.extend((torrent.hash, torrent.name) for torrent in observed)
+        return (
+            {h.lower() for h, _ in releases if h},
+            {key for _, name in releases if (key := _download_film_key(name))},
+        )
+
     def _library_films(self, client_id) -> dict[str, dict[str, Any]]:
         """Library films by title and year, with their files and durations."""
         with self.lock:
             rows = self.db.execute(
-                "SELECT id, path, size, body FROM media_items WHERE client=?", (client_id,)
+                "SELECT m.id, m.path, m.size, m.body, d.body AS details FROM media_items m "
+                "LEFT JOIN media_options d ON d.key='c411-details:' || "
+                "lower(json_extract(m.body,'$.release_details')) WHERE m.client=?",
+                (client_id,),
             ).fetchall()
         films: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -85,6 +111,12 @@ class TrackerRows:
             if body.get("kind") != "video" or body.get("series") or body.get("anime"):
                 continue
             title, year = (body.get("title") or "").strip(), str(body.get("year") or "")
+            facts = json.loads(row["details"]) if row["details"] else {}
+            if str(facts.get("type") or "movie").lower() != "movie":
+                facts = {}
+            title = facts.get("title") or title
+            year = str(facts.get("year") or facts.get("releaseDate") or year)[:4]
+            runtime = str(facts.get("runtime") or "")
             if not title:
                 continue
             film = films.setdefault(film_key(title, year), {"title": title, "year": year})
@@ -93,7 +125,8 @@ class TrackerRows:
                     "id": row["id"],
                     "name": row["path"].replace("\\", "/").rsplit("/", 1)[-1],
                     "size": row["size"],
-                    "minutes": round((body.get("duration") or 0) / 60),
+                    "minutes": round((body.get("duration") or 0) / 60)
+                    or (int(runtime) if runtime.isdecimal() else 0),
                 }
             )
             for name in ("genre", "rating", "description"):
@@ -129,7 +162,9 @@ class TrackerRows:
                 return found, "cancelled"
             try:
                 page = native_search(indexer, params, page_number)
-            except (RateLimited, KeyRefused):
+            except KeyRefused:
+                return found, "refused"
+            except RateLimited:
                 return found, "limit"
             for candidate in page.rows:
                 listing = page.details.get(candidate.infohash or "")
@@ -232,7 +267,11 @@ class TrackerRows:
         for key, film in library.items():
             if stop.is_set():
                 return "cancelled"
-            if time.time() - upgrades.get(key, {}).get("at", 0) > UPGRADES_RECHECK:
+            cached = upgrades.get(key, {})
+            minutes = max(f["minutes"] for f in film["files"])
+            if time.time() - cached.get("at", 0) > UPGRADES_RECHECK or minutes != cached.get(
+                "facts", {}
+            ).get("runtime", 0):
                 self._tracker_save(client_id, "tracker-upgrade", key, self._upgrade(setup, film))
         with self.lock, self.db:
             self.db.execute(
@@ -325,7 +364,9 @@ class TrackerRows:
                 best = scored
         return best
 
-    def tracker_rows(self, client_id, setup) -> dict[str, dict[str, Any]]:
+    def tracker_rows(
+        self, client_id, setup, *, offset=0, limit=ROW_LIMIT, q=""
+    ) -> dict[str, dict[str, Any]]:
         """The two rows by key, drawn from the cache and scored with the current profile.
 
         With c411 as Indexer both rows always show: "loading" until a refresh has filled
@@ -343,9 +384,18 @@ class TrackerRows:
         library = self._library_films(client_id)
         latest = self._tracker_cache(client_id, "tracker-new")
         known = self._tracker_cache(client_id, "tracker-upgrade")
+        hashes, downloading = (
+            self._downloading_films(client_id, setup) if latest else (set(), set())
+        )
         available = []
         for key, entry in latest.items():
-            best = None if key in library else self._best(preferences, entry, order)
+            if (
+                key in library
+                or key in downloading
+                or any((r.get("hash") or "").lower() in hashes for r in entry.get("releases", []))
+            ):
+                continue
+            best = self._best(preferences, entry, order)
             if best and best["score"] >= threshold:
                 available.append(self._tracker_item(entry, best))
         # The newest first, as in a "recently added" row.
@@ -372,10 +422,14 @@ class TrackerRows:
         reason = (
             "key"
             if not setup.secrets.get("indexer-api-key")
-            else {"limit": "limit", "unreachable": "unreachable"}.get(status, "")
+            else status
+            if status in {"limit", "refused", "unreachable"}
+            else ""
         )
         rows = {}
         for key, items, cached in (("tracker", available, latest), ("upgrades", upgrades, known)):
+            if q:
+                items = [item for item in items if plain(q) in plain(item["title"])]
             state = "ready" if items else "empty" if cached else "loading"
             if state == "loading" and reason:
                 state = "unavailable"
@@ -384,9 +438,12 @@ class TrackerRows:
             rows[key] = {
                 "key": key,
                 "title": "",
-                "filters": {"tracker": key},
-                "total": min(len(items), ROW_LIMIT),
-                "rows": items[:ROW_LIMIT],
+                "filters": {
+                    "tracker": key,
+                    "view": "tracker-upgrades" if key == "upgrades" else "tracker-available",
+                },
+                "total": len(items),
+                "rows": items[offset : offset + limit],
                 "state": state,
                 "reason": reason if state == "unavailable" else "",
                 "threshold": threshold,

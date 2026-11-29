@@ -198,7 +198,8 @@ def test_the_medias_row_comes_from_the_index_and_hides_what_a_member_may_not_see
     sign_in(browser, "lea")
     answer = browser.get("/api/media/home", params={"include": "tracker"}).json()["rows"]
     row = next(r for r in answer if r["key"] == "tracker")
-    assert row["filters"] == {"tracker": "films"} and row["state"] == "ready"
+    assert row["filters"] == {"tracker": "films", "view": "tracker-available"}
+    assert row["state"] == "ready"
     assert sorted(r["title"] for r in row["rows"]) == [
         "Alien",
         "Dune",
@@ -256,3 +257,44 @@ def test_a_catalogue_release_can_be_read_as_a_suggestion(server):
     assert found["release"]["tracker"] == "tr4ker" and found["release"]["size"] == 40 * GB
     with pytest.raises(ValueError):
         media.tracker_entry("default", "9" * 40)
+
+
+def test_available_shelf_and_grid_exclude_downloads_before_paging(server):
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from torrentlinker.indexer import Candidate
+    from torrentlinker.media_browser import MediaBrowserService
+
+    app, browser = server
+    login(browser)
+    service = app.state.agent_service
+    service.for_client("default").observed = [SimpleNamespace(hash="B" * 40, name="Unrelated")]
+    store = service.media.setup("default").store
+    for client_id, name in [("default", "Spirited.Away.2001.2160p"), ("other", "Alien.1979")]:
+        candidate = Candidate(name, 1, "", 1, "0" * 40)
+        store.enqueue_download(
+            name,
+            {
+                "client_id": client_id,
+                "candidate": asdict(candidate),
+                "folder": "/",
+                "indexer_url": "https://tracker.invalid",
+            },
+        )
+    row = next(
+        r
+        for r in browser.get("/api/media/home?include=tracker").json()["rows"]
+        if r["key"] == "tracker"
+    )
+    assert row["total"] == 3
+    assert {"Dune", "Le Voyage de Chihiro"}.isdisjoint(r["title"] for r in row["rows"])
+    grid = "media?view=tracker-available&limit=2"
+    first = browser.get("/api/" + grid).json()
+    last = MediaBrowserService(service).request(grid + "&offset=2")
+    assert first["next_offset"] == 2 and last["next_offset"] is None
+    assert first["rows"] + last["rows"] == row["rows"]
+    member(app, "viewer", Permission.FILMS)
+    sign_in(browser, "viewer")
+    assert browser.get("/api/media?view=tracker-upgrades").json()["rows"] == []
+    assert all("tracker" not in r for r in browser.get("/api/" + grid).json()["rows"])

@@ -218,6 +218,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 CREATE TABLE IF NOT EXISTS media_selections
                     (id TEXT PRIMARY KEY, actor TEXT, client TEXT, items TEXT);
             """)
+        with self.db:
+            if self.db.execute(
+                "INSERT OR IGNORE INTO media_options VALUES ('migration-tracker-v1','true')"
+            ).rowcount:
+                self.db.execute("DELETE FROM media_options WHERE key GLOB 'tracker:*:*'")
         self.migrate_to_actors()
         self.create_ratings()
         self.create_films()
@@ -1612,8 +1617,26 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         actor=OWNER_ACTOR,
         **unused,
     ):
-        self.setup(client_id)
+        setup = self.setup(client_id)
         offset, limit = max(0, int(offset)), min(200, max(1, int(limit)))
+        if view in {"tracker-available", "tracker-upgrades"}:
+            if view == "tracker-available" and self.sees_tracker(actor):
+                return self.available_films(
+                    client_id, setup, actor, offset=offset, limit=limit, q=q
+                )
+            row = {}
+            if view == "tracker-upgrades" and actor.owner:
+                row = self.tracker_rows(client_id, setup, offset=offset, limit=limit, q=q).get(
+                    "upgrades", {}
+                )
+            total = row.get("total", 0)
+            more = offset + limit < total
+            return {
+                "rows": row.get("rows", []),
+                "total": total,
+                "has_more": more,
+                "next_offset": offset + limit if more else None,
+            }
         # What the indexes can narrow, narrowed before a row is built for any of it. The rest
         # of the filtering still happens below, on whatever this leaves (index_items).
         where, args = ["client=?"], [client_id]

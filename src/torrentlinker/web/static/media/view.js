@@ -54,7 +54,7 @@ for(const node of document.querySelectorAll("[data-media-view]"))node.onclick=()
   for(const key of ["genre","year","language","availability"])$(`media-${key}`).value="";
   media.view=node.dataset.mediaView;$("media-view").value=media.view;await loadMedia();
 });
-$("media-view").onchange=()=>guard(async()=>{media.films=null;media.view=$("media-view").value;await loadMedia()});
+$("media-view").onchange=()=>guard(async()=>{media.gridMode=false;media.homeReturn=null;media.films=null;media.view=$("media-view").value;await loadMedia()});
 for(const key of ["genre","year","language","availability"])$(`media-${key}`).onchange=()=>guard(loadMedia);
 let searchTimer;
 $("media-search").oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>guard(loadMedia),250)};

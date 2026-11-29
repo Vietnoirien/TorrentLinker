@@ -33,6 +33,9 @@ class FakeStore:
             for n, (name, size) in enumerate(rows)
         ]
 
+    def queued_downloads(self):
+        return []
+
     def catalogue_titled(self, words, limit=200):
         return [r for r in self.rows if all(w in r.title.lower() for w in words)][:limit]
 
@@ -361,3 +364,153 @@ def test_the_scan_caches_tracker_posters_from_the_suggestions_it_already_read(li
     library.tracker_entry = lambda *args: looked_up.append(args) or find(*args)
     library.prefetch_posters("default", threading.Event(), lambda _p: None)
     assert looked_up == []
+
+
+def test_refused_key_is_distinct_from_waiting(library, monkeypatch):
+    from torrentlinker.indexer import KeyRefused
+
+    def refused(*args):
+        raise KeyRefused(403)
+
+    monkeypatch.setattr("torrentlinker.torrent_search.native_search", refused)
+    setup = setup_with()
+    assert library.tracker_refresh("default", setup, threading.Event()) == "refused"
+    row = library.tracker_rows("default", setup)["tracker"]
+    assert (row["state"], row["reason"]) == ("unavailable", "refused")
+
+
+def test_upgrade_uses_only_linked_movie_details_and_prefers_local_duration(library):
+    release = "a" * 40
+    with library.db:
+        library.db.execute(
+            "UPDATE media_items SET body=json_set(body,'$.title','Wrong',"
+            "'$.duration',0,'$.release_details',?)",
+            (release,),
+        )
+        library.db.execute(
+            "INSERT INTO media_options VALUES (?,?)",
+            (
+                "c411-details:" + release,
+                json.dumps(
+                    {"type": "movie", "title": "The Revenant", "year": 2015, "runtime": 156}
+                ),
+            ),
+        )
+    (film,) = library._library_films("default").values()
+    upgrade = library._upgrade(setup_with(FakeStore(REVENANT_RELEASES)), film)
+    assert upgrade["facts"]["runtime"] == 156 and len(upgrade["releases"]) == 2
+    with library.db:
+        library.db.execute("UPDATE media_items SET body=json_set(body,'$.duration',7200)")
+    (film,) = library._library_films("default").values()
+    assert film["files"][0]["minutes"] == 120
+    with library.db:
+        library.db.execute(
+            "UPDATE media_items SET body=json_set(body,'$.release_details','unrelated')"
+        )
+    (film,) = library._library_films("default").values()
+    assert film["title"] == "Wrong"
+
+
+def test_old_cache_removed_once_across_clients(library):
+    from torrentlinker.media import MediaLibrary
+
+    old = ["tracker:default:film", "tracker:second:film"]
+    keep = ["tracker-new:default:film", "tracker-upgrade:second:film"]
+    with library.db:
+        library.db.execute("DELETE FROM media_options WHERE key='migration-tracker-v1'")
+        library.db.executemany(
+            "INSERT INTO media_options VALUES (?, '{}')", [(k,) for k in old + keep]
+        )
+    MediaLibrary(library.agent).db.close()
+    keys = {r[0] for r in library.db.execute("SELECT key FROM media_options")}
+    assert keys.isdisjoint(old) and keys.issuperset(keep)
+    with library.db:
+        library.db.execute("INSERT INTO media_options VALUES (?, '{}')", (old[0],))
+    MediaLibrary(library.agent).db.close()
+    assert library.db.execute("SELECT 1 FROM media_options WHERE key=?", (old[0],)).fetchone()
+
+
+def test_upgrades_grid_pages_past_sixty_and_rescores(library, monkeypatch):
+    setup = setup_with(FakeStore(REVENANT_RELEASES))
+    (film,) = library._library_films("default").values()
+    entry = library._upgrade(setup, film)
+    films = {str(i): film for i in range(65)}
+    monkeypatch.setattr(library, "_library_films", lambda _: films)
+    monkeypatch.setattr(library, "setup", lambda _: setup)
+    for key in films:
+        library._tracker_save(
+            "default",
+            "tracker-upgrade",
+            key,
+            {**entry, "facts": {**entry["facts"], "title": "Film " + key}},
+        )
+    shelf = library.tracker_rows("default", setup)["upgrades"]
+    assert shelf["total"] == 65 and len(shelf["rows"]) == 60
+    page = library.listing("default", view="tracker-upgrades", offset=60)
+    assert len(page["rows"]) == 5 and page["next_offset"] is None
+    assert {r["title"] for r in shelf["rows"]}.isdisjoint(r["title"] for r in page["rows"])
+    setup.settings.release_score = {"threshold": 100}
+    assert library.listing("default", view="tracker-upgrades")["total"] == 0
+
+
+def seed_shelves(media):
+    from tests.film_support import seed_index
+    from tests.test_tracker_films_api import FILMS, RELEASES
+    from torrentlinker.media_tracker import film_key
+
+    seed_index(media, FILMS, RELEASES, poster=False)
+    media._films_stamp("films-run:default")
+    body = {"kind": "video", "title": "The Revenant", "year": "2015", "duration": 9360}
+    with media.db:
+        media.db.execute(
+            "INSERT INTO media_items VALUES ('rev','default','/r.mkv','/',1,0,0,?)",
+            (json.dumps(body),),
+        )
+    (film,) = media._library_films("default").values()
+    entry = media._upgrade(setup_with(FakeStore(REVENANT_RELEASES)), film)
+    media._tracker_save("default", "tracker-upgrade", film_key("The Revenant", "2015"), entry)
+    media.agent.setup.settings.release_score = {"threshold": 0}
+    media.setup("default").settings.release_score = {"threshold": 0}
+
+
+def test_desktop_browser_opens_both_tracker_grids(qtbot, tmp_path, request):
+    from tests.webengine_support import isolated_webengine_render
+
+    if isolated_webengine_render(request):
+        return
+    from tests.test_community_interfaces import js, wait_js
+    from torrentlinker.gui.media_browser import MediaBrowserPanel
+    from torrentlinker.web.app import create_app
+
+    app = create_app(tmp_path, password="local-test-password", monitor_verifications=False)
+    service = app.state.agent_service
+    seed_shelves(service.media)
+    view = MediaBrowserPanel(lambda: service, lambda: "default")
+    qtbot.addWidget(view)
+    view.resize(1300, 900)
+    view.show()
+    view.activate()
+    try:
+        for shelf, name in (("tracker", "tracker-available"), ("upgrades", "tracker-upgrades")):
+            button = (
+                "document.querySelectorAll('#media-home-rows .media-home-row')"
+                f"[media.homeRows.findIndex(r=>r.key==='{shelf}')]?.querySelector('.media-see-all')"
+            )
+            wait_js(qtbot, view, "typeof media!=='undefined' && !!" + button)
+            js(qtbot, view, button + ".click()")
+            wait_js(
+                qtbot,
+                view,
+                f"media.gridMode && media.homeReturn.tracker==='{name}'"
+                " && !!document.querySelector('#media-home-back')",
+            )
+            if shelf == "tracker":
+                wait_js(
+                    qtbot,
+                    view,
+                    "document.querySelectorAll('#media-results .media-card').length===5",
+                )
+            js(qtbot, view, "document.querySelector('#media-home-back').click()")
+            wait_js(qtbot, view, "!media.gridMode")
+    finally:
+        view.close()

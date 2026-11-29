@@ -49,6 +49,8 @@ async function loadMedia(append = false) {
   // The XXX panel is its own view: recent first, from XXX folders only.
   const adult = media.view === "adult";
   const query = {kind: media.kind, view: adult ? "recent" : media.view, q: $("media-search").value, offset: append ? media.next || 0 : 0, limit: 100};
+  const trackerGrid = media.gridMode && media.homeReturn?.tracker;
+  if (trackerGrid) query.view = trackerGrid;
   if (adult) query.adult = true;
   // The Anime panel likewise, or one of its rows' See all; Films and Series leave anime to it.
   if (media.view === "anime") Object.assign(query, {view: "recent", anime: true}, media.animeFilters);
@@ -374,6 +376,7 @@ function mediaRenderHome() {
     back.setAttribute("aria-label", say("Scroll left", "Défiler à gauche")); forward.setAttribute("aria-label", say("Scroll right", "Défiler à droite"));
     const all = button(say("See all", "Voir tout"), () => guard(() => mediaSeeAll(row.filters)), "quiet media-see-all");
     all.dataset.total = String(row.total || row.rows.length);
+    if (row.filters?.view?.startsWith("tracker-") && row.total) all.dataset.trackerGrid = "true";
     let heading = element("h2", title);
     if (horizon && media.homeRows.length > 1) {
       heading = document.createElement("select"); heading.className = "media-row-category"; heading.setAttribute("aria-label", say("Category", "Catégorie"));
@@ -386,7 +389,7 @@ function mediaRenderHome() {
       };
     }
     header.append(heading, element("span", row.state && row.state !== "ready" ? "" : say(`${row.total} titles`, `${row.total} titres`), "media-home-row-count"));
-    if (!row.filters?.tracker) header.append(all);
+    if (!row.filters?.tracker || row.filters.view?.startsWith("tracker-")) header.append(all);
     else if (row.filters.tracker === "films") filmsRowActions(row, header);
     header.append(back, forward);
     for (const item of row.rows) track.append(mediaRowCard(item, row, track));
@@ -405,12 +408,14 @@ function mediaRowPlaceholder(row) {
   if (row.state === "unavailable") {
     const why = {
       key: say("Add your c411 API key in Settings to list the tracker's releases.", "Ajoutez votre clé API c411 dans les paramètres pour lister les releases du tracker."),
+      refused: say("c411 refused your API key. Check it in Settings.", "c411 a refusé votre clé API. Vérifiez-la dans les paramètres."),
       limit: say("c411 asked to wait; the tracker's releases will load on a later refresh.", "c411 demande d’attendre ; les releases du tracker se chargeront à une prochaine actualisation."),
       unreachable: say("c411 is not answering; the tracker's releases will load on a later refresh.", "c411 ne répond pas ; les releases du tracker se chargeront à une prochaine actualisation."),
     }[row.reason] || say("The tracker's releases are not available yet.", "Les releases du tracker ne sont pas encore disponibles.");
     const note = element("p", why, "media-row-note");
-    return row.reason === "key" ? [note, button(say("Open Settings", "Ouvrir les paramètres"), navigate, "quiet")] : [note];
+    return ["key", "refused"].includes(row.reason) ? [note, button(say("Open Settings", "Ouvrir les paramètres"), navigate, "quiet")] : [note];
   }
+  if (row.state === "empty" && row.filters?.view === "tracker-available") return [element("p", say("No more films available on the tracker.", "Aucun autre film disponible sur le tracker."), "media-row-note")];
   if (row.state === "empty") return [element("p", say(`No release reaches ${row.threshold} with this ReleaseScore profile.`, `Aucune release n’atteint ${row.threshold} avec ce profil ReleaseScore.`), "media-row-note")];
   const note = element("p", row.key === "upgrades" ? say("Comparing your films with the Catalogue…", "Comparaison de vos films avec le Catalogue…") : say("Reading the tracker's latest releases…", "Lecture des dernières releases du tracker…"), "media-row-note");
   const cards = Array.from({length: 6}, () => { const card = element("div", undefined, "media-row-skeleton"); card.setAttribute("aria-hidden", "true"); return card; });
@@ -438,7 +443,11 @@ async function mediaRowMore(row, track) {
   if (row.loading || row.rows.length >= row.total) return;
   row.loading = true;
   try {
-    const page = row.filters?.tracker === "films" ? await filmsPage(row.filters, row.rows.length, 40) : await api(`media?${mediaQuery({kind: "video", ...row.filters, offset: row.rows.length, limit: 40})}`);
+    const {tracker, ...filters} = row.filters;
+    const catalogue = tracker === "films" && !filters.view;
+    const page = catalogue
+      ? await filmsPage(filters, row.rows.length, 40)
+      : await api(`media?${mediaQuery({kind: "video", ...filters, offset: row.rows.length, limit: 40})}`);
     const known = new Set(row.rows.map(item => item.id));
     for (const item of page.rows) {
       if (known.has(item.id)) continue;
@@ -493,11 +502,12 @@ function mediaRowArrows() {
     const track = section.querySelector(".media-row-track"), overflow = track.scrollWidth > track.clientWidth + 2;
     for (const arrow of section.querySelectorAll(".media-home-row-header .icon-button")) arrow.hidden = !overflow;
     const all = section.querySelector(".media-see-all");
-    if (all) all.hidden = !overflow && Number(all.dataset.total) <= track.querySelectorAll(".media-row-card").length;
+    if (all) all.hidden = !all.dataset.trackerGrid && !overflow && Number(all.dataset.total) <= track.querySelectorAll(".media-row-card").length;
   }
 }
 async function mediaSeeAll(filters) {
   media.homeReturn = {view: media.view, filters: Object.fromEntries(["genre", "year", "language", "availability"].map(key => [key, $(`media-${key}`).value])), animeFilters: {...media.animeFilters}};
+  media.homeReturn.tracker = filters.tracker && filters.view;
   const genre = $("media-genre");
   if (filters.genre) {
     if (![...genre.options].some(option => option.value === filters.genre)) mediaOption(genre, filters.genre, filters.genre);
@@ -506,7 +516,7 @@ async function mediaSeeAll(filters) {
   // The grid stays until a browse tab is chosen again.
   media.gridMode = true;
   media.animeFilters = filters.anime ? Object.fromEntries(["view", "oav"].filter(key => key in filters).map(key => [key, filters[key]])) : {};
-  media.view = filters.adult ? "adult" : filters.anime ? "anime" : filters.view || "all"; $("media-view").value = media.view;
+  media.view = filters.adult ? "adult" : filters.anime ? "anime" : (filters.tracker ? "all" : filters.view || "all"); $("media-view").value = media.view;
   await loadMedia();
   window.scrollTo({top: 0}); document.querySelector(".media-scroll").scrollTop = 0;
 }
@@ -524,6 +534,10 @@ function mediaRender() {
   mediaRenderFeature(); mediaRenderContinue(); mediaRenderHome(); mediaRenderEpisodes(media.selected).catch(() => {});
   $("media-shelf-title").textContent = media.kind === "music" ? ({albums: say("Albums", "Albums"), artists: say("Artists", "Artistes"), tracks: say("Tracks", "Pistes")})[media.view] : ({recent: say("Recently added", "Récemment ajoutés"), continue: say("Continue watching", "Reprendre la lecture"), films: say("Films", "Films"), series: say("Series", "Séries"), anime: say("Anime", "Animés"), adult: "XXX"})[media.view] || say("Your videos", "Vos vidéos");
   $("media-shelf-count").textContent = say("From your Library Folders", "Dans vos dossiers de bibliothèque");
+  if (media.gridMode && media.homeReturn?.tracker) {
+    $("media-shelf-title").textContent = mediaRowTitle({key: media.homeReturn.tracker === "tracker-upgrades" ? "upgrades" : "tracker"});
+    $("media-shelf-count").textContent = "";
+  }
   filmsShelf();
   $("media-home-back")?.remove();
   if (media.kind === "video" && media.gridMode && media.homeReturn) {
@@ -537,6 +551,10 @@ function mediaRender() {
     back.id = "media-home-back"; $("media-shelf-count").after(back);
   }
   const root = $("media-results"); root.replaceChildren();
+  if (!media.rows.length && media.gridMode && media.homeReturn?.tracker) {
+    root.append(element("p", say("No matching tracker films.", "Aucun film du tracker ne correspond."), "media-empty"));
+    return;
+  }
   if (!media.rows.length && media.view === "tracker") { root.append(element("p", say("No film on the tracker yet. The list fills in as the Catalogue is read and the films are identified.", "Aucun film sur le tracker pour l’instant. La liste se remplit à mesure que le Catalogue est lu et que les films sont identifiés."), "media-empty")); return; }
   if (!media.rows.length) { root.append(element("p", say("No media found. Add a Library Folder in Library options, then refresh the inventory.", "Aucun média trouvé. Ajoutez un dossier dans les options de bibliothèque, puis actualisez les médias."), "media-empty")); root.append(button(say("Add Library Folder", "Ajouter un dossier de bibliothèque"), () => navigate("setup"))); return; }
   if (media.kind === "music" && media.view === "tracks") { mediaRenderTracks(root); return; }
@@ -556,7 +574,7 @@ function mediaCard(rows) {
   // A video's poster shows it in the banner above, as in the rows; Détails keeps the full sheet.
   const banner = () => { mediaSelectFeature(row); $("media-feature").scrollIntoView({block: "nearest", behavior: "smooth"}); };
   const artwork = button("", () => wall ? mediaSelectFeature(row) : row.film ? filmsShow(row) : row.series_card || media.kind === "video" ? banner() : mediaDetails(row.id), "media-poster-button"); artwork.setAttribute("aria-label", wall ? title : `${say("Details", "Détails")}: ${title}`);
-  if (wall) { artwork.dataset.id = row.id; artwork.setAttribute("aria-pressed", String(row.id === media.featureId)); artwork.ondblclick = () => guard(() => mediaDetails(row.id)); }
+  if (wall) { artwork.dataset.id = row.id; artwork.setAttribute("aria-pressed", String(row.id === media.featureId)); artwork.ondblclick = row.tracker || row.film ? banner : () => guard(() => mediaDetails(row.id)); }
   if (media.kind === "music" && media.view === "artists") {
     const initials = title.split(/\s+/).slice(0, 2).map(part => [...part][0]).join("");
     const portrait = element("div", undefined, "media-artist-art"); portrait.append(element("span", initials)); artwork.append(portrait); card.classList.add("media-artist-card");
@@ -572,6 +590,7 @@ function mediaCard(rows) {
   const play = mediaCanPreview(row) ? mediaPreviewAction(row) : button(say("Play", "Lire"), () => mediaStart(mediaGroupIds(rows))); play.disabled = row.available === false && !mediaCanPreview(row);
   actions.append(play, button(say("Details", "Détails"), () => mediaDetails(row.id)));
   if (media.kind === "music") actions.append(button(say("Add to queue", "Ajouter à la file"), async () => mediaEnqueue(await mediaGroupIds(rows))));
+  if (row.tracker && !row.film) actions.replaceChildren(button(say("Details", "Détails"), banner));
   if (row.film) { filmsDecorate(row, artwork, actions); card.dataset.id = row.id; }
   card.append(actions); return card;
 }

@@ -1453,24 +1453,36 @@ class TrackerFilms(TrackerRows, AgeRatings):
         page["rows"] = [self._film_card(film, actor.owner) for film in page["rows"]]
         return page
 
+    def available_films(self, client_id, setup, actor, **query):
+        hashes, downloading = self._downloading_films(client_id, setup)
+        within = [
+            (film, held)
+            for film, held in self._films_found(client_id, hide_library=True)
+            if film["keys"].isdisjoint(downloading)
+            and not any(r["hash"].lower() in hashes for r in film["releases"])
+        ]
+        return self._seen(client_id, setup, actor, within=within, **query)
+
     def films_row(self, client_id, actor, waiting: dict[str, Any]) -> dict[str, Any]:
         """Médias' "On the tracker" row, from the same index, grouping and rules as the grid
         (decision 22). While the index holds no film it keeps the state `waiting` says."""
         from torrentlinker.media_tracker import ROW_LIMIT
 
-        page = self._seen(client_id, self.setup(client_id), actor, limit=ROW_LIMIT)  # type: ignore[attr-defined]
+        page = self.available_films(client_id, self.setup(client_id), actor, limit=ROW_LIMIT)  # type: ignore[attr-defined]
         if not page["rows"]:
-            state = "loading" if waiting["state"] == "ready" else waiting["state"]
+            state = "empty" if self._film_index() else waiting["state"]
+            if state == "ready":
+                state = "loading"
             return {
                 **waiting,
                 "rows": [],
                 "total": 0,
                 "state": state,
-                "filters": {"tracker": "films"},
+                "filters": {"tracker": "films", "view": "tracker-available"},
             }
         return {
             **waiting,
-            "filters": {"tracker": "films"},
+            "filters": {"tracker": "films", "view": "tracker-available"},
             "total": page["total"],
             "rows": page["rows"],
             "state": "ready",
