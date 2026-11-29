@@ -55,6 +55,14 @@ def test_review_sort_send_and_resume_plan_in_browser(tmp_path):
             initial_load = []
             page.route("**/api/zen/plan?*", lambda route: initial_load.append(route))
             shell_navigate(page, "zen")
+            # The offline profile notice resizes the shell header above the Zen tabs.
+            # Click once the host has applied the height reported by the child frame.
+            header = page.frame_locator("#shell-header-frame")
+            expect(header.locator("#profile-notice")).to_be_visible()
+            height = header.locator("body").evaluate(
+                "body => Math.ceil(body.getBoundingClientRect().height)"
+            )
+            expect(page.locator("#shell-header-frame")).to_have_css("height", f"{height}px")
             page.locator("#zen-plan-tab").click()
             panel = page.frame_locator("#plan-frame")
             expect(panel.locator("#plan-send")).to_be_disabled()
