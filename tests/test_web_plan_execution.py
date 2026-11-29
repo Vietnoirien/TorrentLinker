@@ -4,6 +4,7 @@ import hashlib
 import threading
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from tests.fake_qbit import FakeQbit
@@ -76,6 +77,7 @@ def second_client(tmp_path, setup, first):
     return profile, second
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_distributed_plan_respects_each_client_budget_and_shared_disk(tmp_path):
     config, setup, first, rows = prepared(tmp_path)
     profile, second = second_client(tmp_path, setup, first)
@@ -112,6 +114,7 @@ def test_distributed_plan_respects_each_client_budget_and_shared_disk(tmp_path):
             assert str(client.by_hash[row["hash"]].save_path) == row["folder"]
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_reviewed_plan_survives_reload_and_sends_only_selected_downloads(tmp_path):
     config, setup, client, rows = prepared(tmp_path)
 
@@ -153,6 +156,7 @@ def test_reviewed_plan_survives_reload_and_sends_only_selected_downloads(tmp_pat
         assert browser.get("/api/zen/plan").json()["rows"] == []
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_stopping_plan_send_keeps_unsent_rows_and_reports_progress(tmp_path):
     config, setup, client, rows = prepared(tmp_path)
     entered, release = threading.Event(), threading.Event()
@@ -193,6 +197,7 @@ def test_stopping_plan_send_keeps_unsent_rows_and_reports_progress(tmp_path):
         assert len(browser.get("/api/zen/plan").json()["rows"]) == 2
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_web_zen_preferences_change_estimates_and_survive_reload(tmp_path):
     config, setup, client, rows = prepared(tmp_path)
     with TestClient(
@@ -230,6 +235,7 @@ def test_web_zen_preferences_change_estimates_and_survive_reload(tmp_path):
     assert saved.download_speed == 2000
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_stop_fetching_builds_from_cache_instead_of_cancelling_the_plan(tmp_path):
     from torrentlinker.indexer import Indexer
 
@@ -293,6 +299,7 @@ def test_plan_excludes_files_in_registered_library_outside_download_folders(tmp_
         assert {r["path"] for r in plan["on_disk"]} == {str(p) for p in source.iterdir()}
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_failed_refresh_uses_cached_catalogue_with_visible_notice(tmp_path):
     from torrentlinker.indexer import Indexer
 
@@ -320,6 +327,7 @@ def test_failed_refresh_uses_cached_catalogue_with_visible_notice(tmp_path):
         assert client.downloads == []
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_additional_indexer_keys_are_private_and_used_for_plan_sends(tmp_path, monkeypatch):
     config, setup, client, rows = prepared(tmp_path)
     seen = []

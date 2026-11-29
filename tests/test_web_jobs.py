@@ -453,6 +453,7 @@ def test_missing_download_mount_is_not_treated_as_empty_storage(tmp_path: Path):
         assert "mapping" in job["error"].lower()
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_selected_download_uses_verified_client_path_and_survives_queue_reload(
     tmp_path, monkeypatch
 ):

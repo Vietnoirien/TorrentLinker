@@ -76,6 +76,7 @@ def browser(tmp_path: Path):
         yield b
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_the_routes_serve_the_cards_and_the_placement(browser):
     cards = browser.get("/api/files/disks").json()
     assert len(cards["disks"]) == 1 and cards["disks"][0]["total"] > 0

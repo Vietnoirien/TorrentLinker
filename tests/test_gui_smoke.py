@@ -508,6 +508,7 @@ def test_the_plan_estimates_sending_and_downloading_times_from_a_speed_test(
     assert Settings.load(tmp_path / "settings.json").download_speed == 100_000_000.0
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_plan_maker_plans_catalogue_torrents_into_download_folders(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from tests.fake_qbit import FakeQbit
     from torrentlinker.downloads import DownloadFolders, IndexerCategory
@@ -533,6 +534,7 @@ def test_plan_maker_plans_catalogue_torrents_into_download_folders(qtbot, tmp_pa
     assert plan.items[0].candidate.folder == tmp_path / "films"
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_a_plan_leaves_out_books_already_in_the_library_and_says_so(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from tests.fake_qbit import FakeQbit
     from torrentlinker.domain import ContentKind, ItemState, LibraryFolder, LocalItem
@@ -843,6 +845,7 @@ def test_a_catalogue_update_shows_its_progress_and_its_result(qtbot, tmp_path: P
 
 
 @pytest.mark.parametrize("count,paging_window", [(350, None), (1000, 600)])
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_making_a_plan_fetches_its_categories_and_discloses_limits(
     qtbot, tmp_path: Path, count: int, paging_window: int | None
 ) -> None:  # type: ignore[no-untyped-def]
@@ -1014,6 +1017,7 @@ def test_plan_progress_identifies_ebook_audio_and_its_selected_scope(
         assert "selected categories" in text
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_plan_controls_save_both_limits_and_change_the_actual_plan(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from tests.fake_qbit import FakeQbit
     from torrentlinker.downloads import DownloadFolders, IndexerCategory
@@ -1280,6 +1284,7 @@ def test_detect_adds_the_docker_path_and_check_counts_its_torrents(qtbot, tmp_pa
     assert dialog.setup.settings.path_mappings == [PathMapping(str(nas), "/data")]
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_a_book_left_in_a_download_folder_is_left_out_of_the_plan(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from tests.fake_qbit import FakeQbit
     from torrentlinker.downloads import DownloadFolders, IndexerCategory

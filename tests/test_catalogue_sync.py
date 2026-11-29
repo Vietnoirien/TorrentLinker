@@ -505,6 +505,7 @@ def test_zen_outage_still_allows_live_c411_to_refresh(tmp_path: Path) -> None:
     assert store.catalogue_size() == 1
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_gui_plan_uses_cached_categories_without_individual_metadata_checks(
     qtbot, tmp_path: Path, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
@@ -566,6 +567,7 @@ def test_gui_plan_uses_cached_categories_without_individual_metadata_checks(
     assert not window.zen_tab.plan_view.state()["fetching"]
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_large_cached_plan_makes_no_per_torrent_metadata_requests(qtbot, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from tests.fake_qbit import FakeQbit
     from torrentlinker.config import Settings

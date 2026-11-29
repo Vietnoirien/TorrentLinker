@@ -78,6 +78,7 @@ def test_pacing_recovers_gradually_after_a_slow_read():
     assert pacing.rate < 0.08
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_plan_with_18000_torrents_never_requests_their_file_lists(qtbot, tmp_path, monkeypatch):
     from torrentlinker.config import Settings
     from torrentlinker.downloads import DownloadFolders, IndexerCategory

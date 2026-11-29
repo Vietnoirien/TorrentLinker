@@ -125,6 +125,7 @@ def test_a_trashed_old_release_can_be_restored(world):
     assert (folder / "Dune.2021.1080p.mkv").exists()
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_the_new_release_lands_beside_the_old_one_or_in_the_download_folder(tmp_path: Path):
     beside = placement(tmp_path, 1, tmp_path / "downloads")
     assert beside.folder == tmp_path and not beside.fallback
@@ -135,6 +136,7 @@ def test_the_new_release_lands_beside_the_old_one_or_in_the_download_folder(tmp_
         placement(tmp_path, 10**18, None)
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_the_routes_are_the_owners_and_record_a_replacement(tmp_path: Path):
     from fastapi.testclient import TestClient
 
