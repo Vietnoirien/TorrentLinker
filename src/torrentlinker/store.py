@@ -1159,7 +1159,7 @@ class Store:
 
     def catalogue_metadata(self, hashes: list[str]) -> dict[str, dict]:
         """Read enriched rows on demand so full-catalogue planning stays lightweight."""
-        result = {}
+        result: dict[str, dict] = {}
         with self._lock:
             for start in range(0, len(hashes), 500):
                 chunk = [h.lower() for h in hashes[start : start + 500]]

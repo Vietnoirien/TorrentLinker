@@ -574,7 +574,7 @@ def create_app(
                     if not torrent.files
                     and (
                         torrent.content_path == torrent.save_path
-                        or shared[torrent.content_path] > 1
+                        or (torrent.content_path is not None and shared[torrent.content_path] > 1)
                     )
                     else torrent
                     for torrent in live
