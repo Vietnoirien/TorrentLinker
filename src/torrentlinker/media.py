@@ -1672,7 +1672,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             in " ".join(
                 str(r.get(k) or "") for k in ("title", "artist", "album", "release", "series")
             ).casefold()
-            and (not genre or genre in genres_of(r["genre"]))
+            and (not genre or genre in genres_of(r.get("genre")))
             and (not year or r["year"] == year)
             and (not language or language in r["language"].split(", "))
             and (not availability or r["availability"] == availability)
