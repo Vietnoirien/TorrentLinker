@@ -90,7 +90,11 @@ document.addEventListener("keydown",event=>{
   if(next){event.preventDefault();const index=[...row.querySelectorAll(".media-row-card")].indexOf(card),cards=next.querySelectorAll(".media-row-card");cards[Math.min(index,cards.length-1)]?.focus()}
 });
 
-document.addEventListener("keydown",event=>{if(event.key==="Escape"&&environment.center_mode&&!$("media-details").open)guard(()=>host("center"))});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || $("media-details").open || environment.playback?.full) return;
+  if (environment.mode === "web") guard(() => host("exit-center"));
+  else if (environment.center_mode) guard(() => host("center"));
+});
 
 // Extra navigation stays accessible without filling the theatre bar.
 const mediaOptions = $("media-library-options");

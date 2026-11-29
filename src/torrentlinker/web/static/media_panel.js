@@ -68,6 +68,9 @@ window.addEventListener("message",async event=>{
       else if(action==="selection")media.selected=values.selected_ids?.[0]?{id:values.selected_ids[0]}:null;
       else if(action==="chat"&&!signedInMember())await mediaToggleChat();
       else if(action==="center")await mediaToggleCenter();
+      else if(action==="exit-center"){
+        if(!mediaFull() && (document.body.classList.contains("media-center-mode") || document.fullscreenElement === document.documentElement)) await mediaExitCenter();
+      }
       else if(action==="client")await shellSelectClient(values.client_id);
       else if(action==="settings")await navigate("setup");
       else if(action==="go"&&!signedInMember()&&["torrents","files"].includes(values.view))await navigate(values.view,values.section);
