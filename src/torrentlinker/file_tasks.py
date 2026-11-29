@@ -626,6 +626,9 @@ class Tasks:
             if client is None:
                 raise StorageError(f"The Torrent Client {info['client']} is not reachable.")
             group.append((top, info, client))
+        # A native client moves the shared bytes. A repoint-only follower can then
+        # change its registration without attempting a second filesystem move.
+        group.sort(key=lambda member: getattr(member[2], "set_location", None) is None)
         records = [file_move_undo.registration(c, i) for _, i, c in group]
         top, info, client = group[0]
         others = []

@@ -300,3 +300,33 @@ def test_failed_inverse_recheck_restores_both_clients_and_allows_retry(world, mo
     restarted = Tasks(tasks.storage, seeds=tasks.seeds, client_of=tasks.client_of, threaded=False)
     restarted.undo_operation(item["operation"], "owner")
     assert first.torrents[A].save_path == second.torrents[B].save_path == source.parent
+
+
+def test_native_client_moves_shared_bytes_when_repoint_only_client_is_listed_first(world):
+    root, storage, _ = world
+    old, new = root / "Films", root / "Downloads"
+    torrent = Torrent(A, "Dune.mkv", old, files={"Dune.mkv": 3000}, state="uploading", progress=1.0)
+    follower = Follower(torrent, native=False)
+    follower.set_location = None
+    native = SeedClient(torrent, native=True)
+    clients = {"repoint-first": follower, "native-second": native}
+
+    def seeds(path):
+        known = [(cid, cid, c.torrents[A]) for cid, c in clients.items()]
+        return seeds_under(path, seeds_of(known))
+
+    tasks = Tasks(storage, seeds=seeds, client_of=clients.get, threaded=False)
+    _, item = one(tasks, "move", old / torrent.name, new)
+    assert item["state"] == "done", item
+    assert (
+        item["verified"] and native.torrents[A].save_path == follower.torrents[A].save_path == new
+    )
+    assert ("set_location", A, str(new)) in native.calls
+    assert ("repoint", A, str(new)) in follower.calls
+    assert follower.calls[-1] == ("start", A)
+    assert not (old / torrent.name).exists()
+    assert (new / torrent.name).read_bytes() == b"d" * 3000
+    tasks.undo_operation(item["operation"], "owner")
+    assert native.torrents[A].save_path == follower.torrents[A].save_path == old
+    assert (old / torrent.name).read_bytes() == b"d" * 3000
+    assert not (new / torrent.name).exists()
