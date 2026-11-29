@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from sys import platform
 from typing import Any
 
 from PySide6.QtCore import QEvent, QFile, QSignalBlocker, Qt, QTimer, QTranslator
@@ -2807,6 +2808,13 @@ class MainWindow(QMainWindow):
                 ),
                 parent=self,
             )
+            if platform == "darwin" and any(e.errno in {errno.EACCES, errno.EPERM} for e in errors):
+                box.setInformativeText(
+                    self.tr(
+                        "In System Settings → Privacy & Security → Files & Folders, "
+                        "check access to the affected location, then scan again."
+                    )
+                )
             box.setDetailedText("\n".join(f"{error.path}: {error.message}" for error in errors))
             box.exec()
 

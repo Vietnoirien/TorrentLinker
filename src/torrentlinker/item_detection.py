@@ -171,7 +171,8 @@ class _Detector:
                         try:
                             is_dir = entry.is_dir(follow_symlinks=False)
                             is_file = not is_dir and entry.is_file()
-                        except OSError:
+                        except OSError as error:
+                            self.on_error(Path(entry.path), error)
                             continue
                         entries.append(_Entry(Path(entry.path), is_dir, is_file))
             except OSError as error:
