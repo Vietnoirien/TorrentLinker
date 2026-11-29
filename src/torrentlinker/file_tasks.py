@@ -24,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from torrentlinker import ranger_undo
+from torrentlinker import file_move_undo, ranger_undo
 from torrentlinker.file_storage import FileStorage, StorageError, fingerprint, inventory, rename_new
 
 logger = logging.getLogger(__name__)
@@ -626,6 +626,7 @@ class Tasks:
             if client is None:
                 raise StorageError(f"The Torrent Client {info['client']} is not reachable.")
             group.append((top, info, client))
+        records = [file_move_undo.registration(c, i) for _, i, c in group]
         top, info, client = group[0]
         others = []
         try:
@@ -652,7 +653,18 @@ class Tasks:
                 old = Path(other_info["save_path"])
                 done.append((other, other_info, old, links))
                 self._repoint_checked(other, other_info["hash"], where)
-            item["undo"] = None  # the others were re-pointed: undo would leave them behind
+            primary = records[0]
+            if item.get("link_layout"):
+                primary["layout"] = item["link_layout"]
+            else:
+                primary["mode"] = "repoint" if item.get("trashed") else kind
+                current = file_move_undo.registration(client, info)
+                primary.update(current=current["save_path"], current_files=current["files"])
+            for record, (_, _, where, links) in zip(records[1:], others, strict=True):
+                record["current"] = str(where)
+                if links:
+                    record["layout"] = str(links)
+            file_move_undo.finish_receipt(item, source, target, records)
             names = ", ".join(i["client"] for _, i, _, _ in others)
             item["note"] = (
                 f"{len(group)} torrents partagent ces fichiers : tous continuent ({names})"
@@ -866,6 +878,7 @@ class Tasks:
                     f"{source.name} holds the files of {len(group)} torrents: "
                     "rename them one by one."
                 )
+        records = [file_move_undo.registration(c, i) for i, c in group]
         (first, client), others = group[0], group[1:]
         self._rename_in_client(source, target, first, client, item)
         from torrentlinker.storage_moves import rename_in_torrent
@@ -897,7 +910,18 @@ class Tasks:
                 reason = ", ".join(errors) or "Check both file paths."
                 raise StorageError(f"{failure}. Recovery needs attention: {reason}") from failure
             raise
-        item["undo"] = None
+        for record in records:
+            save = Path(record["save_path"])
+            old, new = source.relative_to(save), target.relative_to(save)
+            names = {
+                (new / path.relative_to(old)).as_posix()
+                if path.is_relative_to(old)
+                else str(path): size
+                for name, size in record["files"].items()
+                for path in [Path(name)]
+            }
+            record.update(mode="rename", current=str(save), current_files=names)
+        file_move_undo.finish_receipt(item, source, target, records)
         item["note"] = f"Renommé dans les {len(group)} torrents qui partagent ce fichier"
 
     def _rename_in_client(self, source: Path, target: Path, info, client, item) -> None:
@@ -930,6 +954,7 @@ class Tasks:
 
     def _rename_with_links(self, source, target, info, client, item):
         """Keep a single-file torrent's original name for a repoint-only client."""
+        record = file_move_undo.registration(client, info)
         member = (source, info, client)
         torrent = client.torrent(info["hash"])
         save = Path(info["save_path"])
@@ -966,6 +991,9 @@ class Tasks:
             link_layout=str(links),
             note="Renommé ; le client partage le fichier via son Dossier de liens",
         )
+
+        record["layout"] = str(links)
+        file_move_undo.finish_receipt(item, source, target, [record])
 
     def _move_in_client(self, source, target, top, info, client, item, cancelled) -> None:
         from torrentlinker.storage_moves import move_torrent
@@ -1045,6 +1073,7 @@ class Tasks:
         from torrentlinker.storage_moves import _found, metadata, verify_at
 
         hash = info["hash"]
+        record = file_move_undo.registration(client, info)
         torrent = _found(client, hash)
         data = metadata(client, hash)
         self._copy(source, target, item, cancelled)
@@ -1068,6 +1097,8 @@ class Tasks:
             note=f"Copié, vérifié : {info['client']} partage depuis la copie",
         )  # fmt: skip
         item["trashed"] = stored["id"]
+        record["current"] = str(target.parent)
+        file_move_undo.finish_receipt(item, source, target, [record])
 
     @staticmethod
     def _discard(copy: Path) -> None:
@@ -1129,7 +1160,11 @@ class Tasks:
             item = self.storage.undo_item(operation)
             if item is None:
                 return self.storage.undo(operation, actor)
-            result = self._reverse_item(item, actor, allowed)
+            try:
+                result = self._reverse_item(item, actor, allowed)
+            except file_move_undo.RestoredForwardState:
+                self.storage.finish_item(operation, item)
+                raise
             self.storage.finish(operation, "undone")
             with self._lock:
                 for task in self.tasks.values():
@@ -1148,6 +1183,10 @@ class Tasks:
         if "ranger_steps" in action:
             ranger_undo.reverse(self, action["ranger_steps"], actor, allowed)
             return str(item["from"])
+        registered = action.get("registered") or action.get("ranger_links")
+        if registered:
+            file_move_undo.reverse_registered(self, registered, actor, allowed)
+            return item["from"]
         if "identity" in action:
             current = Path(item["final"])
             if (

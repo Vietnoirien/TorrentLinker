@@ -508,6 +508,22 @@ class FileStorage:
         """Verify the retained original while preparing or replaying a composite undo."""
         return fingerprint(Path(self._row(identifier)["stored"]))
 
+    def retained_original(self, identifier: str, original: Path) -> Path | None:
+        """Locate this move's retained original, if still in the Corbeille."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT original, stored, identity FROM trash WHERE id=?", (identifier,)
+            ).fetchone()
+        if row is None:
+            return None
+        stored = Path(row["stored"])
+        if Path(row["original"]) != original:
+            raise StorageError("The recorded trash entry belongs to another path.")
+        self.under_roots(stored)
+        if stored == original and fingerprint(original) != row["identity"]:
+            raise StorageError("The in-place trash item changed.")
+        return stored
+
     def _row(self, identifier: str) -> sqlite3.Row:
         row = self._db.execute("SELECT * FROM trash WHERE id=?", (identifier,)).fetchone()
         if row is None:
