@@ -1,12 +1,12 @@
 "use strict";
-const requestReview = {rows: [], selected: "", query: "", member: "", history: false, margin: {}, members: [], picks: new Map(), generation: 0, client: "", storage: null, destination: "", destinationId: "", storageKey: "", storageVersion: 0, updateImpact: null};
+const requestReview = {rows: [], selected: "", query: "", member: "", history: false, margin: {}, members: [], picks: new Map(), wishResults: new Map(), generation: 0, client: "", storage: null, destination: "", destinationId: "", storageKey: "", storageVersion: 0, updateImpact: null};
 function requestNode(tag, text, cls) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
   if (cls) node.className = cls;
   return node;
 }
-function requestBytes(value) { return value == null ? "?" : `${(value / 1024 ** 3).toFixed(1)} Go`; }
+function requestBytes(value) { return value == null ? say("Unavailable", "Indisponible") : `${(value / 1024 ** 3).toFixed(1)} Go`; }
 function requestState(value) {
   return ({complete: say("Complete", "Terminé"), pending: say("Pending", "En attente"), accepted: say("Sending", "Envoi"),
     sent: say("Sent", "Envoyée"), downloading: say("Downloading", "Téléchargement"),
@@ -70,7 +70,7 @@ async function loadRequests() {
   if (generation !== requestReview.generation || client !== requestClient()) return;
   requestReview.rows = result.requests; requestReview.members = result.members;
   requestReview.margin = result.margin; requestReview.client = client;
-  requestReview.picks.clear(); requestReview.storage = null; requestReview.storageKey = "";
+  requestReview.picks.clear(); requestReview.wishResults.clear(); requestReview.storage = null; requestReview.storageKey = "";
   renderRequests();
 }
 function renderRequests() {
@@ -123,7 +123,7 @@ function requestInspector(panel, row) {
   const releases = requestNode("div"), impact = requestNode("div", undefined, "request-impact");
   const description = requestNode("p"), feedback = requestNode("p", "", "field-error");
   feedback.setAttribute("role", "alert");
-  let options = row.releases || [];
+  let options = requestReview.wishResults.get(row.id) || row.releases || [];
   if (row.infohash && !options.some(r => r.hash === row.infohash)) options = [...options, {hash: row.infohash, name: row.release, size: row.chosen_size ?? row.size, score: row.score}];
   const chosen = () => options.find(r => r.hash === (requestReview.picks.get(row.id) ?? row.preselected ?? row.infohash));
   const seasons = row.series_id && row.state === "pending" ? requestReview.rows.filter(r => r.state === "pending" && r.series_id === row.series_id).sort((a,b) => a.season-b.season) : [];
@@ -154,7 +154,7 @@ function requestInspector(panel, row) {
       const client = requestReview.client;
       const result = await api("requests/releases?" + new URLSearchParams({q: search.value, client_id: client}));
       if (!panel.contains(search) || requestReview.client !== client) return;
-      options = result.releases; requestReview.picks.set(row.id, "");
+      options = result.releases; requestReview.wishResults.set(row.id, options); requestReview.picks.set(row.id, "");
       draw(); if (!options.length) releases.append(requestNode("p", say("No matching release.", "Aucune release correspondante.")));
     }, e.currentTarget));
     panel.append(search, find);
@@ -195,6 +195,14 @@ function requestInspector(panel, row) {
     releases.replaceChildren(); description.textContent = "";
     if (row.state === "pending" && options.length) {
       releases.append(requestReleaseTable(options, selected?.hash, pick));
+      if (selected?.catalogue && row.kind === "wish") {
+        const match = requestNode("div", undefined, "request-hero"), info = requestNode("div");
+        const img = requestCover(selected.catalogue); if (img) match.append(img);
+        const card = selected.catalogue;
+        info.append(requestNode("strong", [card.title, card.year].filter(Boolean).join(" ")));
+        if (card.description) info.append(requestNode("p", card.description));
+        match.append(info); releases.prepend(match);
+      }
       if (selected) {
         const read = requestButton(say("Read the torrent description", "Lire la description du torrent"), e => guard(async () => {
           const result = await api(`requests/releases/${selected.hash}/description?client_id=${encodeURIComponent(requestReview.client)}`);
@@ -215,10 +223,11 @@ function requestInspector(panel, row) {
       releases.append(list);
     }
     requestReview.updateImpact = () => {
-      void loadRequestStorage(selected?.category || "");
+      void loadRequestStorage(selected?.category || "", active);
       requestCapacity(active); requestImpact(impact, active);
       if (accept) accept.disabled = !selected || (seasons.length > 0 && active.length !== seasons.length) ||
-        (requestReview.destinationId && (!requestReview.destination || !requestReview.storage));
+        (requestReview.destinationId && (!requestReview.destination || !requestReview.storage)) ||
+        requestDiskImpact(active).some(d => !d.stale && d.free != null && d.bytes != null && d.bytes > d.free);
     };
     for (const b of buttons.children) b.disabled = false;
     requestReview.updateImpact();
