@@ -1779,11 +1779,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     partial.unlink(missing_ok=True)
         return "asset:" + key
 
-    def artwork(self, client_id, identifier):
+    def artwork(self, client_id, identifier, *, for_variant=False):
         if identifier.startswith("film-"):
             return self.film_artwork(client_id, identifier[5:])
         if identifier.startswith("tracker-"):
-            return self.tracker_artwork(client_id, identifier[8:])
+            return self.tracker_artwork(client_id, identifier[8:], for_variant=for_variant)
         if identifier.startswith("tseries-"):
             return self.series_artwork(client_id, identifier[8:])
         row = self.record(client_id, identifier)
@@ -1801,10 +1801,12 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             if path.is_symlink() or not path.is_file():
                 raise ValueError("Artwork unavailable.")
             return path
-        # A local poster is checked once and only its first bytes read (a copy is made per size).
         checked = self.checked_path(client_id, image, row["folder"])
         if checked.stat().st_size > 8 * 1024 * 1024:
             raise ValueError("Artwork is unavailable.")
+        if for_variant:
+            # The decoder checks the local format when generating a missing size.
+            return checked
         with checked.open("rb") as source:
             head = source.read(8)
         if not head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
@@ -1813,29 +1815,33 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
     def remote_poster(self, client_id, row) -> str:
         """The cached poster of a row known only remotely, downloaded once ("" without one)."""
-        remote = json.loads(row["body"]).get("remote_artwork")
-        if not remote:
+        if not json.loads(row["body"]).get("remote_artwork"):
             return ""
         self.checked_path(client_id, row["path"], row["folder"])
         with media_artwork.download_lock(f"{client_id}|{row['id']}"):
-            with self.lock:
-                fresh = self.db.execute(
-                    "SELECT body FROM media_items WHERE client=? AND id=?",
-                    (client_id, row["id"]),
-                ).fetchone()
-            body = json.loads(fresh["body"] if fresh else row["body"])
-            if body.get("artwork"):
-                return body["artwork"]  # a concurrent request or the scan got it first
+            body = json.loads(self.record(client_id, row["id"])["body"])
+            remote = body.get("remote_artwork")
+            if body.get("artwork") or not remote:
+                return body.get("artwork") or ""
             from torrentlinker.assistant.images import fetch_image
 
             data, _ = fetch_image(remote)
-            body["artwork"] = self.cache_artwork(data)  # download each poster once
+            asset = self.cache_artwork(data)
             with self.lock, self.db:
+                current = self.db.execute(
+                    "SELECT body FROM media_items WHERE client=? AND id=?", (client_id, row["id"])
+                ).fetchone()
+                if current is None:
+                    return ""
+                body = json.loads(current["body"])
+                if body.get("artwork") or body.get("remote_artwork") != remote:
+                    return body.get("artwork") or ""
+                body["artwork"] = asset
                 self.db.execute(
                     "UPDATE media_items SET body=? WHERE client=? AND id=?",
                     (json.dumps(body), client_id, row["id"]),
                 )
-            return body["artwork"]
+            return asset
 
     def prefetch_posters(self, client_id, stop, progress, limit: float = POSTER_BUDGET) -> int:
         """Cache the remote posters, and their grid and hero sizes, so Médias opens from disk.
@@ -1860,9 +1866,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 if isinstance(item, dict) and "film" in item:
                     path = self.film_artwork(client_id, item["film"])
                 elif isinstance(item, dict):
-                    path = self.tracker_artwork(client_id, item["hash"], item.get("entry"))
+                    path = self.tracker_artwork(
+                        client_id, item["hash"], item.get("entry"), for_variant=True
+                    )
                 else:
-                    path = self.artwork(client_id, item["id"])
+                    path = self.artwork(client_id, item["id"], for_variant=True)
                 if path is not None:
                     for size in media_artwork.WIDTHS:
                         if stop.is_set():
@@ -1885,7 +1893,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
     def artwork_variant(self, client_id, identifier, size):
         """The poster as the small WebP of `size` ("grid" or "hero"), or None without a poster."""
-        path = self.artwork(client_id, identifier)
+        path = self.artwork(client_id, identifier, for_variant=True)
         if path is None:
             return None
         return media_artwork.variant(path, self.agent.setup.path.parent / "media-artwork", size)

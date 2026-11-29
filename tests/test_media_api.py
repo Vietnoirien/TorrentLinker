@@ -12,7 +12,7 @@ from torrentlinker.domain import LibraryFolder
 from torrentlinker.web.app import create_app
 
 
-def media_app(tmp_path):
+def media_app(tmp_path, *, members_enabled=False):
     root = tmp_path / "library"
     root.mkdir()
     shutil.copy(Path(__file__).parent / "fixtures/audio/track16.flac", root / "track.flac")
@@ -22,7 +22,11 @@ def media_app(tmp_path):
     settings.library_folders = [LibraryFolder(root)]
     settings.save(config / "settings.json")
     return create_app(
-        config, password="test-password-long", roots=(root,), monitor_verifications=False
+        config,
+        password="test-password-long",
+        roots=(root,),
+        monitor_verifications=False,
+        members_enabled=members_enabled,
     ), root
 
 

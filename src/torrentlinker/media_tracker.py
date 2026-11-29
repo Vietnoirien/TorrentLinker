@@ -453,11 +453,13 @@ class TrackerRows:
                 found.append({"hash": entry["releases"][0]["hash"], "entry": entry})
         return found
 
-    def tracker_artwork(self, client_id, infohash: str, entry: dict[str, Any] | None = None):
+    def tracker_artwork(
+        self, client_id, infohash: str, entry: dict[str, Any] | None = None, *, for_variant=False
+    ):
         """An upgrade shows the library film's poster; a new film its c411 poster, once."""
         entry = entry if entry is not None else self.tracker_entry(client_id, infohash)
         if entry.get("library_id"):
-            return self.artwork(client_id, entry["library_id"])  # type: ignore[attr-defined]
+            return self.artwork(client_id, entry["library_id"], for_variant=for_variant)  # type: ignore[attr-defined]
         poster = (entry.get("facts") or {}).get("poster_url") or ""
         if not poster.startswith("https://image.tmdb.org/"):
             return None

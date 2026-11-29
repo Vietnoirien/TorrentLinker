@@ -100,6 +100,22 @@ def test_two_requests_for_an_uncached_poster_download_it_once(tmp_path, monkeypa
     assert len(calls) == 1
 
 
+def test_poster_selected_during_download_survives(tmp_path, monkeypatch):
+    media = films(tmp_path, 1)
+    selected = media.cache_artwork(png("#884422"))
+
+    def fetch(url):
+        changed = body(media, 0)
+        changed.update(artwork=selected, title="Edited during download")
+        with media.lock, media.db:
+            media.db.execute("UPDATE media_items SET body=? WHERE id='0'", (json.dumps(changed),))
+        return png(), "image/png"
+
+    monkeypatch.setattr("torrentlinker.assistant.images.fetch_image", fetch)
+    assert media.artwork("default", "0").name == selected.removeprefix("asset:")
+    assert body(media, 0)["title"] == "Edited during download"
+
+
 def test_a_cancelled_scan_downloads_no_more_posters(tmp_path, monkeypatch):
     media = films(tmp_path, 3)
     calls = []
