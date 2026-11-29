@@ -912,14 +912,13 @@ class Tasks:
             raise
         for record in records:
             save = Path(record["save_path"])
-            old, new = source.relative_to(save), target.relative_to(save)
-            names = {
-                (new / path.relative_to(old)).as_posix()
-                if path.is_relative_to(old)
-                else str(path): size
-                for name, size in record["files"].items()
-                for path in [Path(name)]
-            }
+            old_path, new_path = source.relative_to(save), target.relative_to(save)
+            names = {}
+            for name, size in record["files"].items():
+                member = Path(name)
+                if member.is_relative_to(old_path):
+                    name = (new_path / member.relative_to(old_path)).as_posix()
+                names[name] = size
             record.update(mode="rename", current=str(save), current_files=names)
         file_move_undo.finish_receipt(item, source, target, records)
         item["note"] = f"Renommé dans les {len(group)} torrents qui partagent ce fichier"
