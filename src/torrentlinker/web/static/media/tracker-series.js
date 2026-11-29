@@ -4,7 +4,7 @@
    routes; a series' banner gets its seasons and episodes. A Member never sees a release.
    Loaded before view.js, so the transport is wrapped before the first request. */
 (() => {
-  const TS = {scope: null, by: new Map(), picked: null, loading: new Set()};
+  const TS = {scope: null, by: new Map(), picked: null, loading: new Map()};
   window.TSeries = TS;
   const inScope = () => TS.scope || (["series", "anime"].includes(media.view) ? media.view : null);
   const owner = () => state.setup?.owner !== false;
@@ -101,23 +101,26 @@
   };
   const seasonsText = list => list.length === 1 ? say(`season ${list[0]}`, `saison ${list[0]}`) : say(`seasons ${ranges(list)}`, `saisons ${ranges(list)}`);
   TS.ranges = ranges; TS.seasonsText = seasonsText;
+  const panelKey = id => JSON.stringify([mediaClient(), id]);
   async function panel(row) {
-    if (TS.by.has(row.tseries)) return TS.by.get(row.tseries);
-    if (TS.loading.has(row.tseries)) return null;
-    TS.loading.add(row.tseries);
-    try {
-      const found = await api(`media/tracker-series/${encodeURIComponent(row.tseries)}?${mediaQuery({})}`);
-      TS.by.set(row.tseries, found);
-      return found;
-    } catch (error) { TS.loading.delete(row.tseries); throw error; }
+    const key = panelKey(row.tseries);
+    if (TS.by.has(key)) return TS.by.get(key);
+    if (!TS.loading.has(key)) {
+      const loading = api(`media/tracker-series/${encodeURIComponent(row.tseries)}?${mediaQuery({})}`).then(found => {
+        TS.by.set(key, found);
+        return found;
+      }).finally(() => TS.loading.delete(key));
+      TS.loading.set(key, loading);
+    }
+    return TS.loading.get(key);
   }
   TS.panel = panel;
-  TS.forget = id => { TS.by.delete(id); TS.loading.delete(id); };
+  TS.forget = id => { const key = panelKey(id); TS.by.delete(key); TS.loading.delete(key); };
   const originalFeature = filmsFeature;
   filmsFeature = function (row, content, description, actions) {
     if (!row.tseries) return originalFeature(row, content, description, actions);
     for (const tag of content.querySelectorAll(".media-feature-tag")) if (/Version|Poids|File size/.test(tag.textContent)) tag.remove();
-    const title = content.querySelector("h2"), s = TS.by.get(row.tseries);
+    const title = content.querySelector("h2"), s = TS.by.get(panelKey(row.tseries));
     if (!s) {
       panel(row).then(found => { if (found && media.featureId === row.id) mediaRenderFeature(); }).catch(() => {});
       return;
@@ -143,6 +146,7 @@
   };
   const originalSelect = mediaSelectFeature;
   mediaSelectFeature = function (row) {
+    if (row.tseries && TS.by.has(panelKey(row.tseries))) TS.forget(row.tseries);
     TS.picked = row.tseries ? row.id : null;
     if (!row.tseries) $("media-episodes").classList.remove("ts-seasons-box");
     return originalSelect(row);
@@ -251,16 +255,25 @@
   const download = (release, control) => guard(() => filmsDownload(release, control));
   TS.seasonActions = (s, season, head) => {
     if (!owner()) return;
-    const best = releasesOf(season, "season")[0];
+    const singles = releasesOf(season, "episode");
+    const next = season.missing_episodes?.find(n => singles.some(r => r.episode === n && r.seeders > 0));
+    const best = next ? singles.find(r => r.episode === next && r.seeders > 0) : releasesOf(season, "season")[0];
+    if (next && best) {
+      const get = button(say(`Download episode ${next}`, `Télécharger l’épisode ${next}`), () => download(best, get), "media-secondary ts-get");
+      head.append(get); return;
+    }
     if (best) { const get = button(say("Download", "Télécharger"), () => download(best, get), "media-secondary ts-get"); head.append(get); }
   };
   TS.seasonReleases = (s, season, body) => {
     if (!owner() || !(season.releases || []).length) return;
     const box = element("div", undefined, "ts-releases");
     const packs = releasesOf(season, "season");
-    for (const release of [...packs, ...releasesOf(season, "integrale")]) {
+    const missing = new Set(season.missing_episodes || []);
+    const episodes = releasesOf(season, "episode").filter(r => missing.has(r.episode) && r.seeders > 0).sort((a,b) => a.episode - b.episode || better(a,b));
+    for (const release of [...episodes, ...packs, ...releasesOf(season, "integrale")]) {
       const line = mediaTrackerRelease({...release, published_at: null});
-      if (release === packs[0]) line.prepend(element("span", say("Pre-selected", "Pré-sélection"), "media-poster-badge films-inline"));
+      if (release.kind === "episode") line.prepend(element("span", say(`Missing episode ${release.episode}`, `Épisode ${release.episode} manquant`), "ts-pill"));
+      if (!episodes.length && release === packs[0]) line.prepend(element("span", say("Pre-selected", "Pré-sélection"), "media-poster-badge films-inline"));
       if (release.kind === "integrale") line.prepend(element("span", "Intégrale", "ts-pill integ"));
       const get = button(say("Download", "Télécharger"), () => download(release, get), "media-secondary ts-get"); line.append(get);
       box.append(line);
@@ -299,7 +312,8 @@
     toggle.append(element("span", open.has(key) ? "▾" : "▸", "ts-caret"), element("strong", say(`Season ${season.n}`, `Saison ${season.n}`)), element("span", season.count ? say(`${season.count} episodes`, `${season.count} épisodes`) : "", "ts-count"));
     const [kind, tone] = kindOf(season), pills = element("span", undefined, "ts-pills");
     if (season.state !== "none") pills.append(element("span", kind, `ts-pill ${tone}`));
-    if (season.owned) pills.append(element("span", say("In the Library", "Dans la médiathèque"), "ts-pill own"));
+    if (season.missing_episodes?.length) pills.append(element("span", say("Partly in the Library", "En partie en bibliothèque"), "ts-pill own"));
+    else if (season.owned) pills.append(element("span", say("In the Library", "Dans la médiathèque"), "ts-pill own"));
     else if (typeof TS.status === "function") { const extra = TS.status(s, season); if (extra) pills.append(element("span", extra[0], `ts-pill ${extra[1]}`)); }
     head.append(toggle, pills);
     if (typeof TS.seasonActions === "function") TS.seasonActions(s, season, head);
