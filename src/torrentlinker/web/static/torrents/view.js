@@ -112,6 +112,13 @@ function notify(s, kind = "bad") {
 }
 
 function paint() {
+  const actionDisabled = selected.size || pendingSelection ? "" : "disabled";
+  const selectionStatus = pendingSelection
+    ? t("Sélection en cours…", "Selecting…")
+    : everyMatch()
+      ? t(`Les ${count(snapshot.total)} torrents correspondants sont sélectionnés`, `All ${count(snapshot.total)} matching torrents selected`)
+      : `${count(selected.size)} ${t("sélectionné(s)", "selected")}`;
+
   document.documentElement.dataset.theme = theme;
   const rows = matching(),
     slice = rows;
@@ -139,9 +146,9 @@ function paint() {
             )
             .join("")}</div>`
         : ""
-    }<div class="toolbar"><button id="columns">${t("Colonnes", "Columns")}</button><button id="refresh">${t("Actualiser", "Refresh")}</button><button id="tracker-updates">${t("Trackers c411…", "c411 trackers…")}</button><button id="audit-history">${t("Audit c411", "c411 audit")}</button><button id="transfer-history">${t("Transferts", "Transfers")}</button><button id="trackers">${t("Vue par tracker", "Group by tracker")}</button><span class="muted">${t("Actualisation toutes les 5 s · sélection conservée", "Refresh every 5 s · selection preserved")}</span></div><div class="workspace"><section class="panel">${TLTorrentFilters.controls({ query, filters, language: lang, options: { state: ["seeding", "downloading", "paused", "checking", "error", "other"], category: snapshot.categories, tracker: snapshot.trackers, tag: snapshot.tags } })}${metricControls()}<div class="status"><span>${everyMatch() ? t(`Les ${count(snapshot.total)} torrents correspondants sont sélectionnés`, `All ${count(snapshot.total)} matching torrents selected`) : `${count(selected.size)} ${t("sélectionné(s)", "selected")}`}</span><div class="toolbar"><button data-action="resume" ${selected.size ? "" : "disabled"}>${t("Reprendre", "Resume")}</button><button data-action="pause" ${selected.size ? "" : "disabled"}>${t("Suspendre", "Pause")}</button><button id="transfer-selection" ${selected.size ? "" : "disabled"}>${t("Transférer…", "Transfer…")}</button><button id="more-actions" ${selected.size ? "" : "disabled"}>${t("Plus…", "More…")}</button><button data-action="remove" ${selected.size ? "" : "disabled"}>${t("Retirer…", "Remove…")}</button></div></div>${
+    }<div class="toolbar"><button id="columns">${t("Colonnes", "Columns")}</button><button id="refresh">${t("Actualiser", "Refresh")}</button><button id="tracker-updates">${t("Trackers c411…", "c411 trackers…")}</button><button id="audit-history">${t("Audit c411", "c411 audit")}</button><button id="transfer-history">${t("Transferts", "Transfers")}</button><button id="trackers">${t("Vue par tracker", "Group by tracker")}</button><span class="muted">${t("Actualisation toutes les 5 s · sélection conservée", "Refresh every 5 s · selection preserved")}</span></div><div class="workspace"><section class="panel">${TLTorrentFilters.controls({ query, filters, language: lang, options: { state: ["seeding", "downloading", "paused", "checking", "error", "other"], category: snapshot.categories, tracker: snapshot.trackers, tag: snapshot.tags } })}${metricControls()}<div class="status"><span>${selectionStatus}</span><div class="toolbar"><button data-action="resume" ${actionDisabled}>${t("Reprendre", "Resume")}</button><button data-action="pause" ${actionDisabled}>${t("Suspendre", "Pause")}</button><button id="transfer-selection" ${actionDisabled}>${t("Transférer…", "Transfer…")}</button><button id="more-actions" ${actionDisabled}>${t("Plus…", "More…")}</button><button data-action="remove" ${actionDisabled}>${t("Retirer…", "Remove…")}</button></div></div>${
       scenario === "normal"
-        ? `<div class="table-scroll"><table class="torrent-list"><thead><tr><th><input type="checkbox" id="select-page" aria-label="${t(`Tout sélectionner (${count(snapshot.total)})`, `Select all (${count(snapshot.total)})`)}" title="${t(`Tout sélectionner (${count(snapshot.total)})`, `Select all (${count(snapshot.total)})`)}" ${everyMatch() ? "checked" : ""}></th>${sortHeader("name", t("Torrent / état", "Torrent / state"))}${Object.entries(
+        ? `<div class="table-scroll"><table class="torrent-list"><thead><tr><th><input type="checkbox" id="select-page" aria-label="${t(`Tout sélectionner (${count(snapshot.total)})`, `Select all (${count(snapshot.total)})`)}" title="${t(`Tout sélectionner (${count(snapshot.total)})`, `Select all (${count(snapshot.total)})`)}" ${pendingSelection || everyMatch() ? "checked" : ""}></th>${sortHeader("name", t("Torrent / état", "Torrent / state"))}${Object.entries(
             cols,
           )
             .filter(([, v]) => v)
@@ -355,8 +362,8 @@ function bind() {
     shown = STEP;
     guard(load);
   };
-  $("more-actions").onclick = moreActions;
-  $("transfer-selection").onclick = (event) => guard(openTransfer, event.currentTarget);
+  $("more-actions").onclick = (event) => guard(() => withSelection(moreActions), event.currentTarget);
+  $("transfer-selection").onclick = (event) => guard(() => withSelection(openTransfer), event.currentTarget);
   $("transfer-history").onclick = (event) => guard(transferHistory, event.currentTarget);
   $("query").oninput = (e) => {
     query = e.target.value;
@@ -384,7 +391,7 @@ function bind() {
   document.querySelectorAll("[data-select]").forEach(
     (c) =>
       (c.onchange = () => {
-        allMatching = false;
+        manualSelection();
         c.checked
           ? selected.add(c.dataset.select)
           : selected.delete(c.dataset.select);
@@ -396,10 +403,13 @@ function bind() {
     head.indeterminate = !head.checked && selected.size > 0;
     head.onchange = () =>
       guard(async () => {
-        if (head.checked) await selectAll();
-        else {
+        if (head.checked) {
+          const ready = selectAll();
+          render();
+          await ready;
+        } else {
           selected.clear();
-          allMatching = false;
+          manualSelection();
         }
         render();
       });
@@ -451,14 +461,16 @@ function bind() {
   document
     .querySelectorAll("[data-action]")
     .forEach(
-      (b) => (b.onclick = (event) => guard(() => confirmAction(b.dataset.action), event.currentTarget)),
+      (b) => (b.onclick = (event) => guard(() => withSelection(() => confirmAction(b.dataset.action)), event.currentTarget)),
     );
 }
 async function confirmAction(
   action,
-  chosen = [...selected].map((k) => rowCache.get(k)).filter(Boolean),
+  chosen,
   extra = {},
 ) {
+  const version = selectionVersion, signature = JSON.stringify(listBody()), bulk = !chosen;
+  chosen ??= [...selected].map((k) => rowCache.get(k)).filter(Boolean);
   const d = $("dialog"),
     payload = {
       action,
@@ -469,6 +481,7 @@ async function confirmAction(
       ...extra,
     };
   const review = await request("review", payload);
+  if (bulk && (version !== selectionVersion || signature !== JSON.stringify(listBody()))) return;
   d.innerHTML = `<h2>${actionLabel(action)}</h2><p>${review.rows.length} torrents</p><div style="max-height:200px;overflow:auto">${review.rows.map((r) => `<p>${escape(r.name)} · ${escape(r.client_name)}<br><small>${escape(r.folder)}</small>${r.files ? `<ul>${r.files.map((f) => `<li>${escape(f.name)} · ${formatBytes(f.size)}</li>`).join("")}</ul>` : ""}</p>`).join("")}</div><p>${action === "delete" ? t("Les fichiers seront définitivement supprimés. D’autres torrents peuvent les utiliser.", "Files will be permanently deleted. Other torrents may use them.") : action === "remove" ? t("Les fichiers seront conservés.", "Files will be kept.") : t("Appliquer aux torrents affichés ci-dessus ?", "Apply to the torrents listed above?")}</p>${action === "remove" ? `<label><input type="checkbox" id="delete-files">${t("Supprimer aussi les fichiers", "Also delete files")}</label>` : ""}${reviewParameters(extra)}<p><button id="cancel">${t("Annuler", "Cancel")}</button> <button id="confirm" class="primary">${t("Confirmer", "Confirm")}</button></p>`;
   d.showModal();
   $("cancel").onclick = () => d.close();
@@ -486,7 +499,7 @@ async function confirmAction(
         });
         d.close();
         selected.clear();
-        allMatching = false;
+        manualSelection();
         await load();
         const names = new Map(chosen.map((c) => [`${c.raw.client_id}:${c.raw.hash}`, c.name])),
           outcomes = { failed: t("Échec", "Failed"), missing: t("Torrent absent", "Torrent no longer present"), verifying: t("Ignoré : vérification en cours", "Skipped: verification in progress"), sent: t("Envoyé", "Sent") },

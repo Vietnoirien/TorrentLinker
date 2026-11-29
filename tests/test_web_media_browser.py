@@ -1562,11 +1562,19 @@ def test_a_film_plays_at_the_top_of_the_page_on_every_screen(tmp_path, screen_na
             if screen_name.startswith("phone"):
                 description.evaluate("node => { node.scrollTop = node.scrollHeight; }")
             else:
+                # A shelf/status update can redraw the banner while Chromium handles End.
+                description.evaluate("""node => node.addEventListener('keydown', () => {
+                    requestAnimationFrame(() => mediaRenderFeature());
+                }, {once: true})""")
                 description.press("End")
             expect(description).to_contain_text(synopsis.strip())
             expect(description).to_have_js_property(
                 "scrollTop", description.evaluate("node => node.scrollHeight - node.clientHeight")
             )
+            if not screen_name.startswith("phone"):
+                expect(description).to_be_focused()
+                description.press("Home")
+                expect(description).to_have_js_property("scrollTop", 0)
             second_card.click()
             expect(feature.locator(".media-feature-poster .media-art-logo")).to_be_visible()
             assert geometry() == before_selection

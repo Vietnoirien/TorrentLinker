@@ -174,6 +174,14 @@ function mediaFileSize(value) {
   const unit = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log10(bytes || 1) / 3)));
   return `${new Intl.NumberFormat(language, {maximumFractionDigits: unit ? 1 : 0}).format(bytes / 1000 ** unit)} ${units[unit]}`;
 }
+// Keep the synopsis and its ancestors connected during a refresh. Detaching the focused
+// scroll container interrupts the browser's native End/PageDown animation.
+function mediaFeatureSlot(parent, className) {
+  const slot = parent.querySelector(`:scope > .${className}`) || element("div", undefined, className);
+  for (const child of [...parent.children]) if (child !== slot) child.remove();
+  if (!slot.parentNode) parent.append(slot);
+  return slot;
+}
 function mediaRenderFeature() {
   const root = $("media-feature");
   const candidates = [...media.rows, ...media.continueRows, ...media.homeRows.flatMap(r => r.rows)];
@@ -187,39 +195,38 @@ function mediaRenderFeature() {
   }
   // Another film fades in behind its title; nothing moves.
   const changed = media.shownFeature !== undefined && media.shownFeature !== row.id;
-  const synopsisScroll = changed ? 0 : root.querySelector(".media-feature-description")?.scrollTop || 0;
   media.shownFeature = row.id;
   root.classList.remove("fade"); if (changed) { void root.offsetWidth; root.classList.add("fade"); }
   media.featureId = row.id; media.selected = row;
   if(typeof mediaSelectionChanged === "function")mediaSelectionChanged(row);
   const scroll = root.querySelector(".media-focus-strip")?.scrollLeft || 0;
   const focused = document.activeElement?.closest?.(".media-focus-choice")?.dataset.id;
-  root.replaceChildren();
-  const art = mediaArt(row, "media-feature-art"); root.append(art);
+  if (changed) root.replaceChildren();
+  const copy = mediaFeatureSlot(root, "media-feature-copy");
+  const content = mediaFeatureSlot(copy, "media-feature-content");
+  const description = mediaFeatureSlot(content, "media-feature-description");
+  const art = mediaArt(row, "media-feature-art"); root.prepend(art);
   // Horizon draws the featured artwork, blurred, behind the whole page.
   const backdrop = art.querySelector("img"), page = $("view-media");
   if (!backdrop) page.style.removeProperty("--horizon-art");
   else backdrop.addEventListener("load", () => { if (media.featureId === row.id) page.style.setProperty("--horizon-art", `url("${backdrop.src}")`); }, {once: true});
-  const copy = element("div", undefined, "media-feature-copy");
   // The poster sits left of the title and description, over the same artwork backdrop.
-  copy.classList.add("has-poster"); copy.append(mediaArt(row, "media-feature-poster"));
-  const content = element("div", undefined, "media-feature-content"); copy.append(content);
-  content.append(element("h2", row.title));
+  copy.classList.add("has-poster"); copy.prepend(mediaArt(row, "media-feature-poster"));
+  description.before(element("h2", row.title));
   const facts = [row.year, row.duration > 0 ? mediaTime(row.duration) : "", row.rating ? `★ ${row.rating}` : ""].filter(Boolean);
   const meta = element("p", facts.join(" · "), "media-feature-meta");
   if (typeof mediaRatingBadge === "function") mediaRatingBadge(row, meta);
-  content.append(meta);
+  description.before(meta);
   if (media.layout === "horizon" && typeof mediaFlags === "function") {
     const flags = element("ul", undefined, "media-feature-flags");
     for (const [text, strong] of mediaFlags(row)) flags.append(element("li", text, strong ? "strong" : ""));
-    if (flags.childElementCount) content.append(flags);
+    if (flags.childElementCount) description.before(flags);
   }
-  const description = element("div", undefined, "media-feature-description");
   description.tabIndex = 0; description.setAttribute("aria-label", say("Full synopsis", "Synopsis complet"));
-  description.append(element("p", row.description || say("No local synopsis available.", "Aucun synopsis local disponible.")));
-  content.append(description);
-  // A status refresh must not send someone reading a long synopsis back to its start.
-  requestAnimationFrame(() => { if (description.isConnected) description.scrollTop = synopsisScroll; });
+  const synopsis = row.description || say("No local synopsis available.", "Aucun synopsis local disponible.");
+  const paragraph = description.firstElementChild || description.appendChild(element("p"));
+  if (paragraph.textContent !== synopsis) paragraph.textContent = synopsis;
+  while (paragraph.nextElementSibling) paragraph.nextElementSibling.remove();
   const tags = element("dl", undefined, "media-feature-tags"); tags.id = "media-feature-details";
   const flags = typeof mediaFlags === "function" ? mediaFlags({...row, release: row.tracker?.name || row.release}) : [];
   const languages = row.language || flags.map(([text]) => text).find(text => ["MULTI", "VF", "VOSTFR"].includes(text));
@@ -229,12 +236,12 @@ function mediaRenderFeature() {
   }
   content.append(tags);
   const actions = element("div", undefined, "media-feature-actions");
-  if (row.film) { filmsFeature(row, content, description, actions); content.append(actions); root.append(copy); return; }
+  if (row.film) { filmsFeature(row, content, description, actions); content.append(actions); return; }
   if (row.tracker) {
     // A film on c411, not in the library: its best release, and a way to queue it.
     description.append(mediaTrackerRelease(row.tracker));
     // A Member asks instead (requests.js).
-    if (state.setup?.owner === false) { mediaRequestActions(row, description, actions); content.append(actions); root.append(copy); return; }
+    if (state.setup?.owner === false) { mediaRequestActions(row, description, actions); content.append(actions); return; }
     const queue = button(say("Download", "Télécharger"), () => guard(async () => {
       queue.disabled = true;
       try {
@@ -244,7 +251,7 @@ function mediaRenderFeature() {
         if (upgrade) await mediaReplaceRefresh?.();
       } finally { queue.disabled = false; }
     }), "media-primary");
-    actions.append(queue); content.append(actions); root.append(copy);
+    actions.append(queue); content.append(actions);
     // A better version of a library film: the Owner may replace the old one (replace.js).
     if (row.tracker.own_score !== undefined && typeof mediaReplaceCard === "function") mediaReplaceCard(row, actions, queue);
     return;
@@ -274,7 +281,6 @@ function mediaRenderFeature() {
   info.ontoggle = () => { if (info.isConnected) media.infoOpen = info.open; };
   actions.append(play, seen, info);
   content.append(actions);
-  root.append(copy);
   const strip = element("div", undefined, "media-focus-strip"); strip.id = "media-focus-strip"; strip.setAttribute("aria-label", say("Select a featured title", "Choisir le titre mis en avant"));
   for (const item of media.rows) {
     const choice = button("", () => mediaSelectFeature(item), "media-focus-choice");
