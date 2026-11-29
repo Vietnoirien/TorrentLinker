@@ -1,0 +1,357 @@
+"""Move a registered release to its library while retaining each client's original names."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import stat
+import tempfile
+from pathlib import Path
+
+from torrentlinker.file_storage import StorageError, fingerprint, rename_new
+from torrentlinker.reseed_links import relative_path
+from torrentlinker.storage_moves import metadata, verify_at
+
+
+def file_id(path: Path) -> list[int]:
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        raise StorageError(f"Expected a regular file at {path}.")
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def directory_id(path: Path) -> list[int]:
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode):
+        raise StorageError(f"The reserved directory changed: {path}")
+    return [st.st_dev, st.st_ino]
+
+
+class RangerLinks:
+    """Keep originals until every client has verified the complete destination layout."""
+
+    def __init__(self, tasks, task, item, plan, cancelled, allowed):
+        self.tasks, self.storage = tasks, tasks.storage
+        self.actor, self.item, self.plan = task["actor"], item, plan
+        self.cancelled, self.allowed = cancelled, allowed
+        self.key = plan["link_transaction"]
+        self.top = Path(item["from"])
+        self.dest = Path(plan["dest"])
+        self.landed = self.dest / Path(plan["new_top"]).name
+        self.state = self.storage.ranger_checkpoint(self.key)
+        self.clients = {}
+
+    def save(self):
+        self.storage.ranger_checkpoint(self.key, self.state)
+
+    def check_cancel(self):
+        if self.cancelled():
+            raise InterruptedError("cancelled")
+
+    def prepare(self):
+        steps = {
+            Path(step["from"]): self.dest / Path(step["to"]).relative_to(self.top.parent)
+            for step in self.plan["renames"]
+        }
+        if self.top.is_dir():
+            for file in self.top.rglob("*"):
+                if file.is_symlink():
+                    raise StorageError(f"Cannot organise a release containing a link: {file}")
+                if not file.is_dir():
+                    steps.setdefault(file, self.landed / file.relative_to(self.top))
+        else:
+            steps.setdefault(self.top, self.landed)
+        if len(set(steps.values())) != len(steps):
+            raise StorageError("Two source files map to the same destination.")
+        files = []
+        for source, final in steps.items():
+            self.tasks._guard(source, self.allowed)
+            self.tasks._guard(final, self.allowed)
+            if not final.is_relative_to(self.landed):
+                raise StorageError(f"Unexpected destination {final}.")
+            if source != final and os.path.lexists(final):
+                raise StorageError(f"{final} already exists.")
+            files.append(dict(source=str(source), final=str(final), original=file_id(source)))
+        clients = []
+        for desc in self.plan["link_clients"]:
+            save = Path(desc["save_path"])
+            for name, size in desc["files"].items():
+                source = save / relative_path(name)
+                if source not in steps or source.stat().st_size != size:
+                    raise StorageError(f"Cannot locate the whole registered file {name}.")
+            clients.append(dict(desc, layout=None, touched=False))
+        self.state = dict(phase="prepare", files=files, clients=clients, directories=[])
+        self.save()
+
+    def connect(self):
+        for desc in self.state["clients"]:
+            client = self.tasks.client_of(desc["client_id"])
+            if client is None or not callable(getattr(client, "repoint", None)):
+                raise StorageError("The configured client cannot repoint this torrent.")
+            if str(self.tasks.link_root_of(desc["client_id"])) != desc["link_root"]:
+                raise StorageError("The configured Link Folder changed.")
+            torrent = client.torrent(desc["hash"], with_files=True)
+            if (
+                torrent is None
+                or torrent.files != desc["files"]
+                or str(torrent.save_path) not in {desc["save_path"], desc["layout"]}
+            ):
+                raise StorageError("The torrent's registered paths changed. Review its location.")
+            self.clients[desc["client_id"], desc["hash"]] = client, metadata(client, desc["hash"])
+
+    def publish(self, row):
+        source, final = Path(row["source"]), Path(row["final"])
+        if file_id(source) != row["original"]:
+            raise StorageError(f"The source file changed at {source}.")
+        if source == final:
+            return
+        if os.path.lexists(final):
+            if file_id(final) != row.get("published"):
+                raise StorageError(f"Cannot verify ownership of {final}.")
+            return
+        missing = []
+        parent = final.parent
+        while not parent.exists():
+            missing.append(parent)
+            parent = parent.parent
+        for parent in reversed(missing):
+            try:
+                parent.mkdir()
+            except FileExistsError:
+                if not parent.is_dir() or parent.is_symlink():
+                    raise
+            else:
+                st = parent.stat()
+                self.state["directories"].append([str(parent), st.st_dev, st.st_ino])
+                self.save()
+        if not row.get("stage"):
+            row["stage"] = tempfile.mkdtemp(prefix=".tl-ranger-", dir=final.parent)
+            row["stage_identity"] = directory_id(Path(row["stage"]))
+            self.save()
+        if directory_id(Path(row["stage"])) != row["stage_identity"]:
+            raise StorageError("The staging directory was replaced.")
+        staged = Path(row["stage"]) / "payload"
+        if not os.path.lexists(staged):
+            try:
+                os.link(source, staged)
+            except OSError:
+                self.tasks._copy(source, staged, self.item, self.cancelled)
+        elif file_id(staged) != row.get("published"):
+            # A crash between staging and recording identity must not adopt unrelated bytes.
+            from torrentlinker.file_tasks import digest
+
+            if digest(staged, self.cancelled) != digest(source, self.cancelled):
+                raise StorageError(f"The staged copy of {source} could not be verified.")
+        row["published"] = file_id(staged)
+        self.save()
+        rename_new(staged, final)
+        Path(row["stage"]).rmdir()
+
+    def layout(self, desc):
+        root = Path(desc["link_root"])
+        if desc["layout"] is None:
+            directory = Path(tempfile.mkdtemp(prefix="torrentlinker-", dir=root))
+            directory.chmod(root.stat().st_mode & 0o777)
+            desc["layout"] = str(directory)
+            desc["layout_identity"] = directory_id(directory)
+            self.save()
+        directory = Path(desc["layout"])
+        if directory.parent != root or directory_id(directory) != desc["layout_identity"]:
+            raise StorageError("The reserved Link Folder is no longer available.")
+        finals = {r["source"]: r["final"] for r in self.state["files"]}
+        client, _ = self.clients[desc["client_id"], desc["hash"]]
+        for name in desc["files"]:
+            name = relative_path(name)
+            link = directory / name
+            if any(p.is_symlink() for p in link.parents if p.is_relative_to(directory)):
+                raise StorageError("A Link Folder directory has changed.")
+            link.parent.mkdir(parents=True, exist_ok=True)
+            target = getattr(client, "client_path", str)(
+                finals[str(Path(desc["save_path"]) / name)]
+            )
+            if os.path.lexists(link):
+                if not link.is_symlink() or os.readlink(link) != target:
+                    raise StorageError(f"A prepared link has changed: {link}")
+            else:
+                link.symlink_to(target)
+
+    def point(self, desc, key):
+        client, data = self.clients[desc["client_id"], desc["hash"]]
+        hash = desc["hash"]
+        client.pause(hash)
+        client.repoint(hash, desc[key], data)
+        verify_at(client, hash, Path(desc[key]))
+        client.start(hash)
+
+    def validate_finals(self):
+        for row in self.state["files"]:
+            if file_id(Path(row["final"])) != row.get("published", row["original"]):
+                raise StorageError(f"The organised file changed: {row['final']}")
+
+    def rollback(self):
+        # Leave both sets of bytes and link trees available if even one rollback is uncertain.
+        errors = []
+        for desc in reversed(self.state["clients"]):
+            if desc["touched"]:
+                try:
+                    self.point(desc, "save_path")
+                    desc["touched"] = False
+                    self.save()
+                except Exception as error:
+                    errors.append(str(error))
+        if errors:
+            raise StorageError("Could not verify the original registration: " + ", ".join(errors))
+        for row in self.state["files"]:
+            source, final = Path(row["source"]), Path(row["final"])
+            if source != final and os.path.lexists(final) and row.get("published"):
+                if file_id(final) != row["published"] or file_id(source) != row["original"]:
+                    raise StorageError(f"Keep both files for review: {source}, {final}")
+                final.unlink()
+            if row.get("stage"):
+                stage = Path(row["stage"])
+                if not os.path.lexists(stage):
+                    continue
+                if directory_id(stage) != row["stage_identity"]:
+                    raise StorageError("The staging directory was replaced.")
+                staged = stage / "payload"
+                if (
+                    row.get("published")
+                    and staged.is_file()
+                    and file_id(staged) == row["published"]
+                ):
+                    staged.unlink()
+                with contextlib.suppress(OSError):
+                    stage.rmdir()
+        for desc in self.state["clients"]:
+            if desc["layout"]:
+                directory = Path(desc["layout"])
+                if directory_id(directory) != desc["layout_identity"]:
+                    raise StorageError("The reserved Link Folder changed during rollback.")
+                finals = {r["source"]: r["final"] for r in self.state["files"]}
+                client, _ = self.clients[desc["client_id"], desc["hash"]]
+                for name in desc["files"]:
+                    link = directory / relative_path(name)
+                    if any(p.is_symlink() for p in link.parents if p.is_relative_to(directory)):
+                        raise StorageError("A Link Folder directory has changed.")
+                    target = finals[str(Path(desc["save_path"]) / name)]
+                    if link.is_symlink() and os.readlink(link) == getattr(
+                        client, "client_path", str
+                    )(target):
+                        link.unlink()
+                    self.prune_within(link.parent, directory)
+        for path, device, inode in reversed(self.state["directories"]):
+            folder = Path(path)
+            with contextlib.suppress(OSError):
+                st = folder.lstat()
+                if (st.st_dev, st.st_ino) == (device, inode):
+                    folder.rmdir()
+        self.state["phase"] = "rolled_back"
+        self.save()
+
+    @staticmethod
+    def prune_within(folder, root):
+        while folder.is_relative_to(root):
+            try:
+                folder.rmdir()
+            except OSError:
+                return
+            folder = folder.parent
+
+    def finish(self):
+        self.validate_finals()
+        owners = {(d["client_id"], d["hash"]) for d in self.state["clients"]}
+        reason = f"Ranger {self.key}"
+        for row in self.state["files"]:
+            source, final = Path(row["source"]), Path(row["final"])
+            if source != final:
+                previous = self.storage.ranger_trash_entry(source, reason)
+                if previous is None:
+                    if file_id(source) != row["original"]:
+                        raise StorageError(f"The original changed at {source}.")
+                    if any(
+                        (s["client_id"], s["hash"]) not in owners
+                        for _, s in self.tasks.seeds(source)
+                    ):
+                        raise StorageError(f"Another torrent now uses {source}.")
+                    previous = self.storage.trash(source, self.actor, reason)["id"]
+                if os.path.lexists(source):
+                    raise StorageError(
+                        f"The original path remains occupied: {source}. Review its trash entry."
+                    )
+                row["trash_id"] = previous
+                self.prune_within(source.parent, self.top)
+        receipt = {
+            "files": [
+                dict(
+                    source=r["source"],
+                    final=r["final"],
+                    identity=fingerprint(Path(r["final"])),
+                    trash_id=r.get("trash_id"),
+                )
+                for r in self.state["files"]
+            ],
+            "clients": [
+                {k: d[k] for k in ("client_id", "hash", "save_path", "layout", "files")}
+                for d in self.state["clients"]
+            ],
+        }
+        self.item.update(
+            final=str(self.landed),
+            verified=True,
+            progress=1.0,
+            note="Rangé et revérifié via le Dossier de liens",
+            undo={"ranger_links": receipt},
+        )
+        for row in self.state["files"]:
+            if row["source"] != row["final"]:
+                try:
+                    self.tasks.followed(Path(row["source"]), Path(row["final"]))
+                except Exception:  # the move is complete even if the index needs refreshing
+                    logging.getLogger(__name__).warning(
+                        "Could not follow %s to %s.", row["source"], row["final"], exc_info=True
+                    )
+        self.tasks.refresh(sorted({d["client_id"] for d in self.state["clients"]}))
+
+    def run(self):
+        if not self.state:
+            self.prepare()
+        self.connect()
+        if self.state["phase"] in {"rollback", "rolled_back"}:
+            if self.state["phase"] == "rollback":
+                self.rollback()
+            raise StorageError("The interrupted operation was rolled back.")
+        if self.state["phase"] == "verified":
+            # A crash after client verification can precede the last source cleanup.
+            # Verify again before removing any more originals, even if a client was
+            # manually moved back while TorrentLinker was offline.
+            for desc in self.state["clients"]:
+                client, _ = self.clients[desc["client_id"], desc["hash"]]
+                torrent = client.torrent(desc["hash"], with_files=True)
+                if torrent is None or str(torrent.save_path) != desc["layout"]:
+                    raise StorageError(
+                        "The verified seed moved since the interruption. Review both paths."
+                    )
+                self.layout(desc)
+                verify_at(client, desc["hash"], Path(desc["layout"]))
+                client.start(desc["hash"])
+        else:
+            try:
+                for row in self.state["files"]:
+                    self.check_cancel()
+                    self.publish(row)
+                for desc in self.state["clients"]:
+                    self.check_cancel()
+                    self.layout(desc)
+                    desc["touched"] = True
+                    self.save()
+                    self.point(desc, "layout")
+                self.validate_finals()
+                self.state["phase"] = "verified"
+                self.save()
+            except Exception as error:
+                self.state["phase"] = "rollback"
+                self.save()
+                self.rollback()
+                raise StorageError(f"The original files were kept: {error}") from error
+        self.finish()

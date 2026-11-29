@@ -205,3 +205,98 @@ def test_overlapping_torrents_restore_names_when_client_applies_rename_then_erro
     assert item["state"] == "failed" and "lost client response" in item["reason"]
     assert source.read_bytes() == b"episode" and not target.exists()
     assert old in primary.torrents[A].files and old in secondary.torrents[B].files
+
+    secondary.rename_file = apply
+    for client, key in ((primary, A), (secondary, B)):
+        client.torrents[key] = replace(client.torrents[key], progress=1)
+    _, item = one(tasks, "rename", source, target)
+    tasks.undo_operation(item["operation"], "owner")
+    assert source.read_bytes() == b"episode" and not target.exists()
+    assert old in primary.torrents[A].files and old in secondary.torrents[B].files
+
+
+def test_shared_move_undo_survives_restart(world):
+    root, tasks, first, second = shared_world(world)
+    source, to = root / "Films/Dune.mkv", root / "Downloads"
+    _, item = one(tasks, "move", source, to)
+    restarted = Tasks(tasks.storage, seeds=tasks.seeds, client_of=tasks.client_of, threaded=False)
+    assert restarted.undo_operation(item["operation"], "owner") == str(source)
+    assert source.exists() and not (to / source.name).exists()
+    for client, hash in ((first, A), (second, B)):
+        assert client.torrents[hash].save_path == source.parent
+        assert ("recheck", hash) in client.calls
+
+
+def test_shared_rename_undo_validates_layout_and_owners(world, tmp_path):
+    import pytest
+
+    from torrentlinker.file_storage import StorageError
+
+    links = tmp_path / "layouts"
+    links.mkdir()
+    root, tasks, first, second = shared_world(world, str(links))
+    source, final = root / "Films/Dune.mkv", root / "Films/Renamed.mkv"
+    _, item = one(tasks, "rename", source, final)
+    layout = second.torrents[B].save_path
+    extra = layout / "unrelated"
+    extra.write_bytes(b"keep")
+    with pytest.raises(StorageError, match="contents changed"):
+        tasks.undo_operation(item["operation"], "owner")
+    assert final.exists() and not source.exists() and extra.read_bytes() == b"keep"
+    extra.unlink()
+    tasks.undo_operation(item["operation"], "owner")
+    assert source.exists() and not final.exists() and not layout.exists()
+    assert first.torrents[A].files == second.torrents[B].files == {"Dune.mkv": 3000}
+
+
+def test_repoint_only_cross_disk_undo_restores_retained_original(world, monkeypatch):
+    import pytest
+
+    from tests.test_file_tasks import seeded_world
+    from torrentlinker import file_tasks
+    from torrentlinker.file_storage import StorageError
+
+    root, storage, tasks, client = seeded_world(world, native=False)
+    monkeypatch.setattr(file_tasks, "same_device", lambda a, b: False)
+    client.torrents[A] = replace(client.torrents[A], progress=1)
+    source, target = root / "Films/Dune.mkv", root / "Downloads/Dune.mkv"
+    inode = source.stat().st_ino
+    _, item = one(tasks, "move", source, target.parent)
+    assert item["verified"]
+    with pytest.raises(StorageError, match="may not touch"):
+        tasks.undo_operation(item["operation"], "member", lambda path: path == target)
+    tasks.undo_operation(item["operation"], "owner")
+    assert source.stat().st_ino == inode and not target.exists()
+    assert client.torrents[A].save_path == source.parent
+    assert all(
+        entry["id"] != item["trashed"]
+        for disk in storage.listing()["disks"]
+        for entry in disk["items"]
+    )
+
+
+def test_failed_inverse_recheck_restores_both_clients_and_allows_retry(world, monkeypatch):
+    import pytest
+
+    from torrentlinker import file_move_undo
+    from torrentlinker.file_storage import StorageError
+
+    root, tasks, first, second = shared_world(world)
+    source, to = root / "Films/Dune.mkv", root / "Downloads"
+    _, item = one(tasks, "move", source, to)
+    original = file_move_undo.verify_at
+
+    def reject_second(client, key, folder, **kwargs):
+        if key == B and folder == source.parent:
+            raise StorageError("fixture verification failed")
+        original(client, key, folder, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_move_undo, "verify_at", reject_second)
+        with pytest.raises(StorageError, match="^fixture verification failed$"):
+            tasks.undo_operation(item["operation"], "owner")
+    assert not source.exists() and (to / source.name).read_bytes() == b"d" * 3000
+    assert first.torrents[A].save_path == second.torrents[B].save_path == to
+    restarted = Tasks(tasks.storage, seeds=tasks.seeds, client_of=tasks.client_of, threaded=False)
+    restarted.undo_operation(item["operation"], "owner")
+    assert first.torrents[A].save_path == second.torrents[B].save_path == source.parent

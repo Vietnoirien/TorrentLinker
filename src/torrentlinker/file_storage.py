@@ -115,6 +115,7 @@ class FileStorage:
         with self._db:
             self._db.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS ranger_links (id TEXT PRIMARY KEY, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS operations (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, actor TEXT NOT NULL,
                     started REAL NOT NULL, finished REAL, state TEXT NOT NULL,
@@ -325,7 +326,10 @@ class FileStorage:
                 "undoable": r["state"] == "done"
                 and (
                     (r["kind"] == "trash" and json.loads(r["undo"]).get("restore") in trashed)
-                    or (r["kind"] in {"move", "rename"} and "item" in json.loads(r["undo"]))
+                    or (
+                        r["kind"] in {"move", "rename", "ranger"}
+                        and "item" in json.loads(r["undo"])
+                    )
                 ),
                 "id": r["id"],
                 "kind": r["kind"],
@@ -348,6 +352,28 @@ class FileStorage:
         if row["kind"] != "trash" or not trashed:
             raise StorageError("This operation cannot be undone.")
         return self.restore(trashed, actor)
+
+    def ranger_checkpoint(self, identifier: str, state: dict | None = None) -> dict:
+        """Persist each Ranger phase independently of task history so a restart can finish it."""
+        with self._lock, self._db:
+            if state is not None:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO ranger_links VALUES (?,?)",
+                    (identifier, json.dumps(state)),
+                )
+                return state
+            row = self._db.execute(
+                "SELECT state FROM ranger_links WHERE id=?", (identifier,)
+            ).fetchone()
+            return json.loads(row[0]) if row else {}
+
+    def ranger_trash_entry(self, source: Path, reason: str) -> str | None:
+        """Recover a trash operation completed just before a Ranger checkpoint."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT id FROM trash WHERE original=? AND reason=?", (str(source), reason)
+            ).fetchone()
+            return row[0] if row else None
 
     def reconcile(self) -> int:
         """Settle what a stop left half done: what moved is done, what did not is failed."""
@@ -477,6 +503,26 @@ class FileStorage:
             )
         self.finish(operation, "done")
         return self._item(self._row(identifier), self.retention_days())
+
+    def trash_identity(self, identifier: str) -> str:
+        """Verify the retained original while preparing or replaying a composite undo."""
+        return fingerprint(Path(self._row(identifier)["stored"]))
+
+    def retained_original(self, identifier: str, original: Path) -> Path | None:
+        """Locate this move's retained original, if still in the Corbeille."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT original, stored, identity FROM trash WHERE id=?", (identifier,)
+            ).fetchone()
+        if row is None:
+            return None
+        stored = Path(row["stored"])
+        if Path(row["original"]) != original:
+            raise StorageError("The recorded trash entry belongs to another path.")
+        self.under_roots(stored)
+        if stored == original and fingerprint(original) != row["identity"]:
+            raise StorageError("The in-place trash item changed.")
+        return stored
 
     def _row(self, identifier: str) -> sqlite3.Row:
         row = self._db.execute("SELECT * FROM trash WHERE id=?", (identifier,)).fetchone()
