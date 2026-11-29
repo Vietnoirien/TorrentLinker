@@ -88,6 +88,7 @@ class TransmissionApi:
     several labels per torrent, which stand for the port's tags as they are.
     """
 
+    rename_within_parent_only = True
     supports_category_tags = True
 
     def __init__(

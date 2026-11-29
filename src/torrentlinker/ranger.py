@@ -842,14 +842,18 @@ class Board:
                     members[info["client_id"], info["hash"]] = info
         return list(members.values())
 
-    def _link_descriptor(self, top, plan, info, client, root):
+    def _client_descriptor(self, top, plan, info, client, root=None):
         """Validate every old torrent name against its physical source and proposed landing."""
-        link_root = plain_path(Path(root))
-        if not link_root.is_dir() or not os.access(link_root, os.W_OK | os.X_OK):
-            raise ValueError(f"Choose a writable Link Folder for {info['client']}.")
         landed = Path(plan["dest"]) / Path(plan["new_top"]).name
-        if link_root.is_relative_to(top) or link_root.is_relative_to(landed):
-            raise ValueError("Choose a Link Folder outside the item being ranged.")
+        mapped = getattr(client, "client_path", str)
+        if root is not None:
+            link_root = plain_path(Path(root))
+            if not link_root.is_dir() or not os.access(link_root, os.W_OK | os.X_OK):
+                raise ValueError(f"Choose a writable Link Folder for {info['client']}.")
+            if link_root.is_relative_to(top) or link_root.is_relative_to(landed):
+                raise ValueError("Choose a Link Folder outside the item being ranged.")
+            if not Path(mapped(str(link_root))).is_absolute():
+                raise ValueError("The client needs an absolute, compatible Link Folder path.")
         torrent = client.torrent(info["hash"], with_files=True)
         if torrent is None or not torrent.files:
             raise ValueError(f"{info['client']} did not provide the files of {info['name']}.")
@@ -859,9 +863,16 @@ class Board:
         if save != Path(info["save_path"]) or torrent.progress < 1:
             raise ValueError(f"{info['name']} changed in its Torrent Client. Refresh the plan.")
         renames = {Path(step["from"]): Path(step["to"]) for step in plan["renames"]}
-        mapped = getattr(client, "client_path", str)
-        if not Path(mapped(str(link_root))).is_absolute():
-            raise ValueError("The client needs an absolute, compatible Link Folder path.")
+        native = root is None
+        dest = Path(plan["dest"])
+        if native and (
+            save != top.parent
+            or not all(
+                callable(getattr(client, op, None)) for op in ("set_location", "rename_file")
+            )
+        ):
+            raise ValueError("The native client cannot move the complete release from this folder.")
+        finals, moving_targets = set(), set()
         names = set()
         for name, size in torrent.files.items():
             rel = relative_path(name)
@@ -875,13 +886,46 @@ class Board:
                 final = landed / old.relative_to(top)
             else:
                 raise ValueError(f"{info['name']} also uses files outside the Ranger selection.")
+            if native:
+                target = final.relative_to(dest)
+                transfer_root = dest / rel.parts[0]
+                if dest != save and os.path.lexists(transfer_root):
+                    raise ValueError(f"The native move would overlap {transfer_root}.")
+                if (
+                    getattr(client, "rename_within_parent_only", False)
+                    and rel.parent != target.parent
+                ):
+                    raise ValueError(f"{info['client']} cannot relocate files within a torrent.")
+                if not final.is_relative_to(landed) or final in finals:
+                    raise ValueError("The native client's destination names overlap.")
+                plain_path(final)
+                if final != old and os.path.lexists(final):
+                    raise ValueError(f"{final} already exists.")
+                finals.add(final)
+                if target != rel:
+                    moving_targets.add(final)
             if source_identity(old)[2] != size:
                 raise ValueError(f"The file size changed for {old}.")
             if not Path(mapped(str(final))).is_absolute():
                 raise ValueError("The client needs an absolute, compatible Link Folder target.")
+        if native:
+            selected = set(renames)
+            if top.is_dir():
+                for path in top.rglob("*"):
+                    if path.is_symlink():
+                        raise ValueError(f"Cannot organise a release containing a link: {path}")
+                    if not path.is_dir():
+                        selected.add(path)
+            else:
+                selected.add(top)
+            original_names = {dest / rel for rel in names}
+            if original_names.intersection(moving_targets):
+                raise ValueError("The native rename would overlap another original file.")
+            if {save / rel for rel in names} != selected:
+                raise ValueError("The native torrent must own all files in the Ranger selection.")
         return {
             "client_id": info["client_id"], "hash": info["hash"], "save_path": str(save),
-            "link_root": str(link_root), "files": dict(torrent.files),
+            **({"link_root": str(link_root)} if not native else {}), "files": dict(torrent.files),
         }  # fmt: skip
 
     def _seed_plan(self, item: Item, plan: dict, members: list[dict]) -> tuple[str, list[str]]:
@@ -915,10 +959,11 @@ class Board:
         transaction = any(repoints) and (bool(renames) or plan.get("merge")) and not single_rename
         if any(repoints) and plan.get("duplicate") and renames:
             return "This shared duplicate requires a separate review.", []
-        if transaction and not all(repoints):
-            return "This rename mixes clients that move data with clients that use links.", []
+        if transaction and repoints.count(False) > 1:
+            return "This group has several clients that would move the same data.", []
         primary_save = Path(members[0]["save_path"])
         descriptors, links = [], []
+        native_primary = None
         for index, (info, client) in enumerate(zip(members, clients, strict=True)):
             shares_native_location = Path(info["save_path"]) == primary_save == top.parent
             secondary_link = index > 0 and (
@@ -927,22 +972,28 @@ class Board:
             needs_link = transaction or (repoints[index] and renames) or secondary_link
             if not needs_link:
                 continue
-            root = self.link_root_of(info["client_id"])
-            if not root:
+            native = transaction and not repoints[index]
+            root = None if native else self.link_root_of(info["client_id"])
+            if not native and not root:
                 return f"Dossier de liens requis : {info['name']} ({info['client']}).", []
             try:
-                descriptor = self._link_descriptor(top, plan, info, client, root)
+                descriptor = self._client_descriptor(top, plan, info, client, root)
             except (OSError, ValueError) as error:
                 return str(error), []
+            if native:
+                native_primary = descriptor
+                continue
             if repoints[index] and single_rename:
                 files = descriptor["files"]
                 if len(files) != 1 or Path(info["save_path"]) / next(iter(files)) != top:
                     return f"{info['client']} can only rename the whole single-file torrent.", []
             descriptors.append(descriptor)
-            links.extend([root] * len(descriptor["files"]))
+            links.extend([descriptor["link_root"]] * len(descriptor["files"]))
         if transaction:
             plan["link_transaction"] = uuid.uuid4().hex
             plan["link_clients"] = descriptors
+            if native_primary:
+                plan["native_primary"] = native_primary
         return "", links
 
     # -- Planning one item ---------------------------------------------------------------------
