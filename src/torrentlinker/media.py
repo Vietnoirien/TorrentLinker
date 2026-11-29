@@ -989,6 +989,41 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             return row.infohash.lower()
         return ""
 
+    @staticmethod
+    def _catalogue_details(store, release):
+        """Adapt the C411 facts already fetched for this release to the library detail format."""
+        read = getattr(store, "catalogue_metadata", None)
+        if read is None or getattr(store, "tracker", "c411") != "c411":
+            return {}
+        row = read([release]).get(release, {})
+        media = row.get("media") or {}
+        kind = media.get("kind")
+        if (
+            kind not in ("movie", "tv")
+            or not media.get("title")
+            or not (media.get("overview") or row.get("posterUrl"))
+            or not (media.get("cast") or media.get("directors"))
+        ):
+            return {}
+        details = {
+            name: media[name]
+            for name in (
+                "title",
+                "originalTitle",
+                "year",
+                "overview",
+                "genres",
+                "cast",
+                "directors",
+                "rating",
+            )
+            if name in media
+        }
+        details.update(type=kind, posterUrl=row.get("posterUrl", ""))
+        if media.get("tmdbType") == kind and str(media.get("tmdbId", "")).isdigit():
+            details["id"] = media["tmdbId"]
+        return details
+
     def enrich(self, client_id, setup, stop, progress, observed=()):
         """Fill film and series facts from c411 release descriptions, in French.
 
@@ -1068,25 +1103,27 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     )
             for identifier, body, exact in items:
                 release = exact or match["hash"]
-                if exact and match["hash"] and match["hash"] != exact:
-                    with self.lock:
-                        own = self.db.execute(
-                            "SELECT body FROM media_options WHERE key=?", ("c411-details:" + exact,)
-                        ).fetchone()
-                    if own and wrong_kind(body, json.loads(own[0])):
-                        # Its own release links another kind of record (The X Files' seasons
-                        # link the 1998 film): the series found by its title describes it.
-                        release = match["hash"]
                 if not release:
                     continue
-                details_key = "c411-details:" + release
-                with self.lock:
-                    saved = self.db.execute(
-                        "SELECT body FROM media_options WHERE key=?", (details_key,)
-                    ).fetchone()
-                if saved:
-                    details = json.loads(saved[0])
-                else:
+                for candidate in dict.fromkeys((release, match["hash"])):
+                    if not candidate:
+                        continue
+                    details_key = "c411-details:" + candidate
+                    with self.lock:
+                        saved = self.db.execute(
+                            "SELECT body FROM media_options WHERE key=?", (details_key,)
+                        ).fetchone()
+                    details = json.loads(saved[0]) if saved else {}
+                    if not details.get("title"):
+                        details = self._catalogue_details(setup.store, candidate)
+                    release = candidate
+                    if not wrong_kind(body, details):
+                        break
+                    if not saved:
+                        # A listing can point to the wrong work. Without an alternate
+                        # match, let the exact release detail supply its own record.
+                        details = {}
+                if not details and not saved:
                     try:
                         payload = indexer.torrent_json(release)
                     except (RateLimited, KeyRefused) as error:

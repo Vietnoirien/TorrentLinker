@@ -250,6 +250,10 @@ class TrackerSeries(TrackerRows, AgeRatings):
                     PRIMARY KEY(tmdb, season, episode));
             """)
 
+            if "poster" not in {r[1] for r in self.db.execute("PRAGMA table_info(series_artwork)")}:
+                # Older bindings did not record which URL supplied the cached bytes.
+                self.db.execute("ALTER TABLE series_artwork ADD COLUMN poster TEXT")
+
     def _series_changed(self) -> None:
         self._series_generation += 1
         self._series_bumped = time.monotonic()
@@ -1054,30 +1058,49 @@ class TrackerSeries(TrackerRows, AgeRatings):
 
     def series_artwork(self, client_id, identifier: str):
         """A series' TMDb poster, downloaded once and kept as the other posters are."""
-        import re
-
         from torrentlinker import media_artwork
+        from torrentlinker.assistant.images import fetch_image
 
         entry = next((e for e in self.series_index() if e["id"] == identifier), None)
-        poster = ((entry or {}).get("meta") or {}).get("poster") or ""
-        if not poster.startswith(POSTER_BASE):
+        if not entry or not (entry["tmdb"] or entry["c411"]):
             return None
-        tmdb = entry["tmdb"] or "c411:" + entry["c411"]  # type: ignore[index]
-        with media_artwork.download_lock(f"series:{tmdb}"):
-            with self.lock:
-                row = self.db.execute(
-                    "SELECT artwork FROM series_artwork WHERE tmdb=?", (tmdb,)
-                ).fetchone()
-            image = row["artwork"] if row else ""
-            if not image:
-                from torrentlinker.assistant.images import fetch_image
-
+        if entry["c411"]:
+            source = "SELECT poster FROM series_c411 WHERE tkey=?"
+            key = entry["c411"]
+            cache_key = "c411:" + key
+        else:
+            source = "SELECT poster FROM series_meta WHERE tmdb=?"
+            key = cache_key = entry["tmdb"]
+        with media_artwork.download_lock(f"series:{cache_key}"):
+            while True:
+                # The grouped index can be stale. Read the authoritative URL under the lock,
+                # including for callers that waited behind another download.
+                with self.lock:
+                    current = self.db.execute(source, (key,)).fetchone()
+                    poster = current[0] if current else ""
+                    if not re.fullmatch(
+                        r"https://image\.tmdb\.org/t/p/(?:w92|w154|w185|w342|w500|w780|original)/[\w.-]+",
+                        poster or "",
+                    ):
+                        return None
+                    cached = self.db.execute(
+                        "SELECT artwork FROM series_artwork WHERE tmdb=? AND poster=?",
+                        (cache_key, poster),
+                    ).fetchone()
+                if cached and cached[0]:
+                    image = cached[0]
+                    break
                 data, _ = fetch_image(poster)
                 image = self.cache_artwork(data)  # type: ignore[attr-defined]
                 with self.lock, self.db:
+                    current = self.db.execute(source, (key,)).fetchone()
+                    if not current or current[0] != poster:
+                        continue
                     self.db.execute(
-                        "INSERT OR REPLACE INTO series_artwork VALUES (?,?)", (tmdb, image)
+                        "INSERT OR REPLACE INTO series_artwork(tmdb,poster,artwork) VALUES (?,?,?)",
+                        (cache_key, poster, image),
                     )
+                    break
         if not re.fullmatch(r"asset:[a-f0-9]{64}\.(png|webp)", image):
             return None
         return self.agent.setup.path.parent / "media-artwork" / image[6:]  # type: ignore[attr-defined]

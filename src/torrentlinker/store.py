@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS catalogue (
     seen_at REAL NOT NULL,
     source TEXT NOT NULL DEFAULT 'indexer',
     root INTEGER,
+    metadata TEXT,
     tracker TEXT NOT NULL DEFAULT 'c411',
     PRIMARY KEY (tracker, infohash)
 );
@@ -803,6 +804,8 @@ class Store:
             # c411's own category: Torznab ids alone mix some of them (Jeux vidéo and
             # Emulation are both 1000), so per-category parity needs the real one.
             self._db.execute("ALTER TABLE catalogue ADD COLUMN root INTEGER")
+        if "metadata" not in catalogue_columns:
+            self._db.execute("ALTER TABLE catalogue ADD COLUMN metadata TEXT")
         crawl_columns = {r[1] for r in self._db.execute("PRAGMA table_info(catalogue_crawl)")}
         if "limited" not in crawl_columns:
             self._db.execute(
@@ -1150,6 +1153,21 @@ class Store:
                 "DELETE FROM catalogue WHERE tracker = ? AND infohash = ? COLLATE NOCASE",
                 (self.tracker, infohash),
             )
+
+    def catalogue_metadata(self, hashes: list[str]) -> dict[str, dict]:
+        """Read enriched rows on demand so full-catalogue planning stays lightweight."""
+        result = {}
+        with self._lock:
+            for start in range(0, len(hashes), 500):
+                chunk = [h.lower() for h in hashes[start : start + 500]]
+                marks = ",".join("?" for _ in chunk)
+                rows = self._db.execute(
+                    f"SELECT infohash, metadata FROM catalogue WHERE tracker=?"
+                    f" AND metadata IS NOT NULL AND infohash IN ({marks})",
+                    [self.tracker, *chunk],
+                )
+                result.update((h, json.loads(value)) for h, value in rows)
+        return result
 
     def save_catalogue(self, rows: list[CatalogueRow]) -> None:
         with self._lock, self._db:
