@@ -552,7 +552,7 @@ def create_app(
             target.client(), PathMapper(target.settings.path_mappings), target.store.cached_torrent
         )
 
-    def seeding(*, fresh: bool = False) -> list[tuple[Path, dict[str, Any]]]:
+    def seeding(*, selected: Path | None = None) -> list[tuple[Path, dict[str, Any]]]:
         """What each torrent puts on disk, read from the clients themselves every few seconds.
         Fichiers moves a seeded file through its client and copies a free one: a client that
         cannot answer stops the move rather than have its files taken for free."""
@@ -562,7 +562,7 @@ def create_app(
         from torrentlinker.file_storage import StorageError
         from torrentlinker.paths import MappedQbit, PathMapper
 
-        if not fresh and time.monotonic() - seeding_cache["at"] < SEEDING_FOR:
+        if selected is None and time.monotonic() - seeding_cache["at"] < SEEDING_FOR:
             return seeding_cache["seeds"]
         names = {p.id: p.name for p in service.settings.client_profiles if p.enabled}
         rows = []
@@ -584,6 +584,7 @@ def create_app(
                     if not torrent.files
                     and (
                         (link_root and torrent.save_path.is_relative_to(link_root))
+                        or (selected is not None and torrent.content_path in selected.parents)
                         or torrent.content_path == torrent.save_path
                         or (torrent.content_path is not None and shared[torrent.content_path] > 1)
                     )
@@ -620,7 +621,7 @@ def create_app(
     def seeds_of_path(path: Path) -> list[tuple[Path, dict[str, Any]]]:
         from torrentlinker.file_annotations import seeds_under
 
-        return seeds_under(path, seeding(fresh=True))
+        return seeds_under(path, seeding(selected=path))
 
     def rebalancing(cards: list[dict[str, Any]]) -> dict[str, Any]:
         from torrentlinker.file_annotations import media_films

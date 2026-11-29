@@ -54,7 +54,19 @@ def seasons(tmp_path):
 
     def seeds(path):
         return seeds_under(
-            path, seeds_of([("native", "fixture", t) for t in client.torrents.values()])
+            path,
+            seeds_of(
+                [
+                    (
+                        "native",
+                        "fixture",
+                        replace(t, files={}, content_path=t.save_path / "Series")
+                        if t.hash == selected.hash
+                        else t,
+                    )
+                    for t in client.torrents.values()
+                ]
+            ),
         )
 
     state = tmp_path / "app"
