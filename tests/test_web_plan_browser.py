@@ -23,6 +23,7 @@ def wait_for_route(page, routes):
     assert routes, "The expected delayed request did not arrive"
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_review_sort_send_and_resume_plan_in_browser(tmp_path):
     import uvicorn
     from playwright.sync_api import expect, sync_playwright

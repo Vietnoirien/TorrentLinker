@@ -2,6 +2,7 @@
 
 import gc
 import os
+from pathlib import Path
 
 # Test windows and their dialogs never show on the user's screen, as in CI.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -31,6 +32,38 @@ class MemoryKeyring(KeyringBackend):
 
     def delete_password(self, service: str, username: str) -> None:
         self.secrets.pop((service, username), None)
+
+
+@pytest.fixture
+def roomy_test_disk(tmp_path, monkeypatch):
+    """Give planning and placement fixtures a known capacity above the default reserve."""
+    total, free = 128 * 1024**3, 96 * 1024**3
+
+    def in_fixture(path):
+        return isinstance(path, (str, os.PathLike)) and Path(path).is_relative_to(tmp_path)
+
+    if os.name == "nt":
+        import nt
+
+        actual_usage = nt._getdiskusage
+
+        def disk_usage(path):
+            return (total, free) if in_fixture(path) else actual_usage(path)
+
+        monkeypatch.setattr(nt, "_getdiskusage", disk_usage)
+    else:
+        actual_stat = os.statvfs
+
+        def statvfs(path):
+            stat = actual_stat(path)
+            if not in_fixture(path):
+                return stat
+            values = list(stat)
+            # f_blocks, f_bfree and f_bavail use units of f_frsize.
+            values[2:5] = [total // stat.f_frsize, free // stat.f_frsize, free // stat.f_frsize]
+            return os.statvfs_result(values)
+
+        monkeypatch.setattr(os, "statvfs", statvfs)
 
 
 @pytest.fixture(autouse=True)

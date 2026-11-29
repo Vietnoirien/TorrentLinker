@@ -75,6 +75,7 @@ def test_queue_destination_survives_default_change_and_rename(tmp_path):
     assert len(entries(store, all_clients=True)) == 2
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_distributed_plan_respects_client_and_shared_disk_budgets(tmp_path):
     from torrentlinker.downloads import DownloadFolders
     from torrentlinker.multi_plan import distributed_plan
@@ -117,6 +118,7 @@ def test_distributed_plan_respects_client_and_shared_disk_budgets(tmp_path):
     assert {s.disk for s in plan.disk_spaces} == {disk_of(tmp_path)}
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_distributed_note_plan_reserves_space_for_highest_initial_score(tmp_path):
     from torrentlinker.downloads import DownloadFolders
     from torrentlinker.multi_plan import distributed_plan
@@ -210,6 +212,7 @@ def test_client_manager_cancel_keeps_existing_credentials(qtbot, tmp_path):
     assert not dialog.setup.path.exists()
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_distributed_plan_can_trade_large_download_for_minimum_count(tmp_path):
     from torrentlinker.downloads import DownloadFolders
     from torrentlinker.multi_plan import distributed_plan

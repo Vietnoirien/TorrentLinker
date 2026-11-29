@@ -42,6 +42,7 @@ def test_default_download_folder_refreshes_all_known_categories():
     assert plan_categories(None, DownloadFolders(default="/downloads"), categories) == [2000, 2030]
 
 
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_refresh_failure_still_plans_from_usable_cached_rows(qtbot, tmp_path, monkeypatch):
     from tests.fake_qbit import FakeQbit
     from torrentlinker.config import Settings
@@ -174,6 +175,7 @@ def test_french_plan_diagnostic_is_available(qtbot, qapp):
 
 
 @pytest.mark.parametrize("blocker", ["no_folder", "filters", "client_budget"])
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_distributed_plan_preserves_empty_reasons(tmp_path, blocker):
     from tests.fake_qbit import FakeQbit
     from torrentlinker.config import Settings

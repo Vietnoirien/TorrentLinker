@@ -20,6 +20,7 @@ def test_web_plan_defaults_to_note_and_accepts_explicit_zen() -> None:
 
 
 @pytest.mark.parametrize("distributed", [False, True])
+@pytest.mark.usefixtures("roomy_test_disk")
 def test_web_plan_filters_categories_sizes_seeders_and_optional_count(tmp_path, distributed):
     class Client:
         def check(self):

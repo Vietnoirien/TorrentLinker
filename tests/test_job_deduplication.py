@@ -189,6 +189,7 @@ const nodes = {'workspace':{hidden:false}, 'library-reseed':{hidden:!reseedVisib
 const $ = id => nodes[id] || status;
 let reseedRefreshes = 0;
 async function loadReseed() { reseedRefreshes++; }
+const catalogueUI = {jobsGeneration:0};
 function catalogueJobs() {}
 function planJobs() {}
 function signedInMember() { return false; }
