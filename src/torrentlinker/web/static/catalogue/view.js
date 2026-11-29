@@ -26,7 +26,7 @@ function catalogueRender(){
   document.documentElement.lang=env.language||"en";document.documentElement.dataset.theme=env.theme||"dark";
   $("catalogue-intro").textContent=say("Fetch every category or update only the one you need. A fetch reads it again in full, then removes what c411 deleted.","Récupérez toutes les catégories ou seulement celle dont vous avez besoin. Une récupération relit tout, puis retire les torrents supprimés par c411.");
   $("catalogue-fetch").textContent=data.paused?say("Resume fetching all categories","Reprendre toutes les catégories"):say("Fetch all categories","Récupérer toutes les catégories");
-  $("catalogue-fetch").disabled=Boolean(env.running)||pending;
+  $("catalogue-fetch").disabled=Boolean(env.running||env.checkingJobs)||pending;
   $("catalogue-pause").textContent=say("Pause fetching","Suspendre la récupération");
   $("catalogue-pause").hidden=!env.running;$("catalogue-pause").disabled=pending||Boolean(env.stopping);
   $("catalogue-plan-now").textContent=say("Stop fetching and plan now","Arrêter et créer le Plan");
@@ -47,7 +47,7 @@ function catalogueRender(){
     tile.querySelector("progress").value=card.site?Math.min(1,card.ours/card.site):0;
     tile.querySelector(".note").textContent=note(card);
     tile.querySelector(".updated").textContent=card.updated_at?say("Updated ","Mis à jour ")+new Date(card.updated_at*1000).toLocaleString(env.language):"";
-    const button=tile.querySelector("button");button.textContent=say("Fetch only ","Récupérer seulement ")+card.name;button.hidden=!card.fetchable;button.disabled=Boolean(env.running)||pending;
+    const button=tile.querySelector("button");button.textContent=say("Fetch only ","Récupérer seulement ")+card.name;button.hidden=!card.fetchable;button.disabled=Boolean(env.running||env.checkingJobs)||pending;
   }
   if(env.gain?.sequence!==undefined&&env.gain.sequence!==gainSequence){
     gainSequence=env.gain.sequence;clearTimeout(gainTimer);

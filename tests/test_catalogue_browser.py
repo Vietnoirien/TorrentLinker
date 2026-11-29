@@ -65,11 +65,33 @@ def test_category_fetch_pause_resume_all_language_and_failure(tmp_path, switch_c
             page.locator("#login-password").fill("test-password-long")
             page.locator("#login-form button").click()
             page.frame_locator("#shell-navigation-frame").locator("#language").select_option("en")
+            if switch_client is False:
+                # The local cards can arrive while the initial job list is still in flight.
+                # Delay GET only. Other requests, including authentication, remain live.
+                held_jobs = []
+                holding_jobs = True
+
+                def hold_jobs(route):
+                    if holding_jobs and route.request.method == "GET":
+                        held_jobs.append(route)
+                    else:
+                        route.continue_()
+
+                page.route("**/api/jobs", hold_jobs)
             shell_navigate(page, "zen")
             page.locator("#zen-catalogue-tab").click()
             panel = page.frame_locator("#catalogue-frame")
             expect(panel.locator(".category")).to_have_count(len(LISTED_ROOTS))
             expect(panel.locator('[data-root="2"] .number')).to_have_text("3")
+            if switch_client is False:
+                assert held_jobs
+                expect(panel.locator("#catalogue-fetch")).to_be_disabled()
+                expect(panel.locator('[data-root="2"] button')).to_be_disabled()
+                holding_jobs = False
+                for route in held_jobs:
+                    route.continue_()
+                page.unroute("**/api/jobs", hold_jobs)
+                expect(panel.locator("#catalogue-fetch")).to_be_enabled()
             delayed = []
 
             def delay_poll(route):
@@ -147,9 +169,28 @@ def test_category_fetch_pause_resume_all_language_and_failure(tmp_path, switch_c
                 page.wait_for_timeout(20)
             assert len(cancellations) == 1
             if switch_client is True:
+                # Release an earlier client's job list after the target switches.
+                stale_jobs = page.evaluate_handle("""() => {
+                    const original = api;
+                    let release;
+                    const held = new Promise(resolve => { release = resolve; });
+                    api = (path, ...args) => path === "jobs" ? held : original(path, ...args);
+                    let reading;
+                    try { reading = loadCatalogue(); } finally { api = original; }
+                    const oldClient = state.clientId;
+                    return async () => {
+                        release([{id:"obsolete-job",kind:"catalogue",status:"running",
+                                  client_id:oldClient,progress:{}}]);
+                        await reading;
+                        return state.jobs.has("obsolete-job");
+                    };
+                }""")
                 page.frame_locator("#shell-header-frame").locator("#target-client").select_option(
                     other.id
                 )
+                page.wait_for_function("client => state.clientId === client", arg=other.id)
+                assert not stale_jobs.evaluate("release => release()")
+                stale_jobs.dispose()
                 cancellations[0][0].continue_()
             else:
                 release.set()
