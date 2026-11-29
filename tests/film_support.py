@@ -58,6 +58,7 @@ def request_storage_snapshot(client_id, category=None, destination_id=""):
     """Known storage for request tests whose client send is replaced with a receipt."""
     return {
         "selected_id": "films",
+        "transfers": [],
         "destinations": [
             {"id": "films", "local_path": "/films", "disk_id": "disk", "verified": True}
         ],
