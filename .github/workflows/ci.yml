@@ -33,6 +33,11 @@ jobs:
           pactl load-module module-null-sink sink_name=ci
           pactl set-default-sink ci
       - run: pip install -e '.[dev]'
+      - name: Diagnose native audio initialization
+        env:
+          QT_DEBUG_PLUGINS: "1"
+        run: |
+          gdb --batch --return-child-result -ex run -ex "thread apply all bt 8" --args python -c 'from PySide6.QtWidgets import QApplication,QWidget; from PySide6.QtMultimedia import QMediaPlayer; from torrentlinker.gui.media_audio import create_audio_output; app=QApplication([]); widget=QWidget(); player=QMediaPlayer(widget); output=create_audio_output(widget); print(output.device().description())'
       - run: ruff check src tests
       - run: ruff format --check src tests
       - run: mypy
