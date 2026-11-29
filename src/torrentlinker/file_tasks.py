@@ -949,7 +949,7 @@ class Tasks:
     def _move_in_client(self, source, target, top, info, client, item, cancelled) -> None:
         from torrentlinker.storage_moves import move_torrent
 
-        if top != source:
+        if not source.is_relative_to(top):
             raise StorageError(f"{source.name} is part of a torrent: move the torrent as a whole.")
         if target.name != source.name:
             raise StorageError(
@@ -1176,7 +1176,7 @@ class Tasks:
             if "back" in action:
                 if (
                     save != self._save_for_move(original, current, Path(action["back"]))
-                    or top != current
+                    or not current.is_relative_to(top)
                     or not all(p.is_relative_to(current) for p in files)
                 ):
                     raise StorageError("The torrent has moved since this task.")
