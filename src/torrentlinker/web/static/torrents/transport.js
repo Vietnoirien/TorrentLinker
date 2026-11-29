@@ -165,7 +165,10 @@ async function load() {
     data = result.rows.map(toRow);
     data.forEach((r) => rowCache.set(r.id, r));
     // A ticked head box means every match: when the filters change, so does the selection.
-    if (allMatching && allSignature !== JSON.stringify(listBody())) await selectAll();
+    if (allMatching && allSignature !== JSON.stringify(listBody())) {
+      // Loading all matches must not hold up a later change to the visible filters.
+      guard(async () => { await selectAll(); render(); });
+    }
     if (!focus || !rowCache.has(focus)) focus = data[0]?.id || "";
     scenario = "normal";
     lastError = "";
@@ -191,18 +194,48 @@ async function load() {
     }
   }
 }
-// Every torrent the filters match, across the whole list, becomes the selection.
-async function selectAll() {
-  const body = listBody(),
-    result = await request("list", { ...body, offset: 0, limit: 1e9 });
-  selected.clear();
-  for (const raw of result.rows) {
-    const row = toRow(raw);
-    rowCache.set(row.id, row);
-    selected.add(row.id);
-  }
+// A newer checkbox choice or client switch supersedes any outstanding full-list response.
+let selectionVersion = 0, pendingSelection = null;
+function manualSelection() {
+  selectionVersion++;
+  pendingSelection = null;
+  allMatching = false;
+  allSignature = "";
+}
+
+function selectAll() {
+  const body = listBody(), signature = JSON.stringify(body);
+  if (pendingSelection?.signature === signature) return pendingSelection.ready;
+  const version = ++selectionVersion;
   allMatching = true;
-  allSignature = JSON.stringify(body);
+  allSignature = "";
+  const ready = request("list", { ...body, offset: 0, limit: 1e9 }).then((result) => {
+    if (version !== selectionVersion || signature !== JSON.stringify(listBody())) return;
+    const rows = result.rows.map(toRow);
+    selected = new Set(rows.map((r) => r.id));
+    rows.forEach((r) => rowCache.set(r.id, r));
+    allSignature = signature;
+  }).catch((error) => {
+    if (version !== selectionVersion || signature !== JSON.stringify(listBody())) return;
+    selected.clear();
+    manualSelection();
+    render();
+    throw error;
+  }).finally(() => {
+    if (version === selectionVersion) pendingSelection = null;
+  });
+  pendingSelection = { signature, ready };
+  return ready;
+}
+
+// A click while the full list is loading applies to that choice only.
+async function withSelection(action) {
+  const signature = JSON.stringify(listBody());
+  const ready = allMatching && allSignature !== signature ? selectAll() : null;
+  const version = selectionVersion;
+  if (ready) await ready;
+  if (version === selectionVersion && signature === JSON.stringify(listBody()) && selected.size)
+    return action();
 }
 // The table loads the next rows as it is scrolled near its end.
 async function loadMore() {
@@ -232,7 +265,7 @@ window.addEventListener("DOMContentLoaded", () => {
         data = [];
         focus = "";
         shown = STEP;
-        allMatching = false;
+        manualSelection();
         $("dialog").close();
         const preferences = await request("preferences");
         if (preferences.columns)
@@ -248,7 +281,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (typeof next.command.tracker === "string") filters.tracker = next.command.tracker;
         focus = "";
         shown = STEP;
-        allMatching = false;
+        manualSelection();
       }
       if (
         next.active &&
