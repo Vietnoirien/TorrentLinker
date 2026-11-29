@@ -10,6 +10,12 @@ Start with one Torrent Client and one folder. Once a small example works, add mo
 
 Download the Windows or Linux file from the [latest release](https://github.com/Vietnoirien/TorrentLinker/releases/latest). On Windows, run `TorrentLinker.exe`. On Linux, allow execution in the AppImage file properties, then open it.
 
+If text is missing, quit TorrentLinker. Right-click its entry in the applications menu and choose **Start with software rendering**. If you open the AppImage directly or have an older launcher, use your menu editor to create a shortcut with the command below. Replace the quoted path with the location of your AppImage. This shortcut also works with beta 49.
+
+```text
+env QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu "/path/to/TorrentLinker-x86_64.AppImage"
+```
+
 Compare the [client compatibility table](clients.md#client-compatibility) if you need partial Reseeds or preview while downloading.
 
 ## What you need

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 
@@ -20,6 +21,12 @@ def main() -> int:
         from torrentlinker.agent.stdio import main as bridge
 
         return bridge()
+    if "--software-rendering" in sys.argv[1:]:
+        sys.argv.remove("--software-rendering")
+        flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+        if "--disable-gpu" not in flags.split():
+            os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{flags} --disable-gpu".strip()
+
     from torrentlinker.app import main as desktop
 
     return desktop()

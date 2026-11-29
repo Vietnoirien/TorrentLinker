@@ -26,11 +26,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/pytest -q
 Pour une installation Linux depuis les sources, enregistrez le lanceur pour que Wayland associe la fenêtre au nom et à l’icône du dock. Exécutez ces commandes depuis le dépôt utilisé, puis quittez et relancez complètement l’application :
 
 ```bash
-desktop-file-install --dir="$HOME/.local/share/applications" \
-  --set-key=Exec --set-value="\"$PWD/.venv/bin/torrentlinker\"" \
-  --set-key=Icon --set-value="$PWD/src/torrentlinker/assets/icon.png" \
-  packaging/torrentlinker.desktop
-update-desktop-database "$HOME/.local/share/applications"
+python3 packaging/install_linux_launcher.py
 ```
 
 ## Traductions

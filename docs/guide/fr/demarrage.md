@@ -12,6 +12,12 @@ Captures de l’interface française en thème sombre, avec des données d’exe
 
 Téléchargez le fichier Windows ou Linux depuis la [dernière version](https://github.com/Vietnoirien/TorrentLinker/releases/latest). Sous Windows, lancez `TorrentLinker.exe`. Sous Linux, rendez l’AppImage exécutable dans les propriétés du fichier, puis ouvrez-la.
 
+Si le texte disparaît, quittez TorrentLinker. Dans le menu des applications, faites un clic droit sur TorrentLinker et choisissez **Démarrer avec le rendu logiciel**. Si vous ouvrez directement l’AppImage ou utilisez un ancien lanceur, créez un raccourci dans l’éditeur de menus avec la commande ci-dessous. Remplacez le chemin entre guillemets par celui de votre AppImage. Ce raccourci fonctionne aussi avec la bêta 49.
+
+```text
+env QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu "/path/to/TorrentLinker-x86_64.AppImage"
+```
+
 ![Accueil sans clé API](../images/bienvenue.png)
 
 ### AppImage : erreur GLX au démarrage
