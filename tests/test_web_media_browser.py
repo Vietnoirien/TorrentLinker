@@ -602,7 +602,8 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
                 const latest = environment;
                 environment = {...latest, playback: {...latest.playback, full: false}};
                 try {
-                    node.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+                    const key = new KeyboardEvent('keydown', {key: 'Escape', bubbles: true});
+                    node.dispatchEvent(key);
                 } finally {
                     environment = latest;
                 }
