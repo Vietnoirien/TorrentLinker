@@ -46,11 +46,14 @@ def test_synopsis_keeps_native_end_and_home_during_refresh(qtbot, tmp_path, requ
             f"""(() => {{
             const node = {synopsis};
             node.focus();
-            node.addEventListener('keydown', () => requestAnimationFrame(mediaRenderFeature),
-                                  {{once: true}});
+            node.addEventListener('keydown', () => requestAnimationFrame(() => {{
+                mediaRenderFeature();
+                window.synopsisRefreshFinished = true;
+            }}), {{once: true}});
         }})()""",
         )
         qtbot.keyClick(view.web.focusProxy(), Qt.Key.Key_End)
+        wait_js(qtbot, view, "window.synopsisRefreshFinished === true")
         wait_js(
             qtbot,
             view,
