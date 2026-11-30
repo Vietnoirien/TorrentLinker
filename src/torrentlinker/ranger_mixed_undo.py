@@ -82,6 +82,7 @@ def _resume_layout(tx):
     tx.native.apply()
     tx.native.verify_final()
     for desc in tx.state["clients"]:
+        tx.layout(desc)
         tx.point(desc, "layout")
     for row in tx.state["files"]:
         row.pop("restored_identity", None)
@@ -108,7 +109,6 @@ def _verify_restored(tx):
 
 def undo_mixed(tasks, item, actor, allowed=None):
     from torrentlinker.ranger_links import RangerLinks
-    from torrentlinker.storage_moves import verify_at
 
     receipt = item["undo"]["ranger_mixed"]
     plan = {
@@ -134,7 +134,12 @@ def undo_mixed(tasks, item, actor, allowed=None):
     tx.connect()
     followers = tx.state["clients"]
     for desc in followers:
-        _check_links(tx, desc, phase == "cleanup")
+        _check_links(
+            tx,
+            desc,
+            phase == "cleanup"
+            or (desc.get("from_empty_layout") and phase in {"reverting", "compensating"}),
+        )
         if phase in {None, "cleanup"}:
             key = "save_path" if phase == "cleanup" else "layout"
             client, _ = tx.clients[desc["client_id"], desc["hash"]]
@@ -149,8 +154,7 @@ def undo_mixed(tasks, item, actor, allowed=None):
         tx.validate_finals()
         tx.native.verify_final()
         for desc in followers:
-            client, _ = tx.clients[desc["client_id"], desc["hash"]]
-            verify_at(client, desc["hash"], Path(desc["layout"]))
+            tx.verify_follower(desc, "layout")
         tx.state["mixed_undo"] = "reverting"
         tx.save()
     if phase != "cleanup":
@@ -178,8 +182,7 @@ def undo_mixed(tasks, item, actor, allowed=None):
     else:
         _verify_restored(tx)
         for desc in followers:
-            client, _ = tx.clients[desc["client_id"], desc["hash"]]
-            verify_at(client, desc["hash"], Path(desc["save_path"]))
+            tx.verify_follower(desc, "save_path")
     for desc in followers:
         _check_links(tx, desc, True)
     tx.clean_layouts()

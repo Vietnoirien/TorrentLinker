@@ -100,3 +100,19 @@ def test_missing_transition_still_fails_without_explicit_opt_in(seed):
     with pytest.raises(StorageMoveError, match="did not confirm"):
         verify_at(client, key, save)
     assert client.exports == 0
+
+
+def test_vacated_source_zero_percent_precedes_actual_check(seed, monkeypatch):
+    client, key, save = seed
+    original = client.job
+    sequence = iter(
+        [
+            replace(original, state="stoppedDL", progress=0),
+            replace(original, state="stoppedDL", progress=0),
+            replace(original, state="checkingDL", progress=0.5),
+            original,
+        ]
+    )
+    monkeypatch.setattr("torrentlinker.storage_moves.CHECK_STARTS_WITHIN", 2)
+    monkeypatch.setattr(client, "torrent", lambda *args, **kwargs: next(sequence, original))
+    verify_at(client, key, save, verify_layout=lambda _: pytest.fail("a fresh check completed"))

@@ -250,3 +250,21 @@ def test_transmission_statuses_read_as_qbittorrent_states(
     status: int, done: float, error: int, expected: str
 ) -> None:
     assert _state(status, done, error) == expected
+
+
+def test_locate_existing_and_native_move_use_distinct_rpc_flags():
+    requests = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        requests.append((body["method"], body["arguments"]))
+        return httpx.Response(200, json={"result": "success", "arguments": {}})
+
+    http = httpx.Client(transport=httpx.MockTransport(handle))
+    api = TransmissionApi("http://fixture.invalid", http=http)
+    api.locate_existing("abc", "/links/prepared")
+    api.set_location("abc", "/library")
+    assert requests == [
+        ("torrent-set-location", {"ids": ["abc"], "location": "/links/prepared", "move": False}),
+        ("torrent-set-location", {"ids": ["abc"], "location": "/library", "move": True}),
+    ]

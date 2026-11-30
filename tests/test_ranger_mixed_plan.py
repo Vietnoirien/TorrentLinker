@@ -76,3 +76,33 @@ def test_transmission_cannot_change_registered_parent_directories(case):
 def test_two_native_clients_cannot_both_move_the_same_data(case):
     case.clients["another-native"] = case.clients["native"]
     assert_refused(case, "several clients")
+
+
+@pytest.mark.parametrize("with_native_mover", [True, False])
+def test_locate_only_follower_keeps_names_through_restart_and_undo(tmp_path, with_native_mover):
+    from tests.test_ranger_link_transaction import LinkedRelease, Registration
+
+    case = MixedRelease(tmp_path) if with_native_mover else LinkedRelease(tmp_path, classic=False)
+    # This adapter exposes separate native-move and locate-only RPCs. A physical
+    # move by the follower would remove data still owned by another registration.
+    raw = case.raw
+    raw.locate_existing = lambda key, path: Registration.repoint(raw, key, path)
+    raw.repoint = None
+
+    def unexpected_move(*args):
+        pytest.fail("The follower tried to move shared bytes")
+
+    raw.set_location = unexpected_move
+    mapper = PathMapper([PathMapping(str(case.world.root), "/client")])
+    mapped = MappedStorageClient(raw, mapper)
+    if with_native_mover:
+        case.clients["secondary"] = mapped
+    else:
+        case.client = mapped
+    case.enqueue()
+    case.completed()
+    operation = case.world.tasks.snapshot()[0]["items"][0]["operation"]
+    case.worker()
+    case.world.tasks.undo_operation(operation, "owner")
+    assert raw.state["running"] and raw.state["checked"] == raw.original
+    assert raw.files_at(raw.original) == raw.expected

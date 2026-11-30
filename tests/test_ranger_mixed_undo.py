@@ -151,3 +151,50 @@ def test_mixed_undo_retains_layout_if_another_torrent_registers_during_recheck(t
     case.worker()
     case.world.tasks.undo_operation(operation, "owner")
     assert not layout.exists()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_two_native_registrations_only_move_the_payload_once(tmp_path, interrupt):
+    from pathlib import Path
+
+    from tests.test_ranger_link_transaction import Registration
+    from torrentlinker.domain import PathMapping
+    from torrentlinker.paths import MappedStorageClient, PathMapper
+
+    case = MixedRelease(tmp_path)
+    follower = case.raw
+    follower.can_move_from_empty_layout = True
+    follower.repoint = None
+    calls = []
+
+    def relocate(key, target):
+        old = follower.local(follower.state["path"])
+        assert not any(
+            (old / name).exists() or (old / name).is_symlink() for name in follower.expected
+        )
+        assert follower.files_at(target) == follower.expected
+        if calls:
+            # Deluge removes its old torrent directory as it adopts the original root.
+            for subdir in sorted((p for p in old.rglob("*") if p.is_dir()), reverse=True):
+                subdir.rmdir()
+        calls.append(target)
+        Registration.repoint(follower, key, target)
+
+    follower.set_location = relocate
+    case.clients["secondary"] = MappedStorageClient(
+        follower, PathMapper([PathMapping(str(case.world.root), "/client")])
+    )
+    if interrupt:
+        follower.fault = "reject_destination"
+    case.enqueue()
+    if interrupt:
+        assert case.world.tasks.snapshot()[0]["state"] == "failed"
+    else:
+        case.completed()
+        op = case.world.tasks.snapshot()[0]["items"][0]["operation"]
+        case.worker()
+        case.world.tasks.undo_operation(op, "owner")
+    assert Path(calls[0]).parent.name == "links"
+    assert calls[-1] == follower.original
+    assert not list(case.links.iterdir())
+    assert_original(case)

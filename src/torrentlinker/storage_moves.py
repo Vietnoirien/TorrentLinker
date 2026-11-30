@@ -73,12 +73,14 @@ def _wait(client: Qbit, hash: str, done: Callable[[Torrent], bool], timeout: flo
 CHECK_STARTS_WITHIN = 20.0  # seconds a client takes to start a requested check
 
 
-def _check_result(client: Qbit, hash: str, timeout: float) -> str:
+def _check_result(
+    client: Qbit, hash: str, timeout: float, *, require_transition: bool = False
+) -> str:
     client.recheck(hash)
     started = _wait(
         client,
         hash,
-        lambda t: "checking" in t.state.lower() or t.progress < 1,
+        lambda t: "checking" in t.state.lower() or (not require_transition and t.progress < 1),
         CHECK_STARTS_WITHIN,
     )
     if not started:
@@ -101,10 +103,17 @@ def verify_at(
     *,
     content: Path | None = None,
     verify_files: bool = False,
+    verify_layout: Callable[[Torrent], None] | None = None,
 ) -> None:
     """Confirm the client registration and verify a fresh check at the expected path."""
-    result = _check_result(client, hash, timeout)
-    local_check = result == "unobserved" and verify_files
+    # An empty-source relocation may initially report 0% before the requested
+    # recheck starts. That stale reading cannot establish a completed check.
+    result = (
+        _check_result(client, hash, timeout, require_transition=True)
+        if verify_layout is not None
+        else _check_result(client, hash, timeout)
+    )
+    local_check = result == "unobserved" and (verify_files or verify_layout is not None)
     if result != "finished" and not local_check:
         raise StorageMoveError("The Torrent Client did not confirm a finished recheck.")
 
@@ -119,10 +128,22 @@ def verify_at(
             or after.state.lower() in {"error", "missingfiles"}
             or (content is not None and after.content_path != content)
         ):
-            raise StorageMoveError(f"The Torrent Client does not find all the pieces at {save}.")
+            detail = (
+                f"{after.state}, {after.progress:.1%}, {after.save_path}"
+                if after
+                else "torrent missing"
+            )
+            raise StorageMoveError(
+                f"The Torrent Client does not find all the pieces at {save} ({detail})."
+            )
         return after
 
     registered = registration()
+    if local_check and verify_layout is not None:
+        verify_layout(registered)
+        if registration().files != registered.files:
+            raise StorageMoveError("The registered files changed during piece verification.")
+        return
     if local_check:
         from torrentlinker.torrent_meta import read_torrent
         from torrentlinker.transfer_storage import verify

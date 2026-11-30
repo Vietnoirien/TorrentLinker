@@ -948,6 +948,7 @@ class Board:
                 return f"{info['client']} is not reachable.", []
             clients.append(client)
         repoints = [callable(getattr(client, "repoint", None)) for client in clients]
+        cross_parent = any(Path(step["from"]).parent != Path(step["to"]).parent for step in renames)
         single_rename = (
             len(members) == 1
             and top.is_file()
@@ -955,8 +956,41 @@ class Board:
             and len(renames) == 1
             and renames[0]["from"] == item.path
             and not plan.get("merge")
+            and not (cross_parent and callable(getattr(clients[0], "locate_existing", None)))
         )
-        transaction = any(repoints) and (bool(renames) or plan.get("merge")) and not single_rename
+        # A locate-only RPC can follow a native mover or retain the original names
+        # when a native rename cannot cross directories.
+        native_count = repoints.count(False)
+        for index, client in enumerate(clients):
+            if repoints[index] or not callable(getattr(client, "locate_existing", None)):
+                continue
+            if cross_parent or (
+                native_count > 1 and self.link_root_of(members[index]["client_id"])
+            ):
+                repoints[index] = True
+                native_count -= 1
+        compound = bool(renames or plan.get("merge")) and not single_rename
+        empty_layout_followers = set()
+        if compound and native_count > 1:
+            natives = [i for i in range(len(clients)) if not repoints[i]]
+            # Keep the client that requires a native move as primary. With two
+            # movable clients, prefer one without a Link Folder, then one that
+            # can export metainfo for independent verification of a fast recheck.
+            primary = max(
+                natives,
+                key=lambda i: (
+                    not getattr(clients[i], "can_move_from_empty_layout", False),
+                    not self.link_root_of(members[i]["client_id"]),
+                    callable(getattr(clients[i], "export_torrent", None)),
+                ),
+            )
+            for index in natives:
+                if index != primary and getattr(
+                    clients[index], "can_move_from_empty_layout", False
+                ):
+                    repoints[index] = True
+                    empty_layout_followers.add(index)
+        transaction = any(repoints) and compound
         if any(repoints) and plan.get("duplicate") and renames:
             return "This shared duplicate requires a separate review.", []
         if transaction and repoints.count(False) > 1:
@@ -980,6 +1014,8 @@ class Board:
                 descriptor = self._client_descriptor(top, plan, info, client, root)
             except (OSError, ValueError) as error:
                 return str(error), []
+            if index in empty_layout_followers:
+                descriptor["from_empty_layout"] = True
             if native:
                 native_primary = descriptor
                 continue

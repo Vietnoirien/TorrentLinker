@@ -108,6 +108,9 @@ class DelugeApi:
 
     # A torrent has only one Label; category tags must not replace its existing label.
     supports_category_tags = False
+    # core.move_storage uses libtorrent dont_replace. Only Ranger may use it as
+    # a follower, after proving its old registered paths have been vacated.
+    can_move_from_empty_layout = True
 
     def __init__(self, host: str, password: str, http: httpx.Client | None = None) -> None:
         base = host.strip().rstrip("/")

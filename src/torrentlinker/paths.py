@@ -434,12 +434,19 @@ class MappedStorageClient(MappedQbit):
         super().__init__(inner, mapper)
         # File tasks dispatch native moves vs stopped re-pointing by these optional ports.
         self.rename_within_parent_only = getattr(inner, "rename_within_parent_only", False)
+        self.can_move_from_empty_layout = getattr(inner, "can_move_from_empty_layout", False)
         self.cached_metadata = cached_metadata
         self.needs_repoint_metadata = getattr(inner, "needs_repoint_metadata", False)
         self.can_rename_torrent_folder = getattr(inner, "can_rename_torrent_folder", True)
-        for name in ("repoint", "set_location", "export_torrent"):
+        for name in ("repoint", "locate_existing", "set_location", "export_torrent"):
             if getattr(inner, name, None) is None:
                 setattr(self, name, None)
+
+    def locate_existing(self, hash: str, save_path: str) -> None:
+        locate = getattr(self._inner, "locate_existing", None)
+        if locate is None:
+            raise ValueError("This client cannot locate existing files without moving them.")
+        locate(hash, self._mapper.to_qbit(save_path))
 
     def client_path(self, path: str) -> str:
         return self._mapper.to_qbit(path)

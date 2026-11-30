@@ -210,6 +210,7 @@ class QbitApi:
     timed out or were dropped. Listings wait for each other instead.
     """
 
+    can_move_from_empty_layout = True
     management_controls = ("reannounce", "limits", "category", "location")
 
     def announce_entries(self, hash: str):

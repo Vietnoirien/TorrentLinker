@@ -316,6 +316,10 @@ class TransmissionApi:
         """Transmission moves the torrent's data itself, to `save_path`."""
         self._call("torrent-set-location", ids=[hash], location=save_path, move=True)
 
+    def locate_existing(self, hash: str, save_path: str) -> None:
+        """Point a stopped torrent at an already prepared layout without moving files."""
+        self._call("torrent-set-location", ids=[hash], location=save_path, move=False)
+
     def set_file_priority(self, hash: str, indexes: list[int], priority: int) -> None:
         """Priority 0 leaves the files out, as in qBittorrent; any other wants them."""
         key = "files-unwanted" if priority == 0 else "files-wanted"

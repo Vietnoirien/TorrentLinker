@@ -67,7 +67,7 @@ def test_refuses_before_reversing_any_file(tmp_path, change):
     assert files(world.root) == before
 
 
-def test_two_disks_restore_source_and_keep_library_neighbour(tmp_path):
+def test_two_disks_restore_source_and_keep_library_neighbour(tmp_path, monkeypatch):
     import tempfile
 
     from torrentlinker.domain import ContentKind, LibraryFolder
@@ -75,6 +75,9 @@ def test_two_disks_restore_source_and_keep_library_neighbour(tmp_path):
     other = Path("/dev/shm")
     if not other.is_dir() or other.stat().st_dev == tmp_path.stat().st_dev:
         pytest.skip("needs two disposable filesystems")
+    # Exercise actual cross-device copy and undo even if this machine has less
+    # than 10% free. Only this fixture changes the placement reserve.
+    monkeypatch.setattr("torrentlinker.disk_report.MARGIN", 0.0)
     world = World(tmp_path)
     with tempfile.TemporaryDirectory(dir=other) as second:
         world.films = Path(second)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from torrentlinker.file_storage import StorageError, fingerprint, rename_new
 from torrentlinker.ranger_mixed_undo import undo_mixed as undo_mixed
-from torrentlinker.reseed_links import relative_path
+from torrentlinker.reseed_links import plain_path, relative_path
 from torrentlinker.storage_moves import metadata, verify_at
 
 
@@ -70,7 +70,8 @@ class RangerLinks:
                     steps.setdefault(file, self.landed / file.relative_to(self.top))
         else:
             steps.setdefault(self.top, self.landed)
-        if len(set(steps.values())) != len(steps):
+        destinations = set(steps.values())
+        if len(destinations) != len(steps):
             raise StorageError("Two source files map to the same destination.")
         files = []
         for source, final in steps.items():
@@ -88,6 +89,10 @@ class RangerLinks:
                 source = save / relative_path(name)
                 if source not in steps or source.stat().st_size != size:
                     raise StorageError(f"Cannot locate the whole registered file {name}.")
+                if desc.get("from_empty_layout") and source in destinations:
+                    raise StorageError(
+                        f"The planned library layout still uses the follower's source {source}."
+                    )
             clients.append(dict(desc, layout=None, touched=False))
         self.state = dict(phase="prepare", files=files, clients=clients, directories=[])
         if self.plan.get("native_primary"):
@@ -97,18 +102,25 @@ class RangerLinks:
     def connect(self):
         for desc in self.state["clients"]:
             client = self.tasks.client_of(desc["client_id"])
-            if client is None or not callable(getattr(client, "repoint", None)):
+            if desc.get("from_empty_layout"):
+                if not self.native or not getattr(client, "can_move_from_empty_layout", False):
+                    raise StorageError("The configured client cannot follow this native move.")
+            elif not (getattr(client, "repoint", None) or getattr(client, "locate_existing", None)):
                 raise StorageError("The configured client cannot repoint this torrent.")
             if str(self.tasks.link_root_of(desc["client_id"])) != desc["link_root"]:
                 raise StorageError("The configured Link Folder changed.")
             torrent = client.torrent(desc["hash"], with_files=True)
             if (
                 torrent is None
+                or torrent.hash.lower() != desc["hash"].lower()
                 or torrent.files != desc["files"]
                 or str(torrent.save_path) not in {desc["save_path"], desc["layout"]}
             ):
                 raise StorageError("The torrent's registered paths changed. Review its location.")
-            self.clients[desc["client_id"], desc["hash"]] = client, metadata(client, desc["hash"])
+            data = (
+                None if getattr(client, "locate_existing", None) else metadata(client, desc["hash"])
+            )
+            self.clients[desc["client_id"], desc["hash"]] = client, data
 
     def publish(self, row):
         source, final = Path(row["source"]), Path(row["final"])
@@ -190,9 +202,96 @@ class RangerLinks:
         client, data = self.clients[desc["client_id"], desc["hash"]]
         hash = desc["hash"]
         client.pause(hash)
-        client.repoint(hash, desc[key], data)
-        verify_at(client, hash, Path(desc[key]))
+        if desc.get("from_empty_layout"):
+            self.move_from_empty_layout(desc, key, client)
+        elif locate := getattr(client, "locate_existing", None):
+            locate(hash, desc[key])
+        else:
+            client.repoint(hash, desc[key], data)
+        self.verify_follower(desc, key)
         client.start(hash)
+
+    def verify_follower(self, desc, key):
+        client, data = self.clients[desc["client_id"], desc["hash"]]
+        root = Path(desc[key])
+
+        def verify_pieces(torrent):
+            # A small torrent can finish checking between polls. Verify its actual
+            # bytes in metainfo order, including pieces that cross file boundaries.
+            from dataclasses import replace
+
+            from torrentlinker.ranger_mixed_undo import _check_links
+            from torrentlinker.torrent_meta import read_torrent
+            from torrentlinker.transfer_storage import verify
+
+            original = data
+            if not original and self.native.key.lower() == desc["hash"].lower():
+                original = metadata(self.native.client, self.native.key)
+            if not original:
+                cached = getattr(client, "cached_metadata", None)
+                original = cached(desc["hash"]) if cached else None
+            if not original:
+                raise StorageError("Original torrent metadata is required to verify this layout.")
+            meta = read_torrent(original)
+            if (
+                meta.infohash.lower() != torrent.hash.lower()
+                or meta.files != torrent.files
+                or meta.files != desc["files"]
+            ):
+                raise StorageError("The follower's registered torrent changed before verification.")
+            if key == "save_path":
+                verify(root, meta)
+                return
+            _check_links(self, desc, cleanup=False)
+            finals = {Path(r["source"]): Path(r["final"]) for r in self.state["files"]}
+            saved = Path(desc["save_path"])
+            names = {
+                str(finals[saved / n].relative_to(self.dest)): size
+                for n, size in meta.files.items()
+            }
+            verify(self.dest, replace(meta, files=names))
+            _check_links(self, desc, cleanup=False)
+
+        verify_at(
+            client,
+            desc["hash"],
+            root,
+            verify_layout=verify_pieces if desc.get("from_empty_layout") else None,
+        )
+
+    def move_from_empty_layout(self, desc, key, client):
+        """A native follower may adopt prepared data only after its old payload has gone."""
+        from torrentlinker.ranger_mixed_undo import _check_links
+        from torrentlinker.storage_moves import _busy, _wait
+
+        target = Path(desc[key])
+        old_key = "save_path" if key == "layout" else "layout"
+        torrent = client.torrent(desc["hash"], with_files=True)
+        if torrent is None or torrent.files != desc["files"]:
+            raise StorageError("The follower's registered file list changed.")
+        if torrent.save_path == target:
+            return
+        old = Path(desc[old_key])
+        if torrent.save_path != old:
+            raise StorageError("The follower moved outside the recorded layout.")
+        if key == "layout":
+            self.layout(desc)
+        else:
+            # These are only the symlinks recorded in our private Link Folder. Check
+            # the entire tree before removing any, including on an interrupted retry.
+            _check_links(self, desc, cleanup=True)
+            for name in desc["files"]:
+                link = old / relative_path(name)
+                if link.is_symlink():
+                    link.unlink()
+        for name in desc["files"]:
+            source = old / relative_path(name)
+            plain_path(source.parent)
+            if os.path.lexists(source):
+                raise StorageError(f"The follower still has data at {source}.")
+        client.set_location(desc["hash"], str(target))
+        if not _wait(client, desc["hash"], lambda t: t.save_path == target and not _busy(t), 60):
+            raise StorageError("The follower did not confirm its new location.")
 
     def validate_finals(self):
         for row in self.state["files"]:
@@ -279,6 +378,8 @@ class RangerLinks:
         while folder.is_relative_to(root):
             try:
                 folder.rmdir()
+            except FileNotFoundError:
+                pass  # The client can prune its empty subdirectories during relocation.
             except OSError:
                 return
             folder = folder.parent
@@ -393,7 +494,7 @@ class RangerLinks:
                         "The verified seed moved since the interruption. Review both paths."
                     )
                 self.layout(desc)
-                verify_at(client, desc["hash"], Path(desc["layout"]))
+                self.verify_follower(desc, "layout")
                 client.start(desc["hash"])
         else:
             try:

@@ -102,6 +102,8 @@ def _restore_client(tasks, client, row, paths, original):
         )
     elif mode == "move":
         move_torrent(client, row["hash"], where)
+    elif row.get("layout") and (locate := getattr(client, "locate_existing", None)):
+        locate(row["hash"], str(where))
     else:
         tasks._point(client, row["hash"], where)
 
