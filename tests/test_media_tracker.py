@@ -491,10 +491,16 @@ def test_desktop_browser_opens_both_tracker_grids(qtbot, tmp_path, request):
     view.show()
     view.activate()
     try:
+        tracker = "document.querySelector('section[aria-label=\"On the tracker\"] .media-see-all')"
+        wait_js(qtbot, view, "!!" + tracker)
+        js(qtbot, view, tracker + ".click()")
+        wait_js(qtbot, view, """!!document.querySelector('section[aria-label="Horreur"]')""")
+        js(qtbot, view, "document.querySelector('.films-landing button').click()")
         for shelf, name in (("tracker", "tracker-available"), ("upgrades", "tracker-upgrades")):
+            selector = ".media-available" if shelf == "tracker" else ".media-see-all"
             button = (
                 "document.querySelectorAll('#media-home-rows .media-home-row')"
-                f"[media.homeRows.findIndex(r=>r.key==='{shelf}')]?.querySelector('.media-see-all')"
+                f"[media.homeRows.findIndex(r=>r.key==='{shelf}')]?.querySelector('{selector}')"
             )
             wait_js(qtbot, view, "typeof media!=='undefined' && !!" + button)
             js(qtbot, view, button + ".click()")
