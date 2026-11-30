@@ -496,27 +496,12 @@ def test_desktop_browser_opens_both_tracker_grids(qtbot, tmp_path, request):
         js(qtbot, view, tracker + ".click()")
         wait_js(qtbot, view, """!!document.querySelector('section[aria-label="Horreur"]')""")
         js(qtbot, view, "document.querySelector('.films-landing button').click()")
-        for shelf, name in (("tracker", "tracker-available"), ("upgrades", "tracker-upgrades")):
-            selector = ".media-available" if shelf == "tracker" else ".media-see-all"
-            button = (
-                "document.querySelectorAll('#media-home-rows .media-home-row')"
-                f"[media.homeRows.findIndex(r=>r.key==='{shelf}')]?.querySelector('{selector}')"
-            )
-            wait_js(qtbot, view, "typeof media!=='undefined' && !!" + button)
-            js(qtbot, view, button + ".click()")
-            wait_js(
-                qtbot,
-                view,
-                f"media.gridMode && media.homeReturn.tracker==='{name}'"
-                " && !!document.querySelector('#media-home-back')",
-            )
-            if shelf == "tracker":
-                wait_js(
-                    qtbot,
-                    view,
-                    "document.querySelectorAll('#media-results .media-card').length===5",
-                )
-            js(qtbot, view, "document.querySelector('#media-home-back').click()")
-            wait_js(qtbot, view, "!media.gridMode")
+        button = (
+            "document.querySelector("
+            "'section[aria-label=\"Better versions on the tracker\"] .media-see-all')"
+        )
+        wait_js(qtbot, view, "!!" + button)
+        js(qtbot, view, button + ".click()")
+        wait_js(qtbot, view, "media.gridMode && media.homeReturn.tracker==='tracker-upgrades'")
     finally:
         view.close()

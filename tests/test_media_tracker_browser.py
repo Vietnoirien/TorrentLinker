@@ -224,6 +224,8 @@ def test_web_opens_both_populated_tracker_grids(tmp_path, monkeypatch):
             page.locator("#login-form button.primary").click()
             shell_navigate(page, "media")
             tracker = media_locator(page, 'section[aria-label="On the tracker"]')
+            expect(tracker).to_be_visible()
+            expect(tracker.get_by_role("button", name="Available films")).to_have_count(0)
             tracker.get_by_role("button", name="See all").click()
             horror = media_locator(page, 'section[aria-label="Horreur"]')
             expect(horror).to_be_visible()
@@ -232,13 +234,11 @@ def test_web_opens_both_populated_tracker_grids(tmp_path, monkeypatch):
             expect(media_locator(page, "#media-results .media-card h3")).to_have_text(["Alien"])
             media_locator(page, ".films-bar").get_by_role("button", name="‹ Genres").click()
             media_locator(page, ".films-landing").get_by_role("button", name="‹ Media").click()
-            for title, count in [("On the tracker", 5), ("Better versions on the tracker", 1)]:
-                shelf = media_locator(page, f'section[aria-label="{title}"]')
-                action = "Available films" if title == "On the tracker" else "See all"
-                shelf.get_by_role("button", name=action).click()
-                expect(media_locator(page, "#media-shelf-title")).to_have_text(title)
-                expect(media_locator(page, "#media-results .media-card")).to_have_count(count)
-                media_locator(page, "#media-home-back").click()
+            title = "Better versions on the tracker"
+            shelf = media_locator(page, f'section[aria-label="{title}"]')
+            shelf.get_by_role("button", name="See all").click()
+            expect(media_locator(page, "#media-shelf-title")).to_have_text(title)
+            expect(media_locator(page, "#media-results .media-card")).to_have_count(1)
             browser.close()
     finally:
         server.should_exit = True

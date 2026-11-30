@@ -395,12 +395,8 @@ function mediaRenderHome() {
       };
     }
     header.append(heading, element("span", row.state && row.state !== "ready" ? "" : say(`${row.total} titles`, `${row.total} titres`), "media-home-row-count"));
-    if (row.filters?.tracker === "films") {
-      filmsRowActions(row, header);
-      if (row.filters.view === "tracker-available" && row.total) {
-        header.append(button(say("Available films", "Films disponibles"), () => guard(() => mediaSeeAll(row.filters)), "quiet media-available"));
-      }
-    } else if (!row.filters?.tracker || row.filters.view?.startsWith("tracker-")) header.append(all);
+    if (row.filters?.tracker === "films") filmsRowActions(row, header);
+    else if (!row.filters?.tracker || row.filters.view?.startsWith("tracker-")) header.append(all);
     header.append(back, forward);
     for (const item of row.rows) track.append(mediaRowCard(item, row, track));
     if (!row.rows.length && row.state) track.append(...mediaRowPlaceholder(row));
