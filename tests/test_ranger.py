@@ -1617,9 +1617,13 @@ def test_discovery_recovers_unfinished_named_season_in_its_own_series(world):
     plan = world.board.plan_item(item, str(world.series))
     assert not plan["error"]
     assert plan["renames"] == [{"from": str(short), "to": str(filed / short.name)}]
-    short.rename(filed / short.name)
+    world.board._scans.clear()
+    world.queue.reconcile()
+    assert (filed / short.name).read_bytes() == b"v" * 50
+    assert not short.exists()
     [item] = items()
     assert world.board.plan_item(item, str(world.series))["renames"] == []
+    remainder.mkdir(exist_ok=True)
     (remainder / "Different Show S00E02.mkv").write_bytes(b"v")
     remainder.rename(root / "Example.Show.2024.S00.MULTi")
     assert all(Path(i.path) != root for i in items())
