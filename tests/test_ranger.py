@@ -713,6 +713,57 @@ def test_two_episodes_given_one_name_wait_before_anything_moves(world: World):
     assert "même nom" in task["items"][0]["reason"]
 
 
+@pytest.mark.parametrize("catalogue_years", [["1989"], ["1989", "2019"]])
+def test_series_with_partial_years_needs_one_matching_catalogue_year(world, catalogue_years):
+    world.organise()
+    root = world.series / "The Simpsons"
+    root.mkdir()
+    db = world.media.db
+    db.execute("CREATE TABLE series_c411(title TEXT, original_title TEXT, year TEXT)")
+    for year in catalogue_years:
+        db.execute("INSERT INTO series_c411 VALUES ('Les Simpson', 'The Simpsons', ?)", (year,))
+    for n, year in enumerate(("", "1989"), 1):
+        path = root / f"The Simpsons S01E0{n}.mkv"
+        path.write_bytes(b"video")
+        facts = {"series": "The Simpsons", "year": year, "season": 1, "episode": n}
+        db.execute(
+            "INSERT INTO media_items VALUES (?, 'c', ?, ?)", (n + 10, str(path), json.dumps(facts))
+        )
+    world.board.scan([str(world.series)])
+    (item,) = world.board.items(str(world.series))
+    plan = world.board.plan_item(item, str(world.series))
+    if len(catalogue_years) == 1:
+        assert not plan["error"]
+        assert Path(plan["new_top"]) == root
+        assert {Path(step["to"]).parent for step in plan["renames"]} == {root / "Saison 01"}
+    else:
+        assert "same folder" in plan["error"]
+
+
+def test_library_card_keeps_last_count_until_recount_finishes(world: World, monkeypatch):
+    world.organise()
+    library = str(world.films)
+    (world.films / "Moon.2009.1080p.mkv").write_bytes(b"video")
+    world.board.scan([library])
+
+    def card():
+        return next(row for row in world.board.state()["libraries"] if row["path"] == library)
+
+    assert card()["todo"] == 1
+    observations = []
+    plan_item = world.board.plan_item
+
+    def observing_plan(item, destination):
+        observations.append((card()["todo"], card()["ready"]))
+        return plan_item(item, destination)
+
+    monkeypatch.setattr(world.board, "plan_item", observing_plan)
+    (world.films / "Alien.1979.1080p.mkv").write_bytes(b"video")
+    world.board.scan([library])
+    assert observations == [(1, False), (1, False)]
+    assert (card()["todo"], card()["ready"]) == (2, True)
+
+
 def test_an_organised_library_ranges_what_it_holds_unorganised_in_place(world: World):
     """A release left under its own name in the library, or a season beside its series, is
     listed on the library and ranged where it is, without leaving the disk."""

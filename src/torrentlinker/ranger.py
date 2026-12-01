@@ -338,16 +338,21 @@ class Board:
                 path = self._pending.pop(0)
             try:
                 items = self._discover(path)
-            except Exception:  # noqa: BLE001 - one unreadable folder must not stop the others
-                logger.warning("Could not read %s.", path, exc_info=True)
-                items = []
+                snapshot = {"state": "ready", "items": items, "at": time.time()}
+                if path in {lib["path"] for lib in self.libraries()}:
+                    kept = set(self.storage.board()["kept"])
+                    snapshot["todo"] = self._items_to_tidy(
+                        path, [i for i in items if i.path not in kept]
+                    )
+            except Exception:  # noqa: BLE001 - keep the last complete reading on failure
+                logger.warning("Could not check %s.", path, exc_info=True)
+                with self._lock:
+                    self._scans[path]["state"] = "scanning" if path in self._pending else "error"
+                continue
             with self._lock:
-                self._scans[path] = {"state": "ready", "items": items, "at": time.time()}
-            if path in {lib["path"] for lib in self.libraries()}:
-                try:  # worked out here, in the background, never in a page's request
-                    self.unorganised(path, compute=True)
-                except Exception:  # noqa: BLE001 - the board still shows the library
-                    logger.warning("Could not check %s against its template.", path, exc_info=True)
+                if path in self._pending:
+                    snapshot["state"] = "scanning"
+                self._scans[path] = snapshot
 
     def _discover(self, path: str) -> list[Item]:
         client = self.default_client()
@@ -395,8 +400,12 @@ class Board:
             return cached
         if not compute:
             return []  # the background reading works it out
+        scan["todo"] = self._items_to_tidy(library, self.items(library))
+        return scan["todo"]
+
+    def _items_to_tidy(self, library: str, items: list[Item]) -> list[Item]:
         found = []
-        for item in self.items(library):
+        for item in items:
             if not item.recognised:
                 found.append(item)
                 continue
@@ -409,7 +418,6 @@ class Board:
                 continue
             if plan.get("error") or plan["renames"] or Path(plan["new_top"]) != Path(item.path):
                 found.append(item)
-        scan["todo"] = found
         return found
 
     def moved(self, prov: str, top: str, library: str) -> None:
@@ -419,7 +427,8 @@ class Board:
             scan = self._scans.get(prov)
             if scan:
                 scan["items"] = [i for i in scan["items"] if i.path != top]
-                scan.pop("todo", None)
+                if "todo" in scan:
+                    scan["todo"] = [i for i in scan["todo"] if i.path != top]
             last = self.__dict__.setdefault("_recounted", {})
             due = library and time.monotonic() - last.get(library, 0.0) >= LIBRARY_RECOUNT
             if due:
@@ -689,8 +698,8 @@ class Board:
                 **lib, "name": Path(lib["path"]).name, "n": len(items),
                 "bytes": sum(i.size for i in items),
                 "pinned": sum(1 for p in self.provenances() if self.pinned(p) == lib["path"]),
-                "todo": len(self.unorganised(lib["path"])),
-                "ready": self.ready(lib["path"]),
+                "todo": len(scan.get("todo", ())) if scan else 0,
+                "ready": bool(scan and scan["state"] == "ready"),
                 "templates": self._templates(lib),
             })  # fmt: skip
         library_set = {str(f.path) for f in self.library_folders()}
@@ -1063,8 +1072,8 @@ class Board:
                 main = sorted(main, key=lambda p: (parts[p], p.name))  # CD1, CD2… in order
             else:
                 main = sorted(main, key=lambda p: -sizes[p])
-        targets: dict[Path, Path] = {}
-        for index, video in enumerate(main):
+        video_facts = {}
+        for video in main:
             relative = (
                 f"{top.name}/{video.relative_to(top).as_posix()}" if top.is_dir() else video.name
             )
@@ -1074,7 +1083,25 @@ class Board:
                 # "Session #12".
                 if (number := episode_number(str(video))) is not None:
                     body = {**body, "episode": number}
-            segments = fill(template, facts_of(body, relative))
+            video_facts[video] = facts_of(body, relative)
+        if item.kind == "series" and "{année}" in template.split("/")[0]:
+            years = {v["année"] for v in video_facts.values()}
+            if "" in years and len(years) == 2:
+                year = next(y for y in years if y)
+                from torrentlinker.media_tracker import plain
+
+                title = plain(item.title)
+                matches = {
+                    row["year"]
+                    for row in self._known_titles()
+                    if row["kind"] == "series" and title in row["keys"]
+                }
+                if matches == {year}:
+                    for facts in video_facts.values():
+                        facts["année"] = year
+        targets: dict[Path, Path] = {}
+        for index, (video, facts) in enumerate(video_facts.items()):
+            segments = fill(template, facts)
             segments[-1] += f" - part{index + 1}" if item.kind == "film" and len(main) > 1 else ""
             if (
                 item.kind == "series"
