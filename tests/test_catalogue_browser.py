@@ -32,7 +32,9 @@ def test_category_fetch_pause_resume_all_language_and_failure(tmp_path, switch_c
         if "category" in request.url.params:
             roots.append(int(request.url.params["category"]))
             entered.set()
-            assert release.wait(15)
+            # Only the test releases this page, after observing the pause. The finally
+            # block also releases it if a browser assertion fails.
+            release.wait()
         return httpx.Response(
             200,
             json={
