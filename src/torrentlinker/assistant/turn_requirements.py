@@ -22,9 +22,59 @@ def writing_only(request: str) -> bool:
     )
 
 
+def direct_client_action(request: str):
+    """Recognise a refresh followed by an explicit, single-torrent client instruction."""
+    match = re.fullmatch(
+        r"(?:actualise[rz]?|refresh)\s+([\w-]+)\s*,?\s+(?:puis|then|and then)\s+"
+        r"(mets en pause|mettez en pause|pause|reprends|relance|resume)\s+"
+        r"([a-f0-9]{40}|[a-f0-9]{64})"
+        r"[.!]?(?:\s+(?:vérifie[rz]?|verify|check)\b[^.!?]*[.!?]?)?",
+        request.strip(),
+        re.I,
+    )
+    if match:
+        client, verb, hash_value = match.groups()
+        return client, "pause" if "pause" in verb.lower() else "resume", hash_value.lower()
+    return None
+
+
+def operation_of(arguments):
+    operation = arguments.get("operation")
+    if isinstance(operation, str):
+        try:
+            operation = json.loads(operation)
+        except ValueError:
+            return {}
+    return operation if isinstance(operation, dict) else {}
+
+
+def validate_direct_action(target, arguments, events):
+    client, action, hash_value = target
+    operation = operation_of(arguments)
+    if operation.get("client_id") != client:
+        raise ValueError(f"The requested client is {client}.")
+    if operation.get("kind") == "refresh":
+        return
+    if not any(
+        e["tool"] == "propose_action"
+        and operation_of(e["arguments"]).get("kind") == "refresh"
+        and e.get("result", {}).get("job", {}).get("status") == "completed"
+        for e in events
+    ):
+        raise ValueError(f"Refresh {client} before submitting the requested {action}.")
+    if (operation.get("kind"), operation.get("action"), operation.get("hashes")) != (
+        "manage",
+        action,
+        [hash_value],
+    ):
+        raise ValueError(f"The requested operation is manage/{action} on {hash_value} only.")
+
+
 def requested_receipt(request: str) -> str:
     """Only direct requests. Never turn discussion, negation or quoted examples into actions."""
     action = request.strip().casefold()
+    if direct_client_action(request):
+        return "manage_after_refresh"
     if (
         re.match(r"(?:mets|mettez|pause|set|put|règle|réglez)\b", action)
         and re.search(r"\b(?:lecteur|player)\b", action)
@@ -50,6 +100,15 @@ def requested_receipt(request: str) -> str:
 def has_receipt(required, events):
     for event in events:
         result = event.get("result") or {}
+        if required == "manage_after_refresh":
+            if (
+                event["tool"] != "propose_action"
+                or operation_of(event["arguments"]).get("kind") != "manage"
+            ):
+                continue
+            if result.get("job_id") or result.get("requires_owner_approval"):
+                return True
+            continue
         if required == "refresh":
             if event["tool"] != "propose_action":
                 continue

@@ -680,8 +680,10 @@ class Assistant:
         from torrentlinker.assistant.providers import ContextTooLong, InvalidModelResponse
         from torrentlinker.assistant.turn_requirements import (
             cite_read_sections,
+            direct_client_action,
             has_receipt,
             requested_receipt,
+            validate_direct_action,
             writing_only,
         )
 
@@ -692,6 +694,9 @@ class Assistant:
         request_text = transcript[0]["content"]
         prose_only = writing_only(request_text)
         required = "" if prose_only else requested_receipt(request_text)
+        direct_target = (
+            direct_client_action(request_text) if required == "manage_after_refresh" else None
+        )
         reminded = False
         events = saved["events"]
         tokens, calls_used = saved["tokens"], saved["calls"]
@@ -1069,14 +1074,31 @@ class Assistant:
                         "role": "system",
                         "content": (
                             "Answer using the supplied material and conversation. "
-                            "Tools are disabled for this request. Follow the requested format."
+                            "Tools are disabled for this request. Follow the requested format. "
+                            "Preserve uncertainty about gender, motives and "
+                            "traits. Label missing or incomplete content when "
+                            "the user requests it. Check the finished text against each constraint."
                         ),
                     },
                     *writing_history,
                     self.models.user(provider, request_text),
                 ]
             elif required:
+                if direct_target:
+                    tools = [
+                        t
+                        for t in tools
+                        if t["name"]
+                        in {"overview", "propose_action", "job_status", "list_items", "ask_user"}
+                    ]
                 guidance = {
+                    "manage_after_refresh": (
+                        f"Refresh {direct_target[0]} first. Then propose kind=manage with "
+                        f"action={direct_target[1]}, hashes={[direct_target[2]]}, "
+                        f"client_id={direct_target[0]}. Verify the returned job."
+                    )
+                    if direct_target
+                    else "",
                     "refresh": "Read the current torrent inventory by calling propose_action "
                     "with operation={kind: refresh, client_id: the requested client}. A refresh "
                     "only reads the torrent client, including under a read-only policy. Then "
@@ -1247,6 +1269,8 @@ class Assistant:
                         events.append(event)
                     self.update_run(identifier, events=json.dumps(events))
                     try:
+                        if direct_target and call["name"] == "propose_action":
+                            validate_direct_action(direct_target, args, events)
                         token = ACTOR.set(actor)
                         try:
                             if waiting and waiting.get("folder_recovery"):

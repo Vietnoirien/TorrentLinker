@@ -39,6 +39,11 @@ def probe_image():
 
 
 def assess(models, provider, key):
+    if (
+        getattr(provider, "kind", "") in {"ollama", "lmstudio", "compatible"}
+        and provider.temperature is None
+    ):
+        provider = provider.model_copy(update={"temperature": 0.0})
     checks = {}
     tokens = 0
     tool = {
@@ -93,10 +98,13 @@ def assess(models, provider, key):
     nonce = secrets.token_hex(6)
     expected = {"value": nonce, "count": 3, "labels": ["a", "b"]}
 
+    probe_request = (
+        "Invoke assessment_probe once as a tool. Preserve each literal and its JSON type. "
+        f"Use these exact arguments: {json.dumps(expected)}"
+    )
+
     def structured():
-        history = messages(
-            f"Call assessment_probe with these exact arguments: {json.dumps(expected)}."
-        )
+        history = messages(probe_request)
         _, calls = turn(history, [tool])
         ok = len(calls) == 1 and calls[0]["name"] == tool["name"]
         ok = ok and calls[0]["arguments"] == expected
@@ -132,9 +140,7 @@ def assess(models, provider, key):
     def recovery():
         if not state:
             raise ValueError("Structured call unavailable; correction was not tested.")
-        history = messages(
-            f"Call assessment_probe with these exact arguments: {json.dumps(expected)}."
-        )
+        history = messages(probe_request)
         _, calls = turn(history, [tool])
         if len(calls) != 1:
             return False, "No single call available to reject."
