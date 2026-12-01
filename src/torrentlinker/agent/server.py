@@ -753,7 +753,8 @@ def make_server(service: AgentService):
     def catalogue_categories(client_id: str) -> dict[str, object]:
         """List Indexer category IDs, parents and cached counts for catalogue selection.
 
-        Counts include descendants. Unknown parent-level metadata does not establish
+        Use rows[].id in selection criteria. catalogue.cards[].root is a C411 site
+        section used for crawl progress. Counts include descendants. Unknown metadata cannot prove
         membership of a narrower subcategory. No tracker access or folder is required.
         """
         from collections import Counter
@@ -866,6 +867,15 @@ def make_server(service: AgentService):
         Use the returned selection_id with present_selection/create_torrent_list/enqueue_selection;
         it equals job_id, not the operation id.
         """
+        from torrentlinker.catalogue_sync import ROOTS
+
+        if criteria.categories:
+            configured = service.target(ACTOR.get(), client_id).setup.settings.indexer_categories
+            if any(cid in ROOTS and cid not in configured for cid in criteria.categories):
+                raise ValueError(
+                    "A C411 site section was supplied as a selection category. "
+                    "Read catalogue_categories for this client and retry with rows[].id."
+                )
         result = service.request(
             ACTOR.get(),
             request_id,

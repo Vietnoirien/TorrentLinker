@@ -29,6 +29,21 @@ def selected(browser, token, request_id, **criteria):
     return proposal["job_id"]
 
 
+def test_site_section_is_not_an_empty_indexer_selection(catalogue_app):
+    _, browser, token = catalogue_app
+    arguments = {
+        "request_id": "choose-books",
+        "client_id": "default",
+        "criteria": {"categories": [2]},
+    }
+    rejected = call(browser, token, "select_catalogue", arguments)["structuredContent"]
+    assert "rows[].id" in rejected["error"]
+    assert "job_id" not in rejected
+    rows = tool(browser, token, "catalogue_categories", client_id="default")["rows"]
+    books = next(row for row in rows if row["id"] == 7000)
+    selected(browser, token, "choose-books", categories=[books["id"]])
+
+
 def test_durable_list_composes_refines_and_keeps_materialized_revision(catalogue_app):
     app, browser, token = catalogue_app
     films = selected(browser, token, "films", categories=[2030])
