@@ -1524,3 +1524,24 @@ def test_numbered_episode_does_not_read_video_to_identify_its_number(monkeypatch
     embedded.assert_not_called()
     assert library_items.episode_number("unmarked.mkv") == 8
     embedded.assert_called_once_with("unmarked.mkv")
+
+
+def test_collection_feature_keeps_its_name_and_an_episode_keeps_its_number(world):
+    world.organise()
+    pack = world.old / "Example Show Integral"
+    season = pack / "Example Show S01"
+    season.mkdir(parents=True)
+    episode = season / "Example.Show.S01E01.mkv"
+    feature = pack / "Example.Show.2008.BluRay.mkv"
+    for video in (episode, feature):
+        video.write_bytes(b"v" * 100)
+    from torrentlinker.library_items import one
+
+    item = one(pack, {}, {}, True)
+    item.kind = "series"
+    plan = world.board.plan_item(item, str(world.series))
+    assert not plan["error"]
+    moves = {Path(r["from"]): Path(r["to"]) for r in plan["renames"]}
+    assert moves[feature].parent.name == "Extras"
+    assert moves[feature].name == feature.name
+    assert moves[episode].name.endswith(" S01E01.mkv")

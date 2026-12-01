@@ -200,6 +200,12 @@ def _is_release(path: str, videos: list[tuple[str, int]]) -> bool:
     # Files that each carry an episode number side by side are one series' episodes.
     if not inner and all(EPISODE.search(Path(p).stem) for p, _ in main):
         return True
+    if (
+        not inner
+        and SERIES_MARK.search(f" {name}")
+        and all(re.match(r"^\d{1,3}\s+[-–]\s+", Path(p).name) for p, _ in main)
+    ):
+        return True
     guesses = [guessit(Path(p).name) for p, _ in main]
     if all(g.get("type") == "episode" for g in guesses):
         # Episodes named after themselves ("Saison 03 - Episode 01 - La Voiture Garoute") in a

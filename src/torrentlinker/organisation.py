@@ -81,8 +81,19 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         Path(filename).stem,
         re.I,
     )
+    # Some single-season packs use "01 - Episode title" for every video.
+    # A year in the episode title is not the year of the series.
+    prefix = re.match(r"^(\d{1,3})\s+[-–]\s+", Path(filename).stem)
+    named_season = re.search(
+        r"(?:^|[^a-z0-9])(?:s|season[ ._-]*|saison[ ._-]*)(\d{1,2})(?=$|[^a-z0-9])",
+        Path(filename).parent.name,
+        re.I,
+    )
+    numbered_pack = series and prefix and named_season
     if spelled:
         season, episode = int(spelled.group(1)), int(spelled.group(2))
+    elif numbered_pack:
+        season, episode = int(named_season[1]), int(prefix[1])
     else:
         season = first(body.get("season"), guessed.get("season"), 1)
         episode = first(body.get("episode"), guessed.get("episode"))
@@ -96,13 +107,16 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
     episode_token = f"{int(episode):02d}" if str(episode).isdigit() else "01"
     if spelled:
         episode_token += "".join(f"E{int(n):02d}" for n in re.findall(r"\d+", spelled[3]))
+    year = body.get("year") or (
+        guessit(Path(filename).parent.name).get("year") if numbered_pack else guessed.get("year")
+    )
     return {
         "titre": str(
             (body.get("series") or guessed.get("title") or "")
             if series
             else body.get("title") or volume_title(guessed, filename)
         ),
-        "année": str(body.get("year") or guessed.get("year") or ""),
+        "année": str(year or ""),
         "tmdbid": str(body.get("tmdb_id") or ""),
         "résolution": str(guessed.get("screen_size") or ""),
         "codec": str(guessed.get("video_codec") or ""),

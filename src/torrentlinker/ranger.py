@@ -1088,6 +1088,24 @@ class Board:
                 main = sorted(main, key=lambda p: (parts[p], p.name))  # CD1, CD2… in order
             else:
                 main = sorted(main, key=lambda p: -sizes[p])
+        # A series collection can include a separately named feature film. Preserve its
+        # title in Extras instead of assigning it the first episode's identity.
+        features: set[Path] = set()
+        if item.kind == "series" and any(re.search(r"S\d+E\d+", v.name, re.I) for v in main):
+            features = {
+                v
+                for v in main
+                if not re.search(r"S\d+E\d+", v.name, re.I)
+                and (
+                    v.parent.name == "Extras"
+                    or (
+                        v.parent == top
+                        and re.search(r"[. (](?:19|20)\d{2}[. )]", v.name)
+                        and not episode_number(str(v))
+                    )
+                )
+            }
+            main = [v for v in main if v not in features]
         video_facts = {}
         for video in main:
             relative = (
@@ -1134,13 +1152,15 @@ class Board:
         layered = len(first) > 1
         new_top = base / first[0]
         target_dir = new_top if item.kind == "series" else next(iter(targets.values())).parent
+        for feature in features:
+            targets[feature] = target_dir / "Extras" / feature.name
         for other in files:
             if other in targets:
                 continue
             owner = next(
                 (
                     v
-                    for v in sorted(main, key=lambda p: -len(p.stem))
+                    for v in sorted((*main, *features), key=lambda p: -len(p.stem))
                     if v.parent == other.parent and other.name.startswith(v.stem + ".")
                 ),
                 None,

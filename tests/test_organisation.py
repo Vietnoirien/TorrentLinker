@@ -43,3 +43,10 @@ def test_spelled_episode_survives_older_library_fact(filename, episode):
     from torrentlinker.organisation import facts_of
 
     assert facts_of({"series": "Series", "episode": 1}, filename)["épisode"] == episode
+
+
+def test_numbered_episode_in_single_season_uses_folder_and_ignores_year_in_title():
+    from torrentlinker.organisation import facts_of
+
+    facts = facts_of({"series": "Example"}, "Example.S04.1080p/02 - Two thousand years in 2000.mkv")
+    assert (facts["saison"], facts["épisode"], facts["année"]) == ("04", "02", "")
