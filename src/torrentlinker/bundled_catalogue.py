@@ -14,10 +14,12 @@ The JSON is columnar, as Zen Lab's snapshot: `hash`, `title`, `size`, `seeders`,
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import lzma
 import os
+import re
 import struct
 import time
 from collections.abc import Callable, Iterable
@@ -126,7 +128,7 @@ def header(path: Path) -> tuple[float, int]:
     return created_at, count
 
 
-def open_bundle(path: Path, key: bytes) -> list[CatalogueRow]:
+def _contents(path: Path, key: bytes) -> tuple[list[CatalogueRow], dict]:
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -141,10 +143,15 @@ def open_bundle(path: Path, key: bytes) -> list[CatalogueRow]:
     text = decompressor.decompress(payload, MAX_PAYLOAD_BYTES)
     if not decompressor.eof:
         raise ValueError("The bundled Catalogue exceeded the size limit")
-    rows = rows_from_columns(json.loads(text))
+    decoded = json.loads(text)
+    rows = rows_from_columns(decoded)
     if len(rows) != HEADER.unpack(head)[2]:
         raise ValueError("The bundled Catalogue does not hold the torrents it announces")
-    return rows
+    return rows, decoded.get("facts", {})
+
+
+def open_bundle(path: Path, key: bytes) -> list[CatalogueRow]:
+    return _contents(path, key)[0]
 
 
 def import_bundled(
@@ -168,7 +175,7 @@ def import_bundled(
     state = store.feed_state(BUNDLE_NAME)
     if state.started_at is not None and state.started_at >= created_at and state.updated_at:
         return True
-    rows = open_bundle(path, key)
+    rows, facts = _contents(path, key)
     progress(CrawlProgress(0, 0, 0, 0, BUNDLE_NAME))
     added = 0
     for offset in range(0, len(rows), 1000):
@@ -176,7 +183,9 @@ def import_bundled(
             return True
         batch = rows[offset : offset + 1000]
         added += len(batch) - len(store.known_hashes([r.infohash for r in batch]))
-        store.save_catalogue(batch)
+        store.save_catalogue(
+            batch, metadata={r.infohash: facts[r.infohash] for r in batch if r.infohash in facts}
+        )
         progress(CrawlProgress(0, offset // 1000 + 1, added, offset + len(batch), BUNDLE_NAME))
     # started_at records which bundle was imported; updated_at when it finished.
     store.save_feed_state(
@@ -186,11 +195,57 @@ def import_bundled(
     return True
 
 
-def export(store: Store, out: Path, clock: Callable[[], float] = time.time) -> int:
+def public_facts(record: dict) -> dict:
+    """Only public descriptive fields, never tracker links or local state."""
+    media = record.get("media") or {}
+    if media.get("kind") not in ("movie", "tv"):
+        return {}
+    fields = {
+        k: media[k]
+        for k in (
+            "kind",
+            "title",
+            "originalTitle",
+            "overview",
+            "imdbId",
+            "year",
+            "runtime",
+            "rating",
+        )
+        if isinstance(media.get(k), (str, int, float))
+    }
+    for k in ("cast", "directors", "genres"):
+        if isinstance(media.get(k), list):
+            fields[k] = [v for v in media[k] if isinstance(v, str)]
+    result: dict[str, Any] = {"media": fields}
+    for key, source, target in (("posterUrl", record, result), ("backdropUrl", media, fields)):
+        url = source.get(key)
+        if isinstance(url, str) and re.fullmatch(r"https://image\.tmdb\.org/t/p/[\w./-]+", url):
+            target[key] = url
+    return result
+
+
+def export(
+    store: Store, out: Path, clock: Callable[[], float] = time.time, *, media: Path | None = None
+) -> int:
     """Write the Store's Catalogue, xz-compressed but not encrypted, for the release build."""
     rows = store.catalogue()
     data = columns(rows)
-    out.write_bytes(lzma.compress(json.dumps({"created_at": clock(), **data}).encode()))
+    payload: dict[str, Any] = {"created_at": clock(), **data}
+    if media is not None:
+        from torrentlinker.curated_catalogue import snapshot
+
+        facts = {}
+        for offset in range(0, len(rows), 500):
+            hashes = [r.infohash for r in rows[offset : offset + 500]]
+            for infohash, record in store.catalogue_metadata(hashes).items():
+                public = public_facts(record)
+                if public:
+                    facts[infohash] = public
+        payload["facts"] = facts
+        payload["curated_media"] = base64.b64encode(snapshot(media)).decode("ascii")
+    with lzma.open(out, "wt", encoding="utf-8", preset=3) as stream:
+        json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
     return len(rows)
 
 
@@ -202,11 +257,24 @@ def build(source: Path, bundle: Path, key_module: Path) -> int:
     created_at = float(data.pop("created_at"))
     rows = rows_from_columns(data)
     key = AESGCM.generate_key(bit_length=256)
-    payload = lzma.compress(json.dumps(columns(rows)).encode())
+    payload = lzma.compress(
+        json.dumps(
+            {**columns(rows), "facts": data.get("facts", {})},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode()
+    )
     bundle.parent.mkdir(parents=True, exist_ok=True)
     bundle.write_bytes(seal(payload, key, created_at, len(rows)))
     key_module.write_text(
         '"""Generated by the release build; never committed."""\n\n'
         f"KEY = bytes.fromhex({key.hex()!r})\n"
     )
+    from torrentlinker.curated_catalogue import seal_snapshot
+
+    media = bundle.with_name("media.tlcat")
+    if "curated_media" in data:
+        seal_snapshot(data["curated_media"], media, key, created_at)
+    else:
+        media.unlink(missing_ok=True)
     return len(rows)

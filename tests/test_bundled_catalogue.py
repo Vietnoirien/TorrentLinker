@@ -125,3 +125,55 @@ def test_the_first_sync_imports_the_bundle_instead_of_zen_lab(
 
     assert store.catalogue_size() == 3  # two bundled, one live
     assert store.feed_state(BUNDLE_NAME).count == 2
+
+
+def test_release_restores_curated_matches_and_french_facts(tmp_path):
+    import base64
+    import sqlite3
+
+    from torrentlinker.curated_catalogue import TABLES, import_media, seal_snapshot, snapshot
+
+    def media_schema(connection):
+        for table, names in TABLES.items():
+            fields = names.split()
+            if table.endswith("_release"):
+                fields.append("download_url")
+            connection.execute(
+                f"CREATE TABLE {table} ({','.join(fields)}, UNIQUE({fields[0]},{fields[1]}))"
+            )
+        connection.execute("CREATE TABLE media_options(key PRIMARY KEY,body)")
+
+    src = tmp_path / "source.sqlite"
+    with sqlite3.connect(src) as db:
+        media_schema(db)
+        for kind in ("film", "series"):
+            db.execute(f"INSERT INTO {kind}_title(tkey,tmdb,manual) VALUES ('choix','42',1)")
+            db.execute(
+                f"INSERT INTO {kind}_c411(tkey, overview, poster) VALUES (?,?,?)",
+                ("choix", "Résumé français", "/private/cache"),
+            )
+        db.execute(
+            "INSERT INTO film_release(tracker,infohash,download_url) VALUES ('c411',?,?)",
+            ("a" * 40, "https://private/?apikey=private"),
+        )
+    payload = snapshot(src)
+    assert b"private" not in lzma.decompress(payload)
+    asset = tmp_path / "media.tlcat"
+    seal_snapshot(base64.b64encode(payload).decode("ascii"), asset, bytes(32), 42)
+    with sqlite3.connect(":memory:") as dest:
+        media_schema(dest)
+        import_media(dest, asset, bytes(32))
+        for kind in ("film", "series"):
+            assert dest.execute(f"SELECT tmdb,manual FROM {kind}_title").fetchone() == ("42", 1)
+            assert dest.execute(f"SELECT overview,poster FROM {kind}_c411").fetchone() == (
+                "Résumé français",
+                "",
+            )
+        dest.execute("UPDATE film_c411 SET overview='Correction locale'")
+        import_media(dest, asset, bytes(32))
+        assert dest.execute("SELECT overview FROM film_c411").fetchone()[0] == "Correction locale"
+        from torrentlinker.catalogue_sync import download_url
+
+        assert dest.execute("SELECT download_url FROM film_release").fetchone()[0] == download_url(
+            "a" * 40
+        )

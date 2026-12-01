@@ -18,3 +18,5 @@ dist/
 /src/torrentlinker/assets/catalogue.tlcat
 /src/torrentlinker/_catalogue_key.py
 /catalogue.json.xz
+
+/src/torrentlinker/assets/media.tlcat

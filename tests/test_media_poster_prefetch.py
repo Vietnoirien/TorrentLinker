@@ -19,6 +19,14 @@ def png(colour="#336699") -> bytes:
 
 def films(tmp_path, count=2):
     media = library(tmp_path, [(f"Film {n}", "2020") for n in range(count)])
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from torrentlinker.domain import LibraryFolder
+
+    media.setup = lambda client: SimpleNamespace(
+        settings=SimpleNamespace(library_folders=[LibraryFolder(Path("/films"))])
+    )
     media.checked_path = lambda *a: None  # these rows are not real files
 
     def record(client, identifier):

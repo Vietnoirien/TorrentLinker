@@ -50,6 +50,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--state", type=Path, help="state.db (default: the desktop app's)")
     parser.add_argument("--keep", type=Path, metavar="OUT", help="write here, do not upload")
+    parser.add_argument(
+        "--media", type=Path, help="media.sqlite containing the curated film and series catalogues"
+    )
     args = parser.parse_args()
     state = args.state or default_state()
     if not state.is_file():
@@ -58,7 +61,7 @@ def main() -> int:
         copy = Path(folder) / "state.db"
         snapshot(state, copy)
         out = args.keep or Path(folder) / NAME
-        count = export(Store(copy), out)
+        count = export(Store(copy), out, media=args.media or state.with_name("media.sqlite"))
         print(f"{count} torrents exported ({out.stat().st_size // 1024} KiB)")
         if args.keep:
             return 0

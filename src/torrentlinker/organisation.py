@@ -76,7 +76,11 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         return next((v for v in values if v is not None and v != ""), None)
 
     # "S00E01" spelled out in the name wins over a fact Médias read under an older name.
-    spelled = re.search(r"\bS(\d{1,2})[ ._-]?E(\d{1,3})\b", Path(filename).name, re.I)
+    spelled = re.search(
+        r"(?:^|[^a-z0-9])S(\d{1,2})[ ._-]?E(\d{1,3})((?:E\d{1,3})*)(?:v\d+)?(?=$|[^a-z0-9])",
+        Path(filename).stem,
+        re.I,
+    )
     if spelled:
         season, episode = int(spelled.group(1)), int(spelled.group(2))
     else:
@@ -89,6 +93,9 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         # An OAV is a special: season 0, as Jellyfin files them, even when Médias or guessit
         # numbered it as an episode of the first season.
         season, episode = 0, int(found.group(1))
+    episode_token = f"{int(episode):02d}" if str(episode).isdigit() else "01"
+    if spelled:
+        episode_token += "".join(f"E{int(n):02d}" for n in re.findall(r"\d+", spelled[3]))
     return {
         "titre": str(
             (body.get("series") or guessed.get("title") or "")
@@ -103,7 +110,7 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         "langue": "MULTI" if any(getattr(x, "alpha3", "") == "mul" for x in languages)
         else "".join(str(x) for x in languages[:1]),
         "saison": f"{int(season):02d}" if str(season).isdigit() else "01",
-        "épisode": f"{int(episode):02d}" if str(episode).isdigit() else "01",
+        "épisode": episode_token,
         "groupe": str(guessed.get("release_group") or ""),
     }  # fmt: skip
 

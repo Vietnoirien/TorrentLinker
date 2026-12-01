@@ -318,6 +318,8 @@ def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = Fa
         # "tenjo tenge e01m", "Cowboy Bebop Session": the series' name stops at the episode.
         title = EPISODE.split(f" {title}", maxsplit=1)[0].strip() or title
         title = re.sub(r"\s+(?:session|episode|ep)$", "", title, flags=re.I) or title
+    if kind == "series" and not fixed:
+        title = re.sub(r"[ ._-]+S\d{1,2}MULTI$", "", title, flags=re.I) or title
     folder_guess = guessit(Path(path).name) if Path(path).is_dir() else guessed
     ok = (
         bool(fixed or known)

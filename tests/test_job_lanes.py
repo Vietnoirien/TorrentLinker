@@ -155,21 +155,30 @@ def test_concurrent_checks_download_a_torrent_once(tmp_path):
     entered, release = threading.Event(), threading.Event()
     requests = []
 
+    from tests.torrents import make_torrent
+    from torrentlinker.torrent_meta import read_torrent
+
+    film = tmp_path / "film.mkv"
+    film.write_bytes(b"example")
+    descriptor = make_torrent(film)
+
     def respond(request):
         requests.append(request)
         entered.set()
         assert release.wait(5)
-        return httpx.Response(200, content=b"complete torrent")
+        return httpx.Response(200, content=descriptor)
 
     http = httpx.Client(transport=httpx.MockTransport(respond))
     indexer = Indexer("https://c411.org", "secret", http=http, cache=Store(tmp_path / "state.db"))
-    candidate = Candidate("Film", 100, "https://c411.org/download/1", infohash="a" * 40)
+    candidate = Candidate(
+        "Film", 100, "https://c411.org/download/1", infohash=read_torrent(descriptor).infohash
+    )
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(indexer.fetch_torrent, candidate)
         assert entered.wait(2)
         second = pool.submit(indexer.fetch_torrent, candidate)
         release.set()
-        assert first.result() == second.result() == b"complete torrent"
+        assert first.result() == second.result() == descriptor
     assert len(requests) == 1
     http.close()
 

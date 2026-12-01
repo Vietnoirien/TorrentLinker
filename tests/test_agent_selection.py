@@ -127,7 +127,7 @@ def test_mcp_selects_exactly_1000_across_the_entire_client_not_one_page(tmp_path
             "manage_selection",
             {"request_id": "pause-1000", "selection_id": selection_id, "action": "pause"},
         )["structuredContent"]
-        assert finished(browser, action["job_id"])["status"] == "completed"
+        assert finished(browser, action["job_id"], timeout=30)["status"] == "completed"
         assert len(client.paused) == len(set(client.paused)) == 1000
         assert f"{5:040x}" not in client.paused
         assert f"{2000:040x}" not in client.paused

@@ -99,7 +99,7 @@ def test_direct_download_reserve_is_opt_in_but_pending_space_is_required(
     else:
         assert response.is_success, response.text
         result = finished(browser, response.json()["job_id"])
-        assert result["status"] == "completed", result
+        assert result["status"] == ("failed" if case == "space-changed" else "completed"), result
         if case == "space-changed":
             queue = browser.get("/api/queue").json()
             assert queue[0]["status"] == "refused"
@@ -640,11 +640,11 @@ def test_catalogue_exclusions_apply_before_offset_and_count(catalogue_app):
     assert result["shortfall"] == 0
 
 
-def approve(browser, proposal):
+def approve(browser, proposal, *, expected="completed"):
     response = browser.post(f"/api/agents/proposals/{proposal['id']}/approve")
     assert response.is_success, response.text
     result = finished(browser, response.json()["job_id"])
-    assert result["status"] == "completed", result
+    assert result["status"] == expected, result
     return result["result"]
 
 
@@ -668,6 +668,7 @@ def test_definitive_fetch_failure_can_retry_after_destination_validation(catalog
     approve(
         browser,
         tool(browser, token, "send_selection", request_id="fail-fetch", selection_id=selected),
+        expected="failed",
     )
     failed = queue_selection(browser, token, "failed", statuses=["failed"])
     result = tool(browser, token, "job_status", job_id=failed)["result"]
@@ -751,6 +752,7 @@ def test_accepted_send_errors_are_uncertain_and_cannot_be_retried_or_removed(
     approve(
         browser,
         tool(browser, token, "send_selection", request_id="uncertain-send", selection_id=selected),
+        expected="failed",
     )
     assert client.downloads == [meta.infohash]
     assert browser.get("/api/queue").json()[0]["status"] == "uncertain"
@@ -1063,7 +1065,9 @@ def test_queue_key_binding_does_not_widen_to_same_hash_on_another_indexer(catalo
         fetch_torrent=fail_fetch,
     )
     approve(
-        browser, tool(browser, token, "send_selection", request_id="one-key", selection_id=chosen)
+        browser,
+        tool(browser, token, "send_selection", request_id="one-key", selection_id=chosen),
+        expected="failed",
     )
     assert fetched == ["b" * 40]
     duplicate = next(e for e in entries(setup.store) if e.indexer_url == other.url)
@@ -1110,7 +1114,47 @@ def test_unknown_queue_identity_and_size_are_blocked_but_can_be_removed(catalogu
 
 def test_catalogue_admission_exclusion_does_not_invalidate_its_queued_send(catalogue_app):
     app, browser, token = catalogue_app
-    identifier = selection(browser, token, query="Film B", exclude_queued=True)
+    from types import SimpleNamespace
+
+    from tests.fake_qbit import FakeQbit
+    from tests.torrents import make_torrent
+    from torrentlinker.store import CatalogueRow
+    from torrentlinker.torrent_meta import read_torrent
+
+    setup = app.state.agent_service.setup
+    source = setup.path.parent / "Admission Film.mkv"
+    source.write_bytes(b"fixture")
+    data = make_torrent(source)
+    descriptor = read_torrent(data)
+    setup.store.save_catalogue(
+        [
+            CatalogueRow(
+                descriptor.infohash,
+                "Admission Film",
+                7,
+                5,
+                2030,
+                "https://test.invalid/admit",
+                "",
+                1,
+            )
+        ]
+    )
+    setup._indexer = SimpleNamespace(
+        url="https://test.invalid",
+        redact=lambda v: v,
+        unredact=lambda v: v,
+        fetch_torrent=lambda *args, **kwargs: data,
+    )
+    from pathlib import Path
+
+    from torrentlinker.domain import Torrent
+
+    setup._client = FakeQbit()
+    setup._client.by_hash["a" * 40] = Torrent(
+        "a" * 40, "book", Path("/downloads/books"), files={"book.epub": 4}
+    )
+    identifier = selection(browser, token, query="Admission Film", exclude_queued=True)
     approve(
         browser,
         tool(browser, token, "enqueue_selection", request_id="admit", selection_id=identifier),
@@ -1120,7 +1164,8 @@ def test_catalogue_admission_exclusion_does_not_invalidate_its_queued_send(catal
     )
     result = approve(browser, send)
     assert result["selected_count"] == 1
-    assert result["rows"][0]["hash"] == "b" * 40
+    assert result["rows"][0]["hash"] == descriptor.infohash
+    assert setup._client.downloads == [descriptor.infohash]
 
 
 @pytest.mark.parametrize(

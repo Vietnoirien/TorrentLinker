@@ -1353,3 +1353,26 @@ def test_ranger_summary_counts_clients_with_same_hash_and_no_links_for_native_fo
     assert {i["client_id"] for i in item.torrents} == {first, second}
     summary = world.board.summary([str(world.old)])
     assert (summary["nblocked"], summary["torrents"], summary["liens"]) == (0, 2, 0)
+
+
+def test_split_episodes_and_glued_release_language_keep_distinct_paths(world):
+    world.organise()
+    season = world.old / "She-Hulk.Attorney.at.Law.S01MULTi.1080p.WEBRip.x265-KFL"
+    season.mkdir()
+    for part in (1, 2):
+        video = season / f"She-Hulk.Attorney.at.Law.S01E01 - part {part}.mkv"
+        video.write_bytes(bytes([part]) * 64)
+        video.with_suffix(".fr.srt").write_text(f"part {part}")
+
+    world.board.scan([str(world.old)])
+    item = next(i for i in world.board.items(str(world.old)) if "She-Hulk" in i.name)
+    plan = world.board.plan_item(item, str(world.series))
+    assert not plan.get("error"), plan
+    world.queue.enqueue(
+        "Ranger", "owner", [{"top": item.path, "prov": str(world.old), "kind": "series"}]
+    )
+    for part in (1, 2):
+        [moved] = world.series.rglob(f"*S01E01 - part{part}.mkv")
+        assert "multi" not in str(moved.relative_to(world.series)).lower()
+        assert moved.read_bytes() == bytes([part]) * 64
+        assert moved.with_suffix(".fr.srt").read_text() == f"part {part}"

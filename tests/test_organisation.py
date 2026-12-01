@@ -30,3 +30,16 @@ def test_a_missing_id_or_year_drops_its_group_and_a_colon_becomes_a_dash():
 def test_a_bad_template_says_why(template, fragment):
     assert fragment in template_error(template)
     assert example(template, "film") == ""
+
+
+@pytest.mark.parametrize(
+    ("filename", "episode"),
+    [
+        ("The.Simpsons.S28E12E13.1080p.mkv", "12E13"),
+        ("Loki.S01E06v2.FiNAL.mkv", "06"),
+    ],
+)
+def test_spelled_episode_survives_older_library_fact(filename, episode):
+    from torrentlinker.organisation import facts_of
+
+    assert facts_of({"series": "Series", "episode": 1}, filename)["épisode"] == episode

@@ -1076,6 +1076,12 @@ class Board:
                     body = {**body, "episode": number}
             segments = fill(template, facts_of(body, relative))
             segments[-1] += f" - part{index + 1}" if item.kind == "film" and len(main) > 1 else ""
+            if (
+                item.kind == "series"
+                and re.search(r"S\d+[ ._-]?E\d+", video.stem, re.I)
+                and (part := part_number(video.name)) is not None
+            ):
+                segments[-1] += f" - part{part}"
             segments[-1] += video.suffix.lower()
             targets[video] = base.joinpath(*segments)
         tops = {t.relative_to(base).parts[0] for t in targets.values()}
@@ -1088,7 +1094,14 @@ class Board:
         for other in files:
             if other in targets:
                 continue
-            owner = next((v for v in main if other.name.startswith(v.stem)), None)
+            owner = next(
+                (
+                    v
+                    for v in sorted(main, key=lambda p: -len(p.stem))
+                    if v.parent == other.parent and other.name.startswith(v.stem + ".")
+                ),
+                None,
+            )
             if other.suffix.lower() in SIDECARS and owner is not None:
                 tail = other.name[len(owner.stem) :]
                 targets[other] = targets[owner].with_name(targets[owner].stem + tail)

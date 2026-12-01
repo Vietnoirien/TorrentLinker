@@ -25,8 +25,11 @@ if __name__ == "__main__":
     count = build(args.export, bundle, ROOT / "_catalogue_key.py")
     age = (time.time() - header(bundle)[0]) / 3600
     print(f"Bundled {count} torrents, exported {age:.1f} h ago")
+    if args.max_age_hours is not None and not bundle.with_name("media.tlcat").is_file():
+        sys.exit("Release Catalogue lacks curated film and series matches; export with --media")
     if args.max_age_hours is not None and age > args.max_age_hours:
         bundle.unlink()
+        bundle.with_name("media.tlcat").unlink(missing_ok=True)
         (ROOT / "_catalogue_key.py").unlink()
         sys.exit(
             f"The Catalogue export is {age:.0f} h old (limit {args.max_age_hours:.0f} h): "

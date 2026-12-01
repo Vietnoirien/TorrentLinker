@@ -228,7 +228,7 @@ def test_last_moment_download_checks_prevent_client_add(
         url="https://test.invalid", redact=lambda v: v, unredact=lambda v: v, fetch_torrent=fetch
     )
     result = approve(browser, pending)
-    assert result["status"] in {"completed", "cancelled"}, result
+    assert result["status"] == ("cancelled" if change == "cancelled" else "failed"), result
     assert client.downloads == []
     row = entries(setup.store)[0]
     if change == "cancelled":
