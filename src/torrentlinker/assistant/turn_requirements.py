@@ -25,13 +25,21 @@ def writing_only(request: str) -> bool:
 def requested_receipt(request: str) -> str:
     """Only direct requests. Never turn discussion, negation or quoted examples into actions."""
     action = request.strip().casefold()
+    if (
+        re.match(r"(?:mets|mettez|pause|set|put|règle|réglez)\b", action)
+        and re.search(r"\b(?:lecteur|player)\b", action)
+        and re.search(r"\b(?:pause|volume)\b", action)
+    ):
+        return "control_media_player"
     if re.match(r"(?:actualise[rz]?|rafraîchi[rs]|refresh)\b", action) and re.search(
         r"\btorrents?\b", action
     ):
         return "refresh"
-    if re.match(r"(?:mets|mettez|ajoute[rz]?|enqueue|queue|add|put)\b", action):
-        if re.search(r"\b(?:liste?|list)\b", action) and re.search(
-            r"\b(?:file|queue|enqueue)\b", action
+    first_clause = re.split(r"[.;!?\n]|,|\b(?:sans|without|ne|do not|don't)\b", action, 1)[0]
+    if re.match(r"(?:mets|mettez|ajoute[rz]?|enqueue|queue|add|put)\b", first_clause):
+        if re.search(r"\b(?:liste?|list)\b", first_clause) and re.search(
+            r"\b(?:en file|à la file|(?:to|in|into) (?:my |the )?queue|enqueue|queue)\b",
+            first_clause,
         ):
             return "enqueue_selection"
     return ""
@@ -53,6 +61,8 @@ def has_receipt(required, events):
                 continue
         elif event["tool"] != required:
             continue
+        if required == "control_media_player" and result.get("queued"):
+            return True
         if result.get("job_id") or result.get("requires_owner_approval") or result.get("error"):
             return True
     return False

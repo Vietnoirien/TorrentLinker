@@ -17,6 +17,7 @@ def test_refresh_needs_a_client_job_and_queue_needs_a_queue_receipt():
     assert requested_receipt("Actualise default et donne le nombre de torrents.") == "refresh"
     assert requested_receipt("Mets toute la liste Weekend en file.") == "enqueue_selection"
     assert not requested_receipt("Comment mettre ma liste en file ?")
+    assert not requested_receipt("Ajoute ce film à ma liste, sans mettre en file.")
     empty = [{"tool": "list_torrent_lists", "arguments": {}, "result": {"total": 0}}]
     assert not has_receipt("refresh", empty)
     assert not has_receipt("enqueue_selection", [])
@@ -60,3 +61,13 @@ def test_local_sections_get_links_from_the_read_receipt():
         )
         == "Texte"
     )
+
+
+def test_attached_player_control_requires_a_recorded_command():
+    required = requested_receipt("Mets mon lecteur en pause et règle son volume à 25 %.")
+    assert required == "control_media_player"
+    assert not has_receipt(required, [{"tool": "get_media_player", "result": {"paused": False}}])
+    assert has_receipt(
+        required, [{"tool": required, "result": {"queued": True, "action": "pause"}}]
+    )
+    assert not requested_receipt("Comment mettre mon lecteur en pause ?")

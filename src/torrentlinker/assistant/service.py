@@ -1076,19 +1076,19 @@ class Assistant:
                     self.models.user(provider, request_text),
                 ]
             elif required:
-                messages.append(
-                    self.models.user(
-                        provider,
-                        (
-                            "For a client refresh, use propose_action(kind=refresh), then read "
-                            "the torrent inventory. Saved lists do not measure client state."
-                            if required == "refresh"
-                            else "When authorized to queue a saved list, select its revision with "
-                            "select_torrent_list, then verify the enqueue_selection result. "
-                            "Respect all conditions and the scope of the user's request."
-                        ),
-                    )
-                )
+                guidance = {
+                    "refresh": "For a client refresh, use propose_action(kind=refresh), then read "
+                    "the torrent inventory. Saved lists do not measure client state.",
+                    "enqueue_selection": "When authorized to queue a saved list, select its "
+                    "revision with select_torrent_list, then verify the enqueue_selection result.",
+                    "control_media_player": "Use control_media_player for each requested change to "
+                    "the attached player, then read get_media_player. Distinguish queued commands "
+                    "from changes acknowledged by the player.",
+                }[required]
+                messages[0] = {
+                    **messages[0],
+                    "content": messages[0]["content"] + " " + guidance + " Respect all conditions.",
+                }
             while pending_calls or not config.max_calls or calls_used < config.max_calls:
                 if stop.is_set():
                     raise InterruptedError()
