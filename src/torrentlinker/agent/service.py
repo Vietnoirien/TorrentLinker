@@ -685,7 +685,8 @@ class AgentService:
             "suggestions": suggestions,
             "custom_answer_allowed": True,
             "instruction": (
-                "Use the configured Download Folder for this category. No settings change is needed."
+                "Use the configured Download Folder for this category. "
+                "No settings change is needed."
                 if current
                 else "Ask the user for an absolute folder visible to TorrentLinker. "
                 "Their answer does not approve a settings change. Propose the exact "

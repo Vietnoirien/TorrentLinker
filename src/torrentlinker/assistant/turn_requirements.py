@@ -35,7 +35,9 @@ def requested_receipt(request: str) -> str:
         r"\btorrents?\b", action
     ):
         return "refresh"
-    first_clause = re.split(r"[.;!?\n]|,|\b(?:sans|without|ne|do not|don't)\b", action, 1)[0]
+    first_clause = re.split(r"[.;!?\n]|,|\b(?:sans|without|ne|do not|don't)\b", action, maxsplit=1)[
+        0
+    ]
     if re.match(r"(?:mets|mettez|ajoute[rz]?|enqueue|queue|add|put)\b", first_clause):
         if re.search(r"\b(?:liste?|list)\b", first_clause) and re.search(
             r"\b(?:en file|à la file|(?:to|in|into) (?:my |the )?queue|enqueue|queue)\b",
