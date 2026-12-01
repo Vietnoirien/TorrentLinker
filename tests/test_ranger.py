@@ -1545,6 +1545,15 @@ def test_collection_feature_keeps_its_name_and_an_episode_keeps_its_number(world
     assert moves[feature].parent.name == "Extras"
     assert moves[feature].name == feature.name
     assert moves[episode].name.endswith(" S01E01.mkv")
+    # The next automatic scan must keep the feature with the same registered pack.
+    from torrentlinker.library_items import discover
+
+    filed = world.series / "Example Show"
+    for source, target in moves.items():
+        dest = filed / target.parent.name / target.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(dest)
+    assert [Path(row.path) for row in discover(world.series, series_folder=True)] == [filed]
 
 
 def test_short_numbered_special_is_organised_even_beside_a_long_finale(world):
