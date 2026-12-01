@@ -43,8 +43,9 @@ def _library_series(media: Any, client_id: str, with_episodes: bool) -> tuple[di
             seasons.setdefault(key, set()).add(int(season) if str(season).isdigit() else 1)
             if with_episodes:
                 identity = (tmdb, str(item.get("year") or ""))
-                episodes.setdefault(key, {}).setdefault(identity, []).append(
-                    (season, item.get("episode"))
+                numbers = item.get("episode_numbers") or [item.get("episode")]
+                episodes.setdefault(key, {}).setdefault(identity, []).extend(
+                    (season, number) for number in numbers
                 )
     return seasons, episodes
 

@@ -186,6 +186,11 @@ def test_partial_season_recommends_only_seeded_missing_episodes_and_keeps_the_pa
     cards = view.catalogue(media, "c", OWNER_ACTOR, "series")
     assert view.landing(cards)["rows"][0]["rows"][0]["missing_episode_count"] == 1
     assert "missing_episodes" not in view.detail(media, "c", "a", member())["seasons"][0]
+    media.db.execute(
+        "UPDATE media_items SET body=json_set(body, '$.episode_numbers', json('[1,2]'))"
+    )
+    assert "missing_episodes" not in view.detail(media, "c", "a", OWNER_ACTOR)["seasons"][0]
+    media.db.execute("UPDATE media_items SET body=json_remove(body, '$.episode_numbers')")
     media.db.execute("UPDATE media_items SET body=json_set(body, '$.episode', NULL)")
     assert "missing_episodes" not in view.detail(media, "c", "a", OWNER_ACTOR)["seasons"][0]
 
