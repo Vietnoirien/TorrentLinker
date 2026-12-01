@@ -118,6 +118,9 @@ def test_ranked_control_requires_matching_receipt_and_keeps_refinement():
         with pytest.raises(ValueError):
             validate_bulk_selection("select_torrents", {"criteria": criteria}, limits, [])
     validate_bulk_selection("select_torrents", {"criteria": limits}, limits, [])
+    encoded = {"criteria": '{"count":4,"ranking":"largest_size"}'}
+    validate_bulk_selection("select_torrents", encoded, limits, [])
+    assert encoded["criteria"] == limits
     result = {"criteria": limits, "ranking_complete": True}
 
     def event(tool, id_, payload):

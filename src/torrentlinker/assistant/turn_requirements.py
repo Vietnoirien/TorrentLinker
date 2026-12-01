@@ -68,6 +68,9 @@ def validate_bulk_selection(tool, args, limits, events):
     """Check the actual selection receipt before a model can operate on its members."""
     if tool == "select_torrents" and (limits or len(args.get("client_ids") or []) > 1):
         criteria = args.get("criteria")
+        if isinstance(criteria, str):
+            criteria = json.loads(criteria)
+            args["criteria"] = criteria
         if not isinstance(criteria, dict) or not {"count", "ranking"} <= criteria.keys():
             raise ValueError(
                 "Supply criteria.count and criteria.ranking explicitly in select_torrents."
