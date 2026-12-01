@@ -75,12 +75,20 @@ def _videos(path: str) -> list[tuple[str, int]]:
     return sorted(found)
 
 
+def is_main_video(path: Path, size: int, biggest: int) -> bool:
+    # Short numbered specials are episodes even beside a much longer season finale.
+    return "sample" not in path.stem.lower() and (
+        size >= biggest * SAMPLE_RATIO
+        or bool(re.search(r"(?:^|[ ._-])S\d{1,2}E\d{1,3}", path.stem, re.I))
+    )
+
+
 def _main(videos: list[tuple[str, int]]) -> list[tuple[str, int]]:
     """The videos that are not samples of the biggest one."""
     biggest = max(size for _, size in videos)
     return [
         v for v in videos
-        if v[1] >= biggest * SAMPLE_RATIO and "sample" not in Path(v[0]).stem.lower()
+        if is_main_video(Path(v[0]), v[1], biggest)
     ]  # fmt: skip
 
 

@@ -1545,3 +1545,19 @@ def test_collection_feature_keeps_its_name_and_an_episode_keeps_its_number(world
     assert moves[feature].parent.name == "Extras"
     assert moves[feature].name == feature.name
     assert moves[episode].name.endswith(" S01E01.mkv")
+
+
+def test_short_numbered_special_is_organised_even_beside_a_long_finale(world):
+    world.organise()
+    pack = world.old / "Example Show S00"
+    pack.mkdir()
+    (pack / "Example.Show.S00E01.mkv").write_bytes(b"v" * 1000)
+    short = pack / "Example.Show.S00E02.mkv"
+    short.write_bytes(b"v" * 50)
+    world.board.scan([str(world.old)])
+    item = next(i for i in world.board.items(str(world.old)) if i.path == str(pack))
+    plan = world.board.plan_item(item, str(world.series))
+    assert not plan["error"]
+    target = next(Path(r["to"]) for r in plan["renames"] if r["from"] == str(short))
+    assert target.parent.name == "Saison 00"
+    assert target.name.endswith("S00E02.mkv")

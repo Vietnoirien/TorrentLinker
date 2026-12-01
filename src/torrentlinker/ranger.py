@@ -32,6 +32,7 @@ from torrentlinker.library_items import (
     discover,
     episode_number,
     fixed_kind,
+    is_main_video,
     one,
     part_number,
     video_height,
@@ -1079,7 +1080,7 @@ class Board:
         if not videos:
             return {"error": f"{top.name} no longer holds a video."}
         biggest = max(sizes.values())
-        main = [p for p in videos if sizes[p] >= biggest * 0.1 and "sample" not in p.stem.lower()]
+        main = [p for p in videos if is_main_video(p, sizes[p], biggest)]
         if not main:
             return {"error": "Only sample videos are present.", "review": True}
         if item.kind == "film":
