@@ -421,7 +421,10 @@ class Board:
             if not item.recognised:
                 found.append(item)
                 continue
-            plan = self.plan_item(item, library)
+            try:
+                plan = self.plan_item(item, library)
+            except FileNotFoundError:
+                continue  # another task finished moving this item during the scan
             if plan.get("duplicate"):
                 # Two versions of a film both in the library: listed once, the pair is one
                 # choice of which stays.
@@ -1375,22 +1378,44 @@ class RangerQueue:
                 continue
             for item in self.board.todo(folder):
                 path = Path(item.path)
+                if folder in sources:
+                    if not item.torrents:
+                        continue
+                    # Discovery can split a season with independently titled episodes into
+                    # several entries. Move the registered release as a unit, like AutoTidy.
+                    tops = set()
+                    for torrent in item.torrents:
+                        save = Path(torrent["save_path"])
+                        if path.is_relative_to(save) and (parts := path.relative_to(save).parts):
+                            tops.add(save / parts[0])
+                    if len(tops) != 1:
+                        continue
+                    path = tops.pop()
+                    if not path.is_relative_to(folder) or str(path) == folder:
+                        continue
                 if not item.recognised or any(
                     path.is_relative_to(other) or other.is_relative_to(path) for other in busy
                 ):
                     continue
-                if folder in sources and not item.torrents:
-                    continue  # only complete client downloads are caught up at a download source
                 if any(
                     t.get("complete") is not True or t.get("linked") or t.get("verifying")
                     for t in item.torrents
                 ):
                     continue
                 if folder in roots:
-                    plan = self.board.plan_item(item, folder)
+                    try:
+                        plan = self.board.plan_item(item, folder)
+                    except FileNotFoundError:
+                        continue
                     if plan.get("error") or plan.get("duplicate"):
                         continue
-                rows.append({"top": item.path, "prov": folder, "kind": item.kind})
+                rows.append(
+                    {
+                        "top": str(path),
+                        "prov": folder,
+                        "kind": item.kind if path == Path(item.path) else "",
+                    }
+                )
                 busy.add(path)
         if rows:
             self.enqueue("Ranger les éléments en attente", BACKLOG_ACTOR, rows)

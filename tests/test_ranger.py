@@ -1486,3 +1486,41 @@ def test_auto_polls_mapped_client_when_no_page_is_open(world):
         assert enqueue.call_args.args[-1][0]["top"] == str(root / "Film.mkv")
     finally:
         tidy.close()
+
+
+def test_backlog_keeps_individually_named_episodes_in_the_registered_pack(world, monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    world.organise()
+    folder = str(world.old)
+    world.board.set_auto(folder, True)
+    source = world.board.items(folder)[0]
+    pack = world.old / "Example Show S02"
+    seed = {"save_path": folder, "complete": True}
+    parts = [
+        replace(source, path=str(pack / name), torrents=[seed], recognised=True)
+        for name in ("02 - Side story.mkv", "03 - Return.mkv")
+    ]
+    monkeypatch.setattr(world.board, "todo", lambda path: parts if path == folder else [])
+    enqueue = Mock()
+    monkeypatch.setattr(world.queue, "enqueue", enqueue)
+    world.queue.reconcile()
+    assert [row["top"] for row in enqueue.call_args.args[2]] == [str(pack)]
+    enqueue.reset_mock()
+    seed["complete"] = False
+    world.queue.reconcile()
+    enqueue.assert_not_called()
+
+
+def test_numbered_episode_does_not_read_video_to_identify_its_number(monkeypatch):
+    from unittest.mock import Mock
+
+    from torrentlinker import library_items
+
+    embedded = Mock(return_value="Example S02E08")
+    monkeypatch.setattr(library_items, "embedded_title", embedded)
+    assert library_items.episode_number("Show.S02E07.mkv") == 7
+    embedded.assert_not_called()
+    assert library_items.episode_number("unmarked.mkv") == 8
+    embedded.assert_called_once_with("unmarked.mkv")

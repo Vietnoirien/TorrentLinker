@@ -164,11 +164,8 @@ def video_height(path: str) -> int:
 
 def episode_number(path: str) -> int | None:
     """An episode's number from its name, else from the title the video carries."""
-    for text in (Path(path).stem, embedded_title(path)):
-        found = EPISODE.search(text)
-        if found:
-            return int(found.group(1))
-    return None
+    found = EPISODE.search(Path(path).stem) or EPISODE.search(embedded_title(path))
+    return int(found.group(1)) if found else None
 
 
 # A season folder named only by its number, inside a series' folder.
