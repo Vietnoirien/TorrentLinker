@@ -442,7 +442,7 @@ class CommunityActions:
         rules = data["rules"]
         if not isinstance(rules, dict) or set(rules) != set(KINDS):
             raise ValueError("Missing action rules.")
-        clean_rules = {}
+        clean_rules: dict[str, dict[str, Any]] = {}
         for kind, rule in rules.items():
             if not isinstance(rule, dict):
                 raise ValueError("Invalid action rule.")
