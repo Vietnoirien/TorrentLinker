@@ -764,7 +764,7 @@ def make_server(service: AgentService):
 
         setup = service.target(ACTOR.get(), client_id).setup
         categories = setup.settings.indexer_categories
-        exact = Counter(row.category for row in setup.store.catalogue())
+        exact = Counter(setup.store.catalogue_category_counts())
         counts: Counter[int] = Counter()
         for cid, count in exact.items():
             for parent in category_path(cid, categories):
@@ -872,11 +872,22 @@ def make_server(service: AgentService):
         from torrentlinker.catalogue_sync import ROOTS
 
         if criteria.categories:
-            configured = service.target(ACTOR.get(), client_id).setup.settings.indexer_categories
+            setup = service.target(ACTOR.get(), client_id).setup
+            configured = setup.settings.indexer_categories
             if any(cid in ROOTS and cid not in configured for cid in criteria.categories):
                 raise ValueError(
                     "A C411 site section was supplied as a selection category. "
                     "Read catalogue_categories for this client and retry with rows[].id."
+                )
+            unknown = set(criteria.categories).difference(configured)
+            if (
+                configured
+                and unknown
+                and unknown.difference(setup.store.catalogue_category_counts())
+            ):
+                raise ValueError(
+                    "Unknown catalogue category. Call catalogue_categories for this client "
+                    "and select the ID matching the requested category."
                 )
         result = service.request(
             ACTOR.get(),

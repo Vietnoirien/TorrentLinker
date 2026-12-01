@@ -681,6 +681,7 @@ class Assistant:
         from torrentlinker.assistant.providers import ContextTooLong, InvalidModelResponse
         from torrentlinker.assistant.turn_requirements import (
             cite_read_sections,
+            completed_control,
             direct_client_action,
             has_receipt,
             requested_receipt,
@@ -1357,6 +1358,10 @@ class Assistant:
                                     result = self.agent.execute(proposal_id, approved=True)
                                 else:
                                     result = self.agent.proposal(proposal_id)
+                            elif call["name"] == "propose_action" and (
+                                receipt := completed_control(args, events)
+                            ):
+                                result = receipt
                             elif call["name"] == "ask_user":
                                 from torrentlinker.assistant.models import Question
 

@@ -71,3 +71,22 @@ def test_attached_player_control_requires_a_recorded_command():
         required, [{"tool": required, "result": {"queued": True, "action": "pause"}}]
     )
     assert not requested_receipt("Comment mettre mon lecteur en pause ?")
+
+
+def test_repeated_completed_pause_reuses_receipt_until_a_different_control():
+    from torrentlinker.assistant.turn_requirements import completed_control
+
+    args = {
+        "operation": {
+            "kind": "manage",
+            "client_id": "default",
+            "action": "pause",
+            "hashes": ["a" * 40],
+        }
+    }
+    result = {"job": {"status": "completed"}}
+    event = {"tool": "propose_action", "arguments": args, "status": "finished", "result": result}
+    assert completed_control(args, [event]) == result
+    assert completed_control(args, [{**event, "result": {"job": {"status": "failed"}}}]) is None
+    resume = {"operation": {**args["operation"], "action": "resume"}}
+    assert completed_control(args, [event, {**event, "arguments": resume}]) is None

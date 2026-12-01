@@ -1383,6 +1383,16 @@ class Store:
                 ).fetchone()[0]
             )
 
+    def catalogue_category_counts(self) -> dict[int, int]:
+        """Counts by tracker category without loading each cached release into memory."""
+        with self._lock:
+            return dict(
+                self._db.execute(
+                    "SELECT category, COUNT(*) FROM catalogue WHERE tracker=? GROUP BY category",
+                    (self.tracker,),
+                )
+            )
+
     def catalogue_categories(self, hashes: list[str]) -> set[int]:
         """Categories of the given torrents, as far as the Catalogue knows them."""
         with self._lock:

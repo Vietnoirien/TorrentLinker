@@ -48,6 +48,27 @@ def operation_of(arguments):
     return operation if isinstance(operation, dict) else {}
 
 
+def completed_control(arguments, events):
+    """Reuse the last completed client control when the model repeats it in one turn."""
+    operation = operation_of(arguments)
+    if operation.get("kind") != "manage" or operation.get("action") not in {"pause", "resume"}:
+        return None
+    for event in reversed(events):
+        if event.get("tool") != "propose_action" or event.get("status") != "finished":
+            continue
+        previous = operation_of(event["arguments"])
+        if (
+            previous.get("client_id") != operation.get("client_id")
+            or previous.get("kind") == "refresh"
+        ):
+            continue
+        result = event.get("result") or {}
+        if previous == operation and (result.get("job") or {}).get("status") == "completed":
+            return result
+        break
+    return None
+
+
 def validate_direct_action(target, arguments, events):
     client, action, hash_value = target
     operation = operation_of(arguments)
