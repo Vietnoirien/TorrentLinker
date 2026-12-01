@@ -16,7 +16,7 @@ from torrentlinker.queries import build_queries, find_ids
 from torrentlinker.review import (
     CheckedCandidate,
     candidate_key,
-    check_candidate,
+    check_batch_candidate,
     remember_candidates,
 )
 from torrentlinker.store import Store
@@ -109,7 +109,7 @@ def discover(
         if stop.is_set():
             raise ValueError("Compatible search cancelled.")
         # A season may be much smaller than a pack. The target file tree decides.
-        checked.append(check_candidate(indexer, item, candidate, rules))
+        checked.append(check_batch_candidate(indexer, item, candidate, rules, kind))
         progress({"done": len(checked), "total": len(candidates), "limited": limited})
     return checked
 

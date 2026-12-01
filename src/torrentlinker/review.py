@@ -11,9 +11,10 @@ from torrentlinker.archives import ArchiveError, Unpacked, unpack, unpacked
 from torrentlinker.disk_rename import RenameApproval
 from torrentlinker.domain import ContentKind, LocalItem
 from torrentlinker.indexer import Candidate, Indexer, SearchMode
+from torrentlinker.library_evidence import VIDEO_EXTENSIONS
 from torrentlinker.matching import FileComparison, Match, MatchRules, compare, is_plausible, match
 from torrentlinker.qbit import Qbit
-from torrentlinker.queries import ExternalIds, build_queries, find_ids, parse_name
+from torrentlinker.queries import ExternalIds, build_queries, find_ids, is_single_file, parse_name
 from torrentlinker.reseed import start_reseed
 from torrentlinker.scan import scan_item
 from torrentlinker.store import Store
@@ -242,6 +243,28 @@ def restore_checked(
             continue
         result.append(_compared(item, c, read_torrent(data), rules))
     return result
+
+
+def check_batch_candidate(
+    indexer: Indexer, item: LocalItem, candidate: Candidate, rules: MatchRules, kind: ContentKind
+) -> CheckedCandidate:
+    # A descriptor request can appear in the tracker's download history. For a
+    # single film, apply the user's size tolerance before making that request.
+    if (
+        candidate.size > 0
+        and is_single_file(item)
+        and item.path.suffix.lower() in VIDEO_EXTENSIONS
+        and not is_plausible(candidate.size, item, rules.size_tolerance)
+        and (
+            kind is ContentKind.MOVIE
+            or (kind is ContentKind.OTHER and parse_name(item).get("type") == "movie")
+        )
+    ):
+        cached = indexer.cached_torrent(candidate)
+        if cached is not None:
+            return _compared(item, candidate, read_torrent(cached), rules)
+        return CheckedCandidate(candidate)
+    return check_candidate(indexer, item, candidate, rules)
 
 
 def check_candidate(

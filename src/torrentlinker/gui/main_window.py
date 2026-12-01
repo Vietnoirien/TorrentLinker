@@ -133,7 +133,7 @@ from torrentlinker.reseed import (
 from torrentlinker.review import (
     CheckedCandidate,
     candidate_key,
-    check_candidate,
+    check_batch_candidate,
     find_candidates,
     match_zen,
     remember_candidates,
@@ -2521,7 +2521,9 @@ class MainWindow(QMainWindow):
                     if mode == "check":
                         if not value.compared:
                             assert indexer is not None
-                            result[i] = check_candidate(indexer, entry.item, value.candidate, rules)
+                            result[i] = check_batch_candidate(
+                                indexer, entry.item, value.candidate, rules, entry.folder.kind
+                            )
                     else:
                         assert (
                             client is not None

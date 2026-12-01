@@ -22,6 +22,7 @@ from torrentlinker.reseed_layout import ReseedLayout, needs_disk_rename_review
 from torrentlinker.review import (
     CheckedCandidate,
     candidate_key,
+    check_batch_candidate,
     check_candidate,
     find_candidates,
     remember_candidates,
@@ -564,7 +565,9 @@ class Library:
                 if stop.is_set():
                     break
                 try:
-                    checked = check_candidate(indexer, item, candidate, rules)
+                    checked = check_batch_candidate(
+                        indexer, item, candidate, rules, entry.folder.kind
+                    )
                 except Exception as error:
                     errors.append(f"{candidate.title}: {type(error).__name__}")
                     continue
@@ -598,7 +601,9 @@ class Library:
                 if stop.is_set():
                     break
                 try:
-                    checked = check_candidate(indexer, item, candidate, rules)
+                    checked = check_batch_candidate(
+                        indexer, item, candidate, rules, entry.folder.kind
+                    )
                     if not checked.meta or not checked.match or not checked.match.is_full:
                         continue
                     if checked.unpack or (
