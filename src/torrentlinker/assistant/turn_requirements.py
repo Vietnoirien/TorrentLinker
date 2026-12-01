@@ -73,6 +73,13 @@ def validate_direct_action(target, arguments, events):
 def requested_receipt(request: str) -> str:
     """Only direct requests. Never turn discussion, negation or quoted examples into actions."""
     action = request.strip().casefold()
+    if re.match(
+        r"^(?:(?:sur|on) [\w-]+,? )?(?:recherche[rz]?|search)\s+[^!?\n]+?"
+        r"\s+(?:puis|then|and then)\s+(?:construis|construisez|crée[rz]?|build|create)"
+        r"\s+(?:(?:un|le|a|the) )?plan\b",
+        action,
+    ):
+        return "search_then_plan"
     if direct_client_action(request):
         return "manage_after_refresh"
     if (
@@ -98,6 +105,11 @@ def requested_receipt(request: str) -> str:
 
 
 def has_receipt(required, events):
+    if required == "search_then_plan":
+        jobs = [e.get("result", {}).get("job", {}) for e in events]
+        return {"search", "plan"} <= {
+            j.get("kind") for j in jobs if j.get("status") in {"completed", "failed", "cancelled"}
+        }
     for event in events:
         result = event.get("result") or {}
         if required == "manage_after_refresh":

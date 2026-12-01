@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from datetime import UTC
@@ -697,6 +698,11 @@ class Assistant:
         direct_target = (
             direct_client_action(request_text) if required == "manage_after_refresh" else None
         )
+        review_draft = (
+            prose_only
+            and "bbcode" in request_text.casefold()
+            and re.search(r"\b(?:dossier|sources?|evidence)\s*:", request_text, re.I)
+        )
         reminded = False
         events = saved["events"]
         tokens, calls_used = saved["tokens"], saved["calls"]
@@ -1099,6 +1105,9 @@ class Assistant:
                     )
                     if direct_target
                     else "",
+                    "search_then_plan": "Run the requested tracker search with propose_action "
+                    "kind=search, then run propose_action kind=plan on the cached catalogue. "
+                    "Report both job results, even if the cached catalogue is empty.",
                     "refresh": "Read the current torrent inventory by calling propose_action "
                     "with operation={kind: refresh, client_id: the requested client}. A refresh "
                     "only reads the torrent client, including under a read-only policy. Then "
@@ -1193,6 +1202,29 @@ class Assistant:
                     tokens += used
                     if stop.is_set():
                         raise InterruptedError()
+                    if (
+                        review_draft
+                        and text
+                        and not calls
+                        and (not config.max_calls or calls_used < config.max_calls)
+                    ):
+                        review_draft = False
+                        messages.append(
+                            self.models.user(
+                                provider,
+                                (
+                                    "Check the draft against the evidence and instructions. "
+                                    "Remove details introduced in translation. If gender is "
+                                    "unknown, use a neutral construction in French such as "
+                                    "« la personne qui… », or describe only the action. "
+                                    "State requested limitations in the presentation. Keep "
+                                    "verified names, numbers, links and formatting. Return "
+                                    "only the corrected answer."
+                                ),
+                            )
+                        )
+                        self.update_run(identifier, calls=calls_used, tokens=tokens)
+                        continue
                     if not calls and required and not has_receipt(required, events):
                         if reminded:
                             raise ValueError(f"No {required} result was recorded for this request.")
