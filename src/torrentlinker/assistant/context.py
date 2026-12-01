@@ -293,6 +293,12 @@ def model_receipt(result, run_id, index, budget=24000):
             "or internal IDs unless the user explicitly asks for a separate "
             "text, table or image response."
         )
+        if result.get("presentation_type") == "selection":
+            result["response_guidance"] += (
+                " The visible cards already are the itemized answer. "
+                "For a card request, acknowledge the count in one sentence. "
+                "Include only additional information the user requested."
+            )
         result["details_tool"] = "get_presentation_item"
     if size(result) <= budget:
         return result

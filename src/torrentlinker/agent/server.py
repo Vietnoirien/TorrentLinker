@@ -881,13 +881,15 @@ def make_server(service: AgentService):
         """Save an exact queue snapshot with category/status/date filters and stable ordering.
 
         Totals cover the whole selection. No Catalogue refresh, reservation or download.
-        The returned job_id can be used with preview_download and prepare_download_batch.
+        Use selection_id with preview_download, prepare_download_batch or send_selection.
+        It equals the job_id. The operation id identifies the request, not the selection.
         """
-        return service.request(
+        result = service.request(
             ACTOR.get(),
             request_id,
             AgentRequest(kind="select-queue", client_id=client_id, queue_selection=criteria),
         )
+        return {**result, "selection_id": result["job_id"]}
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=True), structured_output=True)
     @safe

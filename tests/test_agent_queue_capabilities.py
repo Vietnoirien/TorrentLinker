@@ -153,7 +153,8 @@ def queue_selection(browser, token, request_id="queue-selection", **criteria):
         client_id="default",
         criteria=criteria,
     )
-    done = finished(browser, selected["job_id"])
+    assert selected["selection_id"] == selected["job_id"]
+    done = finished(browser, selected["selection_id"])
     assert done["status"] == "completed", done
     return selected["job_id"]
 
