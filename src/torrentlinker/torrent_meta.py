@@ -31,6 +31,11 @@ def read_torrent(data: bytes) -> TorrentMeta:
     )
 
 
+def verify_descriptor(data: bytes, expected_hash: str) -> None:
+    if read_torrent(data).infohash.lower() != expected_hash.lower():
+        raise ValueError("The downloaded torrent does not match the selected result.")
+
+
 def _infohash(t: torf.Torrent, files: dict[str, int]) -> str:
     try:
         return str(t.infohash)

@@ -70,11 +70,7 @@ function shellSnapshot(region) {
         shellState.seeding !== null
           ? num(shellState.seeding)
           : null,
-      plan:
-        planHost.client === state.clientId &&
-        planHost.value?.result?.zen !== undefined
-          ? "+" + num(planHost.value.result.zen)
-          : null,
+      projection: planHost.client === state.clientId ? planHost.value?.result?.projection : null,
       catalogue: catalogueText,
       busy: profileLoading,
     },
@@ -82,7 +78,7 @@ function shellSnapshot(region) {
   };
 }
 async function shellEnsureBand() {
-  if (!["library", "upload", "search", "feeds"].includes(state.view)) return;
+  if (!["library", "upload", "search", "queue", "feeds"].includes(state.view)) return;
   if (
     shellState.bandClient === state.clientId &&
     Date.now() - shellState.bandAt < 60000
@@ -103,7 +99,7 @@ function shellEnvironment() {
   const active = !$("workspace").hidden;
   $("shell-band-host").hidden =
     !active ||
-    !["zen", "library", "upload", "search", "feeds"].includes(state.view) ||
+    !["zen", "library", "upload", "search", "queue", "feeds"].includes(state.view) ||
     document.body.classList.contains("media-center-mode");
   $("shell-update-host").hidden =
     !active ||

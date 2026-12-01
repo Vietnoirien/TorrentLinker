@@ -510,7 +510,7 @@ async function navigate(view, section, detail) {
     media.kind = section;
     media.view = detail || mediaViewsByKind[section][0];
     media.navigation = {revision: (media.navigation?.revision || 0) + 1, kind: media.kind, view: media.view};
-    await loadMedia(); guard(mediaAutoScan);
+    await loadMedia();
   }
   if (view !== "setup") clearAgentToken();
   if (view === "documentation") await loadGuides();
@@ -613,6 +613,12 @@ function jobStatus(row) {
   let text = states[row.status] || row.status;
   if (row.waiting_for) text += say(` · position ${row.queue_position} · waiting for ${jobTitle(row.waiting_for)}`, ` · position ${row.queue_position} · attend ${jobTitle(row.waiting_for)}`);
   const p = row.progress || {};
+  if (["send-queue", "search-send-queue"].includes(row.kind) && p.done != null && !pendingJob(row)) {
+    return text + say(
+      ` · ${p.added || 0} sent · ${p.failed || 0} failed · ${p.refused || 0} refused · ${p.done}/${p.total} processed`,
+      ` · ${p.added || 0} envoyé(s) · ${p.failed || 0} échec(s) · ${p.refused || 0} refus · ${p.done}/${p.total} traité(s)`,
+    );
+  }
   if (p.done != null && p.total != null) text += ` · ${p.done}/${p.total}`;
   else if (p.items != null) text += say(` · ${p.items} item${p.items === 1 ? "" : "s"}`, ` · ${p.items} élément${p.items > 1 ? "s" : ""}`);
   const phase = p.phase || p.stage;
@@ -687,7 +693,7 @@ async function pollJobsOnce() {
       if (["completed", "partial"].includes(full.status)) {
         if (pending.done && (pending.body.client_id === state.clientId || ["enqueue", "configure-download-folder", "catalogue"].includes(pending.body.kind))) await pending.done(full.result);
         if (pending.body.kind === "refresh" && pending.body.client_id === state.clientId && state.view === "zen") await loadZenSeeding();
-        if (full.status === "partial") toast(say("Scan incomplete. Some paths could not be read; previous items were kept. See job details.", "Analyse incomplète. Certains chemins sont inaccessibles ; les éléments précédents ont été conservés. Consultez les détails de la tâche."), "bad");
+        if (full.status === "partial" && row.kind === "scan") toast(say("Scan incomplete. Some paths could not be read; previous items were kept. See job details.", "Analyse incomplète. Certains chemins sont inaccessibles ; les éléments précédents ont été conservés. Consultez les détails de la tâche."), "bad");
       } else {
         if (pending.body.kind === "refresh" && pending.body.client_id === state.clientId && state.view === "zen") await loadZenSeeding();
         if (pending.failed && (pending.body.client_id === state.clientId || ["configure-download-folder", "catalogue"].includes(pending.body.kind))) await pending.failed(full.error, full.result);
@@ -717,8 +723,8 @@ function renderJobs(rows) {
       text.append(
         element("strong", `${jobTitle(r)} · ${clientName(r.client_id)}`),
         element("p", jobStatus(r)),
-        element("small", jobSubject(r)),
-        element("small", r.error || (r.progress?.stage === "client-files"
+        element("small", ["send-queue", "search-send-queue"].includes(r.kind) ? r.progress?.title || "" : jobSubject(r)),
+        element("small", TLToast.translate(r.error) || (r.progress?.stage === "client-files"
           ? say(`Reading client files: ${r.progress.done}/${r.progress.total} · up to ${Number(r.progress.requests_per_second).toFixed(2)} requests/s`,
               `Lecture des fichiers du client : ${r.progress.done}/${r.progress.total} · jusqu’à ${Number(r.progress.requests_per_second).toFixed(2)} requêtes/s`)
           : jobFacts(r.progress, ["done", "total", "items", "phase", "stage", "cancellable", "requests_per_second", "fraction"]))),
@@ -735,7 +741,17 @@ function renderJobs(rows) {
             $("dialog-content").replaceChildren(
               element("h2", jobTitle(r)),
               element("p", jobStatus(r)),
-              element("pre", full.error || jobFacts(full.result) || say("Nothing more to report.", "Rien d’autre à signaler.")),
+              ...(["send-queue", "search-send-queue"].includes(r.kind) && full.result?.rows?.length
+                ? full.result.rows.map(row => {
+                    const item = element("div", undefined, "card");
+                    const labels = {sent: ["Sent", "Envoyé"], failed: ["Failed", "Échec"],
+                      refused: ["Refused", "Refusé"], uncertain: ["Unconfirmed", "Non confirmé"],
+                      queued: ["Waiting", "En attente"], removed: ["Removed", "Retiré"]};
+                    item.append(element("strong", row.title), element("p", labels[row.outcome] ? say(...labels[row.outcome]) : row.outcome));
+                    if (row.reason) item.append(element("p", TLToast.translate(row.reason)));
+                    return item;
+                  })
+                : [element("pre", full.error || jobFacts(full.result) || say("Nothing more to report.", "Rien d’autre à signaler."))]),
             );
             $("dialog").showModal();
           }),

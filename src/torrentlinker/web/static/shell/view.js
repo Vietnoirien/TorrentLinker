@@ -240,8 +240,13 @@ function render() {
       say("Seeding: ", "En partage : ") +
       (band.seeding ?? unknown) +
       say(" Zen/day", " Zen/jour");
-    $("plan").textContent =
-      say("with Plan: ", "avec le Plan : ") + (band.plan ?? unknown);
+    const projected = band.projection;
+    const label = projected?.kind === "both" ? say("Queue + Plan", "File + Plan")
+      : projected?.kind === "queue" ? say("Queue", "File") : "Plan";
+    $("plan").hidden = !projected && band.plan == null;
+    $("plan").textContent = projected
+      ? label + " · ≈ +" + projected.gain.toLocaleString(state.language === "fr" ? "fr" : "en", {maximumFractionDigits:2}) + say(" Zen/day", " Zen/j")
+      : band.plan != null ? "Plan · " + band.plan : "";
     $("catalogue").textContent =
       say("Catalogue: ", "Catalogue : ") + (band.catalogue ?? unknown);
     $("refresh-profile").disabled = !!band.busy;

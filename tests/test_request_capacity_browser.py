@@ -51,6 +51,9 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
     capacity = 3 * GB
     app.state.request_approval.margin = lambda pending, client_id="": {
         "capacity": capacity,
+        "uploaded": 5 * 1024 * GB,
+        "upload_credit": 4 * 1024 * GB,
+        "downloaded": 400 * GB,
         "downloading": 0,
         "pending": pending,
         "stale": True,
@@ -124,10 +127,10 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                 panel.get_by_role("radio", name="Dune.2021.2160p").check()
                 expect(warnings).to_have_count(1)
                 expect(warnings).to_contain_text("Destination")
-                expect(panel.locator(".request-impact")).to_contain_text("Member charge 4.0 Go")
+                expect(panel.locator(".request-impact")).to_contain_text("Member charge 4.000 GiB")
                 page.get_by_label("Destination", exact=True).select_option("archive")
                 expect(warnings).to_have_count(0)
-                expect(panel.locator(".request-impact")).to_contain_text("8.0 Go")
+                expect(panel.locator(".request-impact")).to_contain_text("8 GiB")
                 page.screenshot(path=str(tmp_path / "requests-desktop.png"), full_page=True)
                 page.get_by_role("button", name="Zoe", exact=False).click()
                 expect(page.get_by_text("No Requests here.")).to_be_visible()
@@ -193,7 +196,7 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                 panel.get_by_role("radio", name="Severance.INTEGRALE").check()
                 expect(panel.get_by_role("button", name="S1 · Severance.INTEGRALE")).to_be_visible()
                 expect(panel.get_by_role("button", name="S2 · Severance.INTEGRALE")).to_be_visible()
-                expect(panel.locator(".request-impact")).to_contain_text("Member charge 4.0 Go")
+                expect(panel.locator(".request-impact")).to_contain_text("Member charge 4.000 GiB")
                 panel.get_by_role("button", name="Accept", exact=True).click()
                 expect(page.get_by_text("No Requests here.")).to_be_visible()
                 assert len(sent) == 2 and sent[-1][0] == f"{3:040x}"
@@ -205,8 +208,24 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                 expect(panel.get_by_role("button", name="Accept", exact=True)).to_be_disabled()
                 stale_disk, verified, capacity = False, False, 0
                 page.get_by_role("button", name="Refresh", exact=True).click()
-                expect(page.locator("#request-capacity")).to_contain_text("Capacity 0.0 Go")
+                expect(page.locator("#request-capacity .forecast-number").nth(2)).to_have_text(
+                    "0.000 GiB"
+                )
                 expect(panel).to_contain_text("Unavailable")
+                # A queued release also requested and selected occupies space once.
+                legend = page.evaluate("""() => {
+                  const root = document.createElement('div');
+                  const c = {hash:'sample', size:2**30, tracker:'c411', status:'queued'};
+                  const other = {...c,hash:'second',tracker:'tr4ker'};
+                  renderCapacityForecast(root,{margin:{capacity:4*2**30, uploaded:4*2**30},
+                    queue:[c,other],selected:[c],reservations:[c],say:en=>en});
+                  return [...root.querySelectorAll('.forecast-card')]
+                    .map(n=>n.innerText || n.textContent);
+                }""")
+                assert "Selection · 1.000 GiB" in legend[0]
+                assert "Requests · 0.000 GiB" in legend[0]
+                assert "Queued · 1.000 GiB" in legend[0]
+                assert "Queued · 0.000 GiB" in legend[2]
                 assert not errors
                 browser.close()
         finally:

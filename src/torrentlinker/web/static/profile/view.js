@@ -120,6 +120,7 @@ function showProfileHeader(o, data) {
             `${say("Download blocked", "Téléchargement bloqué")}${h.download.reason ? " · " + h.download.reason : ""}`,
           ],
     );
+    if (h.silverleech) badges.push(["info", "Silverleech"]);
     if (h.freeleech.active)
       badges.push(["info", ["Freeleech", ...h.freeleech.sources].join(" · ")]);
   }
@@ -818,53 +819,62 @@ function showProfileZen(o) {
 }
 
 function showProfileTransfers(o) {
-  const host = $("profile-transfers"),
-    list = element("div", undefined, "pf-acct");
-  for (const [key, label, color] of [
-    ["uploaded", say("Uploaded", "Envoyé"), "var(--pf-up)"],
-    ["downloaded", say("Downloaded", "Téléchargé"), "var(--pf-down)"],
-  ]) {
-    const a = o.transfers[key],
-      item = element("div");
-    const lbl = element("div", undefined, "lbl");
-    const figures = element("span", undefined, "pf-num");
-    if (a) {
-      const sign = key === "uploaded" ? "+" : "−";
-      figures.append(
-        `${say("actual", "réel")} ${profileBytes(a.actual)} · ${say("credit", "crédit")} ${sign}${profileBytes(a.credit)} · `,
-      );
-      const total = element(
-        "b",
-        `${say("total", "total")} ${profileBytes(a.total)}`,
-      );
-      total.style.color = "var(--ink)";
-      figures.append(total);
-    } else figures.append("—");
-    lbl.append(element("span", label), figures);
-    const stack = element("div", undefined, "pf-stack");
-    if (a) {
-      const solid = element("span"),
-        extra = element("span", undefined, a.hatched ? "hatched" : "credit");
-      solid.style.cssText = `width:${a.solid * 100}%;background:${color}`;
-      extra.style.cssText = `width:${a.extra * 100}%;background-color:${color}`;
-      stack.append(solid, extra);
-    }
-    item.append(lbl, stack);
-    list.append(item);
+  const host = $("profile-transfers"), m = o.account_margin;
+  if (!m) { host.replaceChildren(); return; }
+  const locale = document.documentElement.lang;
+  const number = new Intl.NumberFormat(locale, {minimumFractionDigits: 3, maximumFractionDigits: 3});
+  function parts(value) {
+    if (!Number.isFinite(value)) return ["—"];
+    const units = say(["B", "KiB", "MiB", "GiB", "TiB", "PiB"], ["o", "Ko", "Mo", "Go", "To", "Po"]);
+    let unit = 0;
+    while (Math.abs(value) >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return [number.format(value), units[unit]];
   }
-  const note = element(
-    "p",
-    say(
-      "Credit comes from bonuses and freeleech. Total upload adds it; total download subtracts it, never below zero.",
-      "Le crédit vient des bonus et du freeleech. Il s’ajoute à l’envoi total et se retire du téléchargement total, sans descendre sous zéro.",
-    ),
-    "pf-muted",
+  const bytes = value => parts(value).join(" ");
+  function meter(part, total, cls) {
+    const track = element("div", undefined, "pf-split " + cls);
+    track.setAttribute("aria-hidden", "true");
+    if (Number.isFinite(part) && total > 0) {
+      const fill = element("span");
+      fill.style.width = Math.min(100, Math.max(0, 100 * part / total)) + "%";
+      track.append(fill);
+    }
+    return track;
+  }
+  function legend(first, second) {
+    const labels = element("div", undefined, "margin-legend");
+    for (const [label, value] of [first, second]) {
+      const item = element("span", label + " ");
+      item.append(element("b", bytes(value), "pf-num"));
+      labels.append(item);
+    }
+    return labels;
+  }
+  const stamp = m.updated_at ? new Intl.DateTimeFormat(locale, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  }).format(new Date(m.updated_at * 1000)) : "—";
+  const [value, unit] = parts(m.capacity);
+  const balance = element("div", value, "pf-num margin-value");
+  if (unit) balance.append(" ", element("small", unit, "pf-muted"));
+  balance.title = say("Available before blocking · counted upload ÷ 0.8 − counted download",
+    "Disponibles avant blocage · envoi comptabilisé ÷ 0,8 − décompté");
+  if (m.account_rate === 0.5) balance.title += " · ×2 (Silverleech)";
+  const rows = element("div", undefined, "pf-rows");
+  rows.append(
+    row(say("Counted upload", "Envoi comptabilisé"), bytes(m.uploaded), "pf-num"),
+    meter(m.upload_actual, m.uploaded, "margin-upload"),
+    legend([say("Actual", "Réel"), m.upload_actual], [say("Credit", "Crédit"), m.upload_credit]),
+    row(say("Current ratio", "Ratio actuel"), Number.isFinite(m.uploaded) && m.downloaded > 0
+      ? number.format(m.uploaded / m.downloaded) : "—", "pf-num"),
+    row(say("C411 reading", "Mesure C411"), stamp, "pf-num"),
   );
-  Object.assign(note.style, { fontSize: "12px", marginTop: "12px" });
   host.replaceChildren(
-    eyebrow(say("Transfer accounting", "Comptabilité des transferts"), "API"),
-    list,
-    note,
+    eyebrow(say("Download margin", "Marge de téléchargement"), "API"),
+    balance,
+    ...(m.account_rate === 0.5 ? [row("Silverleech", say("50% counted · double margin", "50 % décomptés · marge doublée"))] : []),
+    meter(m.downloaded, m.ceiling, "margin-download"),
+    legend([say("Counted", "Décompté"), m.downloaded], [say("Limit at 0.80", "Plafond à 0,80"), m.ceiling]),
+    rows,
   );
 }
 
@@ -1071,7 +1081,8 @@ function showProfileContribution(quotas) {
   ]) {
     const quota = quotas[kind];
     if (!quota) continue;
-    const used = quota.site_used ?? quota.local_used;
+    const awards = kind === "chat" ? quota.awards : null;
+    const used = awards?.count ?? quota.site_used ?? quota.local_used;
     const row = element("div", undefined, "pf-voie");
     const bar = element("div", undefined, "pf-bar");
     const fill = element("span");
@@ -1086,6 +1097,10 @@ function showProfileContribution(quotas) {
       quota.site_used == null
         ? say("Local attempts today", "Tentatives locales aujourd’hui")
         : say("Reported by the site", "Comptabilisé par le site");
+    if (awards) {
+      row.title += "\n" + say("Awarded messages", "Messages récompensés") +
+        " · " + awards.count + " (+" + awards.xp + " XP)";
+    }
     rows.append(row);
   }
   host.append(

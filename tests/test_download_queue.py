@@ -1,3 +1,4 @@
+import json
 import threading
 from dataclasses import replace
 
@@ -274,3 +275,147 @@ def test_process_exit_after_handoff_preserves_uncertainty_and_client_scope(tmp_p
         if child.is_alive():
             child.kill()
             child.join()
+
+
+def test_free_download_requires_a_spending_receipt_before_sending(tmp_path):
+    store, _, client, candidate, data, folder = setup_queue(tmp_path)
+    store.remove_downloads([e.key for e in entries(store)])
+    seen = []
+
+    def respond(req):
+        seen.append(req)
+        if req.method == "GET":
+            return httpx.Response(200, content=data)
+        return httpx.Response(200, json={"outcome": "consumed", "unitsLeft": 4})
+
+    tracker = Indexer(
+        "https://c411.org/api",
+        "fixture-key",
+        http=httpx.Client(transport=httpx.MockTransport(respond)),
+        cache=store,
+    )
+    enqueue(store, tracker, candidate, folder)
+    (entry,) = entries(store)
+    assert not entry.free_download
+    assert tracker.cached_torrent(candidate) == data
+    store.set_free_download(entry.key, True)
+    assert [r.method for r in seen] == ["GET"] and entries(store)[0].free_download
+    assert process(store, tracker, client).added
+    assert len(seen) == 2
+    assert seen[1].method == "POST"
+    assert seen[1].url.path == "/api/torrents/free-dl"
+    assert json.loads(seen[1].content) == {"infoHash": candidate.infohash}
+    assert seen[1].headers["Authorization"] == "Bearer fixture-key"
+
+
+def test_missing_free_receipt_never_sends_or_retries(tmp_path):
+    store, _, client, candidate, data, folder = setup_queue(tmp_path)
+    store.remove_downloads([e.key for e in entries(store)])
+    tracker = Indexer(
+        "https://c411.org/api",
+        "fixture",
+        http=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=data))
+        ),
+    )
+    enqueue(store, tracker, candidate, folder)
+    store.set_free_download(entries(store)[0].key, True)
+    assert process(store, tracker, client).failed
+    assert entries(store)[0].status == "uncertain"
+    assert not client.downloads and not process(store, tracker, client).handled
+
+
+def test_pending_queue_projection_unions_plan_and_filters_other_trackers(tmp_path):
+    from types import SimpleNamespace
+
+    from torrentlinker.plan import Plan, PlanCandidate, PlanItem
+    from torrentlinker.queue_zen import projected_gain
+    from torrentlinker.zen import ZenProfile
+
+    store, _, _, c, _, folder = setup_queue(tmp_path)
+    settings = SimpleNamespace(zen=ZenProfile())
+    assert projected_gain(settings, store, None, None) is None
+    tracker = Indexer("https://c411.org/api", "fixture")
+    queued = replace(c, size=8 * 1024**3, categories=())
+    enqueue(store, tracker, queued, folder)
+    pending = projected_gain(settings, store, None, None)
+    assert pending["kind"] == "queue" and pending["gain"] > 0
+    same = PlanCandidate(c.infohash, c.title, queued.size, c.seeders, None, folder)
+    plan = Plan(items=[PlanItem(same, pending["gain"], 1)], zen_added=pending["gain"])
+    assert projected_gain(settings, store, None, plan) == {"kind": "both", "gain": pending["gain"]}
+
+
+def test_enqueue_cache_survives_restart_and_failed_prefetch_can_send(tmp_path):
+    store, _, client, candidate, data, folder = setup_queue(tmp_path)
+    store.remove_downloads([entry.key for entry in entries(store)])
+    calls = []
+
+    def descriptor(req):
+        calls.append(req.method)
+        return httpx.Response(200, content=b"not a descriptor" if len(calls) == 1 else data)
+
+    def indexer():
+        return Indexer(
+            "https://example.test/api",
+            "private-key",
+            http=httpx.Client(transport=httpx.MockTransport(descriptor)),
+            cache=store,
+        )
+
+    first = indexer()
+    assert enqueue(store, first, candidate, folder)
+    assert entries(store)[0].status == "queued"
+    assert ".torrent unavailable" in entries(store)[0].reason
+    assert first.cached_torrent(candidate) is None
+    assert process(store, first, client).added == [candidate.title]
+    assert calls == ["GET", "GET"]
+
+    second = indexer()
+    assert enqueue(store, second, candidate, folder)
+    assert not enqueue(store, second, candidate, folder)
+    assert second.cached_torrent(candidate) == data
+    assert calls == ["GET", "GET"]
+
+
+def test_added_descriptor_is_reused_by_send_after_restart(tmp_path):
+    store, _, client, candidate, data, folder = setup_queue(tmp_path)
+    store.remove_downloads([entry.key for entry in entries(store)])
+    requests = []
+
+    def respond(req):
+        requests.append(req.method)
+        return httpx.Response(200, content=data)
+
+    def tracker(cache):
+        return Indexer(
+            "https://example.test/api",
+            "private-key",
+            http=httpx.Client(transport=httpx.MockTransport(respond)),
+            cache=cache,
+        )
+
+    assert enqueue(store, tracker(store), candidate, folder)
+    assert requests == ["GET"] and not client.downloads
+    reopened = Store(tmp_path / "state.db")
+    assert process(reopened, tracker(reopened), client).added == [candidate.title]
+    assert requests == ["GET"]
+
+
+def test_enqueue_does_not_cache_another_releases_descriptor(tmp_path):
+    store, _, _, candidate, data, folder = setup_queue(tmp_path)
+    tracker = Indexer(
+        "https://example.test/api",
+        "private-key",
+        http=httpx.Client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, content=data))
+        ),
+        cache=store,
+    )
+    other = replace(candidate, infohash="b" * 40)
+    assert enqueue(store, tracker, other, folder)
+    assert tracker.cached_torrent(other) is None
+    assert any(
+        entry.candidate == replace(other, download_url=tracker.redact(other.download_url))
+        and entry.reason
+        for entry in entries(store)
+    )

@@ -98,6 +98,27 @@ class SearchBridge(ViewBridge):
                 board.page = body["page"]
                 board.refresh()
                 done({"ok": True})
+            elif action == "forecast":
+                from torrentlinker.request_approval import account_margin
+                from torrentlinker.web.request_storage import RequestStorage
+
+                agent = board.owner.assistant_service().agent
+                client_id = board.owner.settings.active_client_id
+
+                def forecast():
+                    try:
+                        storage = RequestStorage(agent.setup, agent.torrents_workspace)
+                        done(
+                            {
+                                "storage": storage.snapshot(client_id),
+                                "margin": account_margin(agent.setup.profile_workspace().state()),
+                                "reservations": [],
+                            }
+                        )
+                    except Exception as error:
+                        failed(error)
+
+                board.requests.submit(forecast)
             elif action == "details":
                 board.tab.open_details(body["row"])
                 done({"ok": True})

@@ -19,6 +19,7 @@ from typing import Any
 
 from guessit import guessit
 
+from torrentlinker.film_names import volume_title
 from torrentlinker.media import VIDEO
 
 SAMPLE_RATIO = 0.1  # a video this much smaller than the main one is a sample
@@ -276,7 +277,16 @@ def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = Fa
     named = (
         guessit(Path(path).name).get("title") if kind == "series" and Path(path).is_dir() else ""
     )
-    guessed_title = str(guessed.get("title") or "")
+    guessed_title = (
+        volume_title(guessed, files[0].name) if kind == "film" else str(guessed.get("title") or "")
+    )
+    if (
+        kind == "film"
+        and body
+        and known == guessed.get("title")
+        and body.get("identity_source") == "filename"
+    ):
+        known = guessed_title
     if guessed.get("alternative_title") and kind == "film":
         # "28 Ans plus tard - Le Temple des morts": a subtitle the name sets apart with " - " is
         # part of the film's name; guessit's other "alternative titles" are release words.

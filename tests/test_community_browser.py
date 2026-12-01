@@ -28,6 +28,7 @@ class Site:
         self.lost = False
         self.throttle = False
         self.slow = False
+        self.random_shout = False
         self.history = []
 
     def route(self, route):
@@ -63,6 +64,25 @@ class Site:
                     "class": {"effectiveSlug": "swarm-keeper"},
                 }
             )
+        elif path == "/api/ic/recent-actions":
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+
+            day = datetime.now(ZoneInfo("Europe/Paris")).date().isoformat()
+            route.fulfill(
+                json={
+                    "actions": [
+                        {"id": 3, "actionType": "shout_message", "xpGained": 25, "bucketDay": day},
+                        {
+                            "id": 2,
+                            "actionType": "chat_channel_animate",
+                            "xpGained": 25,
+                            "bucketDay": day,
+                        },
+                    ],
+                    "nextCursor": None,
+                }
+            )
         elif path == "/api/ic/actions-catalog":
             route.fulfill(
                 json={
@@ -75,6 +95,11 @@ class Site:
                             "cooldownSec": 30,
                             "lock": None,
                             "audience": "all",
+                            **(
+                                {"today": None, "dailyLimit": None, "random": True}
+                                if self.random_shout and kind == "shout_message"
+                                else {}
+                            ),
                         }
                         for kind, used in self.counts.items()
                     ]
@@ -194,6 +219,22 @@ def test_executor_collects_only_general_and_class_and_posts_comment_vote_chat(ta
     assert "fixture-token" not in str(result)
 
 
+def test_random_shout_rewards_leave_comment_quota_intact(tab):
+    page, site = tab
+    site.random_shout = True
+    result = page.evaluate(
+        "request => window.communityTest(request)", {"accountId": "42", "page": 1}
+    )
+    rules = result["snapshot"]["rules"]
+    assert rules["chat"]["awards"]["xp"] == 25
+    assert rules["chat"]["awards"]["count"] == 1
+    assert rules["comment"]["limit"] == 5
+    assert rules["chat"]["locked"] and rules["chat"]["limit"] == 0
+    assert invoke(page, "chat", "1")["outcome"] == "refused"
+    assert invoke(page)["outcome"] == "posted"
+    assert len(site.posts) == 1
+
+
 @pytest.mark.parametrize(
     "block", ["quota", "own_comment", "account", "vote", "chat", "slow", "throttle"]
 )
@@ -295,6 +336,12 @@ def test_webui_to_real_extension_and_durable_receipt(tmp_path, monkeypatch):
             expect(ui.locator(".tabs button")).to_have_count(4)
             worker.evaluate("chrome.alarms.create('companion-commands', {delayInMinutes: 0.001})")
             expect(ui.locator(".torrent")).to_have_count(1, timeout=15000)
+            chat_metric = ui.locator(".metric").filter(has_text="Chat today")
+            expect(chat_metric.locator("strong")).to_have_text("1 / 5")
+            expect(chat_metric.locator(".track i")).to_have_attribute("style", "width:20%")
+            ui.locator(".tabs [data-tab=chat]").click()
+            expect(ui.get_by_text("4 messages available", exact=True)).to_be_visible()
+            ui.locator(".tabs [data-tab=torrents]").click()
             ui.get_by_role("button", name="Community settings", exact=True).click()
             expect(
                 ui.get_by_text("Daily quotas reset at midnight, Europe/Paris time.", exact=False)

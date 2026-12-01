@@ -7,6 +7,7 @@ from pathlib import Path
 
 from torrentlinker.download_queue import entries
 from torrentlinker.member_requests import Release
+from torrentlinker.profile import account_margin
 from torrentlinker.request_catalogue import catalogue_card, compare_release
 from torrentlinker.web.operations import JobRequest
 
@@ -230,13 +231,6 @@ class RequestApproval:
     def margin(self, pending: int, client_id: str = "") -> dict:
         setup = self.media.agent.setup
         state = setup.profile_workspace().state()
-        profile = state.get("api") or {}
-        up, down = profile.get("uploaded_actual"), profile.get("downloaded_actual")
-        capacity = (
-            max(0, int(up / 0.8 - down))
-            if isinstance(up, (int, float)) and isinstance(down, (int, float))
-            else None
-        )
         from torrentlinker.trackers import tracker_of_url
 
         client_id = client_id or self.client_id
@@ -268,15 +262,13 @@ class RequestApproval:
                 unavailable.append(profile_client.id)
         ongoing = None if unavailable or unknown else sum(t["size"] for t in transfers)
         return {
-            "capacity": capacity,
-            "updated_at": state.get("api_updated_at"),
+            **account_margin(state),
             "downloading": ongoing,
             "pending": pending,
             "transfers": transfers,
             "unattributed_bytes": unknown,
             "unavailable_clients": unavailable,
             "client_id": client_id or self.client_id,
-            "stale": bool(state.get("api_stale")),
         }
 
     def refresh(self, requests) -> None:

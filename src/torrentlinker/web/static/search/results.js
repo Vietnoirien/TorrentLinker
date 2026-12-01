@@ -679,6 +679,7 @@ function richRow(row) {
   );
   if (!info) title.title = row.title; // with details, the hover card replaces the tooltip
   line1.append(title, releaseScorePill(row));
+  if (row.silverleech) line1.append(element("span", "SILVERLEECH", "tag tag-zen"));
   if (row.freeleech) line1.append(element("span", "FREELEECH", "tag tag-zen"));
   if (info?.year) line1.append(element("span", String(info.year), "muted"));
   if (info?.rating)

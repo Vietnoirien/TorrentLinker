@@ -286,6 +286,7 @@ def media_routes(app, agent, assistant):
         adult: bool = False,
         anime: bool | None = None,
         oav: bool | None = None,
+        indexed: bool = False,
     ):
         client_id = target(request, client_id)
         result = media.listing(
@@ -304,6 +305,7 @@ def media_routes(app, agent, assistant):
             adult=adult,
             anime=anime,
             oav=oav,
+            indexed=indexed,
             actor=actor(request),
         )
         if edits_ratings(request) and kind != "music" and offset == 0 and view != "continue":
@@ -587,6 +589,7 @@ def media_routes(app, agent, assistant):
         identifier: str,
         request: Request,
         client_id: str = "",
+        indexed: bool = False,
         episodes_offset: int = Query(0, ge=0),
         releases_offset: int = Query(0, ge=0),
         limit: int = Query(200, ge=1, le=200),
@@ -594,6 +597,7 @@ def media_routes(app, agent, assistant):
         return media.detail(
             item(request, client_id, identifier),
             identifier,
+            indexed=indexed,
             episodes_offset=episodes_offset,
             releases_offset=releases_offset,
             limit=limit,

@@ -649,13 +649,33 @@ class Store:
                 (status, reason, int(retry_safe), key),
             )
 
-    def claim_download(self, key: str) -> bool:
+    def note_download_prefetch_failure(self, key: str, reason: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE download_queue SET reason=? WHERE id=? AND status='queued'",
+                (reason, key),
+            )
+
+    def set_free_download(self, key: str, enabled: bool) -> None:
+        with self._lock, self._db:
+            updated = self._db.execute(
+                "UPDATE download_queue SET payload=json_set(payload,'$.free_download',json(?)) "
+                "WHERE id=? AND status='queued' "
+                "AND coalesce(json_extract(payload,'$.client_id'),'default')=? "
+                "AND coalesce(json_extract(payload,'$.candidate.tracker'),'') IN ('','c411')",
+                (json.dumps(enabled), key, self.client_id),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("This C411 queue entry changed. Refresh the queue.")
+
+    def claim_download(self, key: str, *, free_download: bool = False) -> bool:
         """A removed/replaced or already claimed pending row can never be sent."""
         with self._lock, self._db:
             return (
                 self._db.execute(
-                    "UPDATE download_queue SET status='sending' WHERE id=? AND status='queued'",
-                    (key,),
+                    "UPDATE download_queue SET status='sending' WHERE id=? AND status='queued' "
+                    "AND coalesce(json_extract(payload,'$.free_download'),0)=?",
+                    (key, int(free_download)),
                 ).rowcount
                 == 1
             )
@@ -744,6 +764,7 @@ class Store:
                     "size": candidate.get("size"),
                     "seeders": candidate.get("seeders"),
                     "categories": list(candidate.get("categories", [])),
+                    "free_download": payload.get("free_download") is True,
                     "folder": payload.get("folder"),
                     "indexer_url": payload.get("indexer_url"),
                     "status": status,
@@ -1637,6 +1658,40 @@ class Store:
 
     def clear_plan(self) -> None:
         self.save_plan([])
+
+    def merge_profile_history(self, binding: str, account: str) -> None:
+        """Atomically adopt legacy key-bound days once the profile identifies their owner."""
+        with self._lock, self._db:
+            rows = self._db.execute(
+                "SELECT old.day, old.payload, dest.payload FROM profile_history AS old "
+                "LEFT JOIN profile_history AS dest ON dest.tracker=old.tracker "
+                "AND dest.day=old.day AND dest.account=? "
+                "WHERE old.tracker=? AND old.account=?",
+                (account, self.tracker, binding),
+            ).fetchall()
+            for day, raw, existing in rows:
+                old = json.loads(raw)
+                current = json.loads(existing) if existing else {}
+                # Measured API figures outrank replayed ledger values on overlapping days.
+                first, last = (
+                    (current, old) if old.get("api") and not current.get("api") else (old, current)
+                )
+                values = {
+                    **first.get("values", {}),
+                    **{k: v for k, v in last.get("values", {}).items() if v is not None},
+                }
+                merged = {
+                    key: bool(current.get(key) or old.get(key))
+                    for key in ("api", "failed", "companion", "ledger")
+                }
+                self._db.execute(
+                    "INSERT OR REPLACE INTO profile_history(tracker,account,day,payload) "
+                    "VALUES(?,?,?,?)",
+                    (self.tracker, account, day, json.dumps({**merged, "values": values})),
+                )
+            self._db.execute(
+                "DELETE FROM profile_history WHERE tracker=? AND account=?", (self.tracker, binding)
+            )
 
     def profile_day(self, account: str, day: str) -> dict | None:
         with self._lock:

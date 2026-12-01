@@ -73,6 +73,7 @@ class UserProfile:
     grade_level: int | None = None
     freeleech_sources: list[str] = field(default_factory=list)  # personal, campaign, window…
     total_xp: int | None = None
+    silverleech: bool = False
     avatar_url: str | None = None  # absolute or relative to the indexer site
 
     def apply(self, profile: ZenProfile) -> ZenProfile:
@@ -139,6 +140,7 @@ def parse_profile(data: dict[str, Any]) -> UserProfile:
         downloaded_credit=downloaded.get("credit"),
         downloaded_total=downloaded.get("total"),
         freeleech=freeleech.get("active"),
+        silverleech=data.get("silverLeech") is True,
         grade=" ".join(str(v) for v in (grade.get("tier"), grade.get("level")) if v is not None),
         quests={
             name: {key: value.get(key) for key in ("star", "questsCompleted", "questsTotal")}
@@ -204,3 +206,35 @@ class ProfileClient:
                 raise ProfileError(ProfileProblem.FAILED, str(e)) from e
             self._last = (self._clock(), profile)
             return profile
+
+
+def account_margin(state: dict) -> dict:
+    profile = state.get("api") or {}
+    up, down = profile.get("uploaded_total"), profile.get("downloaded_total")
+    counted_margin = (
+        max(0, up * 5 // 4 - down)
+        if isinstance(up, (int, float)) and isinstance(down, (int, float))
+        else None
+    )
+    stale = bool(state.get("api_stale"))
+    rate = 1.0
+    if not stale:
+        if profile.get("freeleech") is True:
+            rate = 0.0
+        elif profile.get("silverleech") is True:
+            rate = 0.5
+    multiplier = 2 if rate == 0.5 else 1
+    return {
+        "freeleech": profile.get("freeleech") is True,
+        "silverleech": profile.get("silverleech") is True,
+        "capacity": counted_margin * multiplier if counted_margin is not None else None,
+        "counted_margin": counted_margin,
+        "account_rate": rate,
+        "uploaded": up,
+        "upload_actual": profile.get("uploaded_actual"),
+        "ceiling": up * 5 // 4 if isinstance(up, (int, float)) else None,
+        "upload_credit": profile.get("uploaded_credit"),
+        "downloaded": down,
+        "updated_at": state.get("api_updated_at"),
+        "stale": stale,
+    }

@@ -14,6 +14,8 @@ from typing import Any
 
 from guessit import guessit
 
+from torrentlinker.film_names import volume_title
+
 TOKENS = (
     "{titre}", "{année}", "{tmdbid}", "{résolution}", "{codec}", "{source}", "{langue}",
     "{saison}", "{épisode}", "{groupe}",
@@ -89,7 +91,9 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         season, episode = 0, int(found.group(1))
     return {
         "titre": str(
-            (body.get("series") if series else body.get("title")) or guessed.get("title") or ""
+            (body.get("series") or guessed.get("title") or "")
+            if series
+            else body.get("title") or volume_title(guessed, filename)
         ),
         "année": str(body.get("year") or guessed.get("year") or ""),
         "tmdbid": str(body.get("tmdb_id") or ""),

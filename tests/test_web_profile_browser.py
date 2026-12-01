@@ -4,6 +4,8 @@ import os
 import socket
 import threading
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -21,7 +23,14 @@ def test_profile_first_pair_snapshot_disconnect_browser(tmp_path, monkeypatch):
     setup.profile_workspace().refresh(setup.settings.indexer.url, "fake-key")
     from tests.test_community import observation
 
-    setup.profile_workspace().community.observe("42", observation(today=3))
+    obs = observation(today=3)
+    obs["rules"]["chat"].update(today=0, limit=0, locked=True)
+    obs["rules"]["chat"]["awards"] = {
+        "day": datetime.now(ZoneInfo("Europe/Paris")).date().isoformat(),
+        "count": 5,
+        "xp": 125,
+    }
+    setup.profile_workspace().community.observe("42", obs)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -53,10 +62,14 @@ def test_profile_first_pair_snapshot_disconnect_browser(tmp_path, monkeypatch):
                 page.frame_locator("#profile-frame").locator("#profile-sync .pf-cal i")
             ).to_have_count(182)
             panel = page.frame_locator("#profile-frame")
+            expect(panel.locator("#profile-transfers .margin-value")).to_have_text("7.000 B")
             expect(panel.locator("#profile-contribution")).to_contain_text(
                 "Daily community contribution"
             )
             expect(panel.locator("#profile-contribution")).to_contain_text("3 / 5")
+            chat = panel.locator("#profile-contribution .pf-voie").filter(has_text="Chat messages")
+            expect(chat.locator(".pf-num")).to_have_text("5 / 5")
+            expect(chat.locator(".pf-bar span")).to_have_attribute("style", "width: 100%;")
             page.set_viewport_size({"width": 2100, "height": 1100})
             assert panel.locator(".pf-grid2 > div").evaluate_all(
                 "cards => cards.slice(-2).map(c => c.id)"

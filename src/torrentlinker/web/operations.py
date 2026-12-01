@@ -486,17 +486,14 @@ class Operations:
                 "client_name": self.setup.settings.profile(e.client_id).name,
                 "key": e.key,
                 "title": e.candidate.title,
+                "tracker": e.candidate.tracker or "c411",
+                "free_download": e.free_download,
+                "download_factor": e.download_factor,
                 "hash": e.candidate.infohash,
                 "size": e.candidate.size,
                 "folder": str(e.folder),
                 "status": e.status,
-                "reason": (
-                    "Check the Torrent Client before removing and queueing this entry again."
-                    if e.status == "uncertain"
-                    else "Check the last job and client state."
-                    if e.reason
-                    else ""
-                ),
+                "reason": self.setup.secrets.redact(e.reason) if e.reason else "",
                 "origin": e.origin,
                 "priority": e.priority,
                 "added_at": e.added_at,
@@ -1130,6 +1127,8 @@ class Operations:
                         else None,
                         "revival": c.infohash in page.palliative if indexer.is_c411 else None,
                         "website": indexer.redact(website_url(c, indexer)),
+                        "freeleech": c.download_factor == 0,
+                        "silverleech": c.download_factor == 0.5,
                         "zen": torrent_zen(self.setup.settings.zen, zt),
                         "note": note(self.setup.settings.zen.zen_class, zt),
                         "categories": c.categories,
@@ -1310,7 +1309,9 @@ class Operations:
                             if e.key in after
                             else "removed"
                         ),
-                        "reason": after[e.key].reason if e.key in after else "",
+                        "reason": self.setup.secrets.redact(after[e.key].reason)
+                        if e.key in after and after[e.key].reason
+                        else "",
                     }
                     for e in queued_entries
                 ],

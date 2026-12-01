@@ -145,13 +145,14 @@ class MediaBrowserService:
                 "adult",
                 "anime",
                 "oav",
+                "indexed",
             }
             if query.keys() - allowed:
                 raise ValueError("Unknown Media filter")
             for key in ("offset", "limit"):
                 if key in query:
                     query[key] = int(query[key])
-            for key in ("adult", "anime", "oav"):
+            for key in ("adult", "anime", "oav", "indexed"):
                 if key in query:
                     if query[key] not in {"true", "false"}:
                         raise ValueError("Invalid Media filter")
@@ -175,6 +176,7 @@ class MediaBrowserService:
                 return media.detail(
                     client,
                     identifier,
+                    indexed=query.get("indexed") == "true",
                     **{
                         key: int(query[key])
                         for key in ("episodes_offset", "releases_offset", "limit")

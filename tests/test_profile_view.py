@@ -46,6 +46,10 @@ def test_profile_is_first_desktop_tab_and_shows_api_and_companion(
         view,
         "document.querySelector('#profile-username').textContent.includes('Demo account')",
     )
+    assert (
+        js(qtbot, view, "document.querySelector('#profile-transfers .margin-value').textContent")
+        == "7.000 B"
+    )
     assert "124" in js(qtbot, view, "document.querySelector('#profile-zen').textContent")
     wait_js(
         qtbot, view, "document.querySelector('#profile-seeding').textContent.includes('Connect')"

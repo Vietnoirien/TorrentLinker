@@ -752,3 +752,33 @@ def test_send_queue_probes_each_download_folder_once(tmp_path: Path, monkeypatch
             target.run(JobRequest(kind="send-queue"), threading.Event(), lambda _: None)
 
     assert sorted(probes) == sorted(str(f) for f in folders)
+
+
+def test_queue_history_reads_terminal_receipts_after_stale_progress(tmp_path):
+    from torrentlinker.web.jobs import Jobs
+
+    jobs = Jobs(tmp_path)
+    reason = "C411 rejected the free-download request (HTTP 401). The torrent was not sent."
+
+    def run(stop, report):
+        report({"done": 0, "total": 1, "failed": 0})
+        return {
+            "attempted_count": 1,
+            "selected_count": 1,
+            "added": 0,
+            "failed": ["Series"],
+            "refused": [],
+            "rows": [{"title": "Series", "outcome": "failed", "reason": reason}],
+        }
+
+    identifier = jobs.submit("search-send-queue", run)
+    try:
+        deadline = time.monotonic() + 5
+        while jobs.get(identifier)["status"] in {"queued", "running"}:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        for row in (jobs.get(identifier), jobs.list()[0]):
+            assert row["status"] == "failed" and row["error"] == reason
+            assert row["progress"]["done"] == row["progress"]["failed"] == 1
+    finally:
+        jobs.close()

@@ -1004,3 +1004,37 @@ html[data-theme="dark"] button.release-score-pill.score-red {
 .tabs { display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin:0 0 14px; border-bottom:1px solid var(--line); }
 .tabs button { border:0; border-radius:0; background:transparent; border-bottom:2px solid transparent; }
 .tabs button.selected { color:var(--accent); border-bottom-color:var(--accent); }
+
+.free-download-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 28px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.free-download-choice input[role=switch] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  width: 30px;
+  height: 18px;
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.free-download-choice input[role=switch]::before {
+  content: "";
+  position: absolute;
+  inset: 2px auto auto 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.free-download-choice input[role=switch]:checked { background: var(--accent); border-color: var(--accent); }
+.free-download-choice input[role=switch]:checked::before { transform: translateX(12px); background: var(--accent-text); }
+.free-download-choice input[role=switch]:disabled { opacity: .55; }

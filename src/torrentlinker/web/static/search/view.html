@@ -16,6 +16,8 @@
     <script src="results.js" defer></script>
     <script src="queue.js" defer></script>
     <script src="details.js" defer></script>
+  <link rel="stylesheet" href="../panel/capacity-forecast.css" />
+    <script defer src="../panel/capacity-forecast.js"></script>
   </head>
   <body>
     <main>
@@ -239,6 +241,7 @@
           data-en="Start sends torrents to the client. Pause stops further sends; existing downloads continue."
           data-fr="Démarrer envoie les torrents au client. Pause arrête les prochains envois ; les téléchargements déjà lancés continuent."
         ></p>
+        <div id="queue-forecast"></div>
         <p id="queue-summary" role="status"></p>
         <section class="panel queue-table" id="queue-table"></section>
         <div class="toolbar queue-foot">

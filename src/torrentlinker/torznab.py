@@ -35,6 +35,7 @@ from torrentlinker.indexer import (
     parse_caps,
 )
 from torrentlinker.ratelimit import Pacer, cancellable_sleep
+from torrentlinker.torrent_meta import verify_descriptor
 
 DEFAULT_RETRY_AFTER = 30.0
 NEWZNAB_NS = "{http://www.newznab.com/DTD/2010/feeds/attributes/}"
@@ -212,6 +213,8 @@ class TorznabIndexer:
         data = response.content
         if not data.startswith(b"d"):
             raise ValueError(f"{self.name or 'The Indexer'} did not return a .torrent file")
+        if self._cache and candidate.infohash:
+            verify_descriptor(data, candidate.infohash)
         self.keep_torrent(candidate, data)
         return data
 
@@ -219,6 +222,10 @@ class TorznabIndexer:
         """The cache name of a torrent: its Tracker (or Indexer) and its address, no key."""
         scope = self.tracker or self.url
         return hashlib.sha1(f"{scope}|{self.redact(candidate.download_url)}".encode()).hexdigest()
+
+    @property
+    def caches_descriptors(self) -> bool:
+        return self._cache is not None
 
     def cached_torrent(self, candidate: Candidate) -> bytes | None:
         return self._cache.cached_torrent(self._torrent_key(candidate)) if self._cache else None

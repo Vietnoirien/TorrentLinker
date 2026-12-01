@@ -2,6 +2,7 @@
 
 import json
 import types
+from pathlib import Path
 
 from torrentlinker.media import ROWS_HELD, SETUP_HELD, MediaLibrary
 
@@ -12,7 +13,11 @@ def library(tmp_path, count, clock):
         # What `incomplete_paths` asks for: the Torrent Client's observed torrents.
         for_client=lambda client_id: types.SimpleNamespace(
             observed=[],
-            setup=types.SimpleNamespace(settings=types.SimpleNamespace(path_mappings=[])),
+            setup=types.SimpleNamespace(
+                settings=types.SimpleNamespace(
+                    path_mappings=[], library_folders=[types.SimpleNamespace(path=Path("/films"))]
+                )
+            ),
         ),
     )
     media = MediaLibrary(agent, clock=clock)
@@ -232,7 +237,11 @@ def test_a_page_walks_the_clients_torrents_once_not_once_per_row(tmp_path):
         # A new list each time, as a refresh of the Torrent Client makes it.
         for_client=lambda client_id: types.SimpleNamespace(
             observed=Counted(),
-            setup=types.SimpleNamespace(settings=types.SimpleNamespace(path_mappings=[])),
+            setup=types.SimpleNamespace(
+                settings=types.SimpleNamespace(
+                    path_mappings=[], library_folders=[types.SimpleNamespace(path=Path("/films"))]
+                )
+            ),
         ),
     )
 
@@ -259,7 +268,9 @@ def test_an_unfinished_torrent_listed_without_its_files_blocks_only_its_own_file
     target = types.SimpleNamespace(
         observed=[downloading()],
         setup=types.SimpleNamespace(
-            settings=types.SimpleNamespace(path_mappings=[]),
+            settings=types.SimpleNamespace(
+                path_mappings=[], library_folders=[types.SimpleNamespace(path=Path("/films"))]
+            ),
             client=lambda: types.SimpleNamespace(files=files),
         ),
     )
@@ -268,9 +279,9 @@ def test_an_unfinished_torrent_listed_without_its_files_blocks_only_its_own_file
         for_client=lambda client_id: target,
     )
     media = MediaLibrary(agent)
-    assert media.incomplete_paths("default") == {"/films/Pinocchio.mkv"}
+    assert media.incomplete_paths("default") == {Path("/films/Pinocchio.mkv")}
     target.observed = [downloading()]  # the next refresh, again without files
-    assert media.incomplete_paths("default") == {"/films/Pinocchio.mkv"}
+    assert media.incomplete_paths("default") == {Path("/films/Pinocchio.mkv")}
     assert asked == ["abc"]  # asked once while it downloads
 
     def refused(torrent_hash):
@@ -278,4 +289,60 @@ def test_an_unfinished_torrent_listed_without_its_files_blocks_only_its_own_file
 
     target.setup.client = lambda: types.SimpleNamespace(files=refused)
     target.observed = [types.SimpleNamespace(**{**vars(downloading()), "hash": "new"})]
-    assert media.incomplete_paths("default") == {"/films"}  # unknown files: the folder waits
+    assert media.incomplete_paths("default") == {Path("/films")}  # unknown files: the folder waits
+
+
+def test_unfinished_path_lookup_does_not_walk_the_download_queue():
+    from torrentlinker.media import _unfinished_path
+
+    class Paths(set):
+        def __iter__(self):
+            raise AssertionError("Each card must only probe its own path and ancestors")
+
+    pending = Paths([Path("/media/S1"), Path("/media/Film.mkv")])
+    assert _unfinished_path(Path("/media/S1/E01.mkv"), pending)
+    assert _unfinished_path(Path("/media/Film.mkv"), pending)
+    assert not _unfinished_path(Path("/media/S10/E01.mkv"), pending)
+
+
+def test_only_overlapping_mapped_downloads_request_files(tmp_path):
+    from torrentlinker.domain import PathMapping, Torrent
+
+    asked = []
+    root = tmp_path / "Films"
+    settings = types.SimpleNamespace(
+        path_mappings=[PathMapping(str(tmp_path), "/remote")],
+        library_folders=[types.SimpleNamespace(path=root)],
+    )
+
+    def files(key):
+        asked.append(key)
+        return {"Films/parent.mkv" if key == "parent" else "film.mkv": 1}
+
+    target = types.SimpleNamespace(
+        setup=types.SimpleNamespace(
+            settings=settings, client=lambda: types.SimpleNamespace(files=files)
+        ),
+        observed=[
+            Torrent(key, key, Path("/remote") / folder, progress=progress, state=state)
+            for key, folder, progress, state in [
+                ("inside", "Films/pack", 0.4, "downloading"),
+                ("outside", "Films-other", 0.4, "downloading"),
+                ("parent", "", 0.5, "downloading"),
+                ("checking", "Films/check", 1.0, "checkingUP"),
+                ("finished", "Films/done", 1.0, "uploading"),
+            ]
+        ],
+    )
+    media = MediaLibrary(
+        types.SimpleNamespace(
+            setup=types.SimpleNamespace(path=tmp_path / "settings.json"),
+            for_client=lambda _: target,
+        )
+    )
+    paths = media.incomplete_paths("default")
+    assert set(asked) == {"inside", "parent", "checking"}
+    assert paths == {root / "pack/film.mkv", root / "parent.mkv", root / "check/film.mkv"}
+    settings.library_folders = [types.SimpleNamespace(path=tmp_path / "Films-other")]
+    media.incomplete_paths("default")
+    assert asked.count("outside") == 1

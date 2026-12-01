@@ -792,6 +792,17 @@ class MainWindow(QMainWindow):
         if self.media_tab.video_playing:
             self._profile_held = True
             return
+        from torrentlinker.queue_zen import projected_gain
+
+        projection = projected_gain(
+            self.settings,
+            self.store,
+            self.zen_tab.seeding_view.seeding,
+            self.zen_tab.plan_view.plan,
+        )
+        if self.band.values.get("projection") != projection:
+            self.band.values["projection"] = projection
+            self.band.refresh()
         self.show_account_profile()
         if time.time() >= self.account_workspace.state()["refresh_after"]:
             self.refresh_profile()
@@ -1433,7 +1444,7 @@ class MainWindow(QMainWindow):
             else self.tr("Saved Plan: {0} torrents left to send.")
         )
         view.set_notice(left.format(len(plan.items)))
-        self.band.set_plan(plan.zen_added)
+        self.band.set_plan(plan.zen_added if plan.items else None)
         return True
 
     def plan_reseeder(self) -> Callable[[PlanCandidate], None]:

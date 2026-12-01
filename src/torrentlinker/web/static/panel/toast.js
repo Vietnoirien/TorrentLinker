@@ -21,6 +21,11 @@ const TLToast = (() => {
   // The server always sends English. Every known user-facing sentence has its French here, so
   // a panel shows the user's language; an unknown sentence stays as the server wrote it.
   const french = {
+    "No free download unit is available on C411.": "Votre solde de DL gratuits C411 est épuisé.",
+    "C411 did not return a free-download receipt. The torrent was not sent.": "C411 n’a pas renvoyé de reçu pour le DL gratuit. Le torrent n’a pas été envoyé au client.",
+    "C411 did not confirm free coverage. The torrent was not sent.": "C411 n’a pas confirmé la gratuité. Le torrent n’a pas été envoyé au client.",
+    "The downloaded torrent does not match the selected result.": "Le fichier torrent reçu ne correspond pas à la release sélectionnée.",
+    "Already in the torrent client.": "Ce torrent est déjà présent dans le client.",
     "The client refused the login. Check the username and password (or API key) in Settings, then press Test. No automatic login is tried until then.":
       "Le client a refusé la connexion. Vérifiez l’identifiant et le mot de passe (ou la clé API) dans les paramètres, puis appuyez sur Tester. Aucune connexion automatique n’est tentée d’ici là.",
     "qBittorrent has banned this IP address after too many failed logins. Restart qBittorrent (or wait for the ban to end), check the username and password in Settings, then press Test.":
@@ -84,6 +89,9 @@ const TLToast = (() => {
   };
   // Sentences that carry a name or a number.
   const patterns = [
+    [/^C411 rejected the free-download request \(HTTP (\d+)\)\. The torrent was not sent\.$/, code => `C411 a refusé la demande de DL gratuit (HTTP ${code}). Le torrent n’a pas été envoyé au client.`],
+    [/^the Indexer refused the API key \(HTTP (\d+)\).*DL gratuits \(dépense\) scope$/, code => `C411 a refusé la demande de DL gratuit (HTTP ${code}). Le torrent n’a pas été envoyé au client.`],
+    [/^C411 returned HTTP (\d+) before confirming free coverage\. The torrent was not sent\.$/, code => `C411 a renvoyé HTTP ${code} sans confirmer la gratuité. Le torrent n’a pas été envoyé au client.`],
     [/^Add the API key of (.+) first\.$/, (name) => `Ajoutez d’abord la clé API de ${name}.`],
     [/^Enter your (.+) API key\.$/, (name) => `Saisissez votre clé API ${name}.`],
     [

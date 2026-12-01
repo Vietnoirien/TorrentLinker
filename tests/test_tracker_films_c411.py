@@ -614,3 +614,98 @@ def test_catalogue_sync_fills_film_card_without_a_tmdb_key(films):
     assert card["director"] == "Denis Villeneuve" and card["audience_score"] == 8.2
     assert card["description"] == "Arrakis." and card["age_rating"] is None
     assert films.enrich_catalogue_cards(setup.store, "movie", STOP()) == 0
+
+
+def test_moved_series_uses_series_facts_and_preserves_episode_identity(films):
+    key = film_key("The Example", "")
+    with films.db:
+        films.db.execute(
+            "INSERT INTO series_c411(tkey,title,original_title,year,overview,genres,poster)"
+            " VALUES (?, 'Exemple', 'The Example', '1989', 'Une série.', ?, ?)",
+            (key, '["Animation"]', POSTER.format("example")),
+        )
+    episode = {
+        "kind": "video",
+        "series": "The Example",
+        "title": "Pilot",
+        "year": "2005",
+        "identity_source": "filename",
+    }
+    filled = episode.copy()
+    films._fill_indexed_library_facts(filled)
+    assert (filled["title"], filled["series"]) == ("Pilot", "The Example")
+    assert filled["remote_artwork"] == POSTER.format("example")
+    assert filled["description"] == "Une série."
+    with films.db:
+        films.db.execute(
+            "INSERT INTO series_c411(tkey,title,original_title,year,overview)"
+            " VALUES (?, 'Exemple', 'The Example', '2020', 'Remake.')",
+            (film_key("The Example", "2020"),),
+        )
+    films._fill_indexed_library_facts(episode)
+    assert "description" not in episode
+
+
+def test_moved_numbered_film_matches_its_volume_after_upgrade(films):
+    from pathlib import Path
+
+    from guessit import guessit
+
+    from torrentlinker.media import film_title
+    from torrentlinker.organisation import facts_of
+    from torrentlinker.tracker_films import parse_release
+
+    release = "Guardians.of.the.Galaxy.Vol.3.2023.MULTI.VFF.1080p.x265-FERVEX.mkv"
+    title = "Guardians of the Galaxy Vol 3"
+    assert film_title(guessit(release), Path(release)) == title
+    assert facts_of({}, release)["titre"] == title
+    assert parse_release(release) == (title, "2023")
+    old = dict(
+        kind="video",
+        title="Guardians of the Galaxy",
+        year="2023",
+        identity_source="filename",
+        release=release,
+    )
+    for volume in (2, 3):
+        films.db.execute(
+            "INSERT INTO film_c411(tkey,title,year,overview,genres,poster) VALUES(?,?,?,?,?,?)",
+            (
+                film_key(f"Guardians of the Galaxy Volume {volume}", "2023"),
+                f"Les Gardiens Volume {volume}",
+                "2023",
+                f"Synopsis {volume}",
+                '["Action"]',
+                POSTER.format(str(volume)),
+            ),
+        )
+    # Upgrade an already-organized library, without a rescan or a tracker request.
+    folder = films.setup("default").settings.library_folders[0].path
+    with films.db:
+        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v2'")
+        films.db.execute(
+            "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "moved",
+                "default",
+                str(folder / "Guardians of the Galaxy (2023).mkv"),
+                str(folder),
+                1000,
+                0,
+                0,
+                json.dumps(old),
+            ),
+        )
+    from torrentlinker.media import MediaLibrary
+
+    reopened = MediaLibrary(films.agent)
+    try:
+        old = json.loads(reopened.record("default", "moved")["body"])
+    finally:
+        reopened.db.close()
+    assert (old["title"], old["description"], old["genre"], old["remote_artwork"]) == (
+        "Les Gardiens Volume 3",
+        "Synopsis 3",
+        "Action",
+        POSTER.format("3"),
+    )

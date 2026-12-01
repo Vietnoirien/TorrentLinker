@@ -273,6 +273,12 @@ class SearchWorkspace:
                 "last": sends[0] if sends else None,
                 "search": search_rows,
             }
+        if action == "free-download":
+            with self.jobs.lock:
+                if self.jobs.active() or type(body.get("enabled")) is not bool:
+                    raise ValueError("Wait for the active job and review the queue.")
+                self.setup.store.set_free_download(body["key"], body["enabled"])
+            return {"ok": True}
         if action in {"retry", "remove", "clear-sent"}:
             with self.jobs.lock:
                 if self.jobs.active():

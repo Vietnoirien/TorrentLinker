@@ -247,6 +247,10 @@ def _native_page(indexer: Indexer, payload: dict[str, Any]) -> SearchPage:
                 f"https://c411.org/torrents/{h}",
                 (category,) if category is not None else (),
                 published_at=publication_time(item.get("createdAt")),
+                metadata={
+                    **({"freeleech": True} if item.get("isFreeleech") is True else {}),
+                    **({"downloadvolumefactor": 0.5} if item.get("isSilverleech") is True else {}),
+                },
             )
         )
         labels[h] = " / ".join(str(obj["name"]) for obj in (root, child) if obj.get("name"))

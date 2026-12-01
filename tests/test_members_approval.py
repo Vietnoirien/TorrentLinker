@@ -238,11 +238,12 @@ def test_c411_margin_across_clients_distinguishes_unknown_and_zero():
         default_client_id="a",
         client_profiles=[SimpleNamespace(id=k, enabled=True) for k in ("a", "b")],
     )
+    account = {"uploaded_actual": 80, "uploaded_total": 80, "downloaded_total": 100}
     setup = SimpleNamespace(
         settings=settings,
         profile_workspace=lambda: SimpleNamespace(
             state=lambda: {
-                "api": {"uploaded_actual": 80, "downloaded_actual": 100},
+                "api": account,
                 "api_stale": True,
                 "api_updated_at": 123,
             }
@@ -268,6 +269,10 @@ def test_c411_margin_across_clients_distinguishes_unknown_and_zero():
     margin = approval.margin(0)
     assert margin["capacity"] == 0 and margin["stale"] and margin["updated_at"] == 123
     assert margin["downloading"] == 50 and [r["client_id"] for r in margin["transfers"]] == ["b"]
+    account.update(uploaded_total=880, uploaded_credit=800)
+    assert approval.margin(0)["capacity"] == 1000
+    del account["uploaded_total"]
+    assert approval.margin(0)["capacity"] is None
     rows["a"] = [torrent("")]
     assert approval.margin(0)["unattributed_bytes"] == 50
     assert approval.margin(0)["downloading"] is None

@@ -305,6 +305,23 @@ def test_missing_category_folder_is_picked_once_and_reused(tmp_path, monkeypatch
             assert len(starts) == 1 and len(starts[0]["keys"]) == 1
             chosen = panel.locator("#queue-table tr[data-key]").filter(has_text="Release.2")
             assert chosen.get_attribute("data-key") == starts[0]["keys"][0]
+            switch = chosen.get_by_role("switch")
+            expect(switch).not_to_be_checked()
+            assert switch.evaluate("""e => {
+              const s = getComputedStyle(e), k = getComputedStyle(e, '::before');
+              return s.padding === '0px' && e.offsetWidth === 30 && e.offsetHeight === 18
+                && k.left === '2px' && k.top === '2px' && k.width === '12px';
+            }""")
+            with page.expect_response(lambda r: "/workspace/free-download?" in r.url and r.ok):
+                switch.check()
+            expect(switch).to_be_checked()
+            assert (
+                switch.evaluate("e => new DOMMatrix(getComputedStyle(e, '::before').transform).m41")
+                == 12
+            )
+            with page.expect_response(lambda r: "/workspace/free-download?" in r.url and r.ok):
+                switch.uncheck()
+            expect(switch).not_to_be_checked()
             expect(panel.locator("#search-tab-queue")).to_contain_text("(2)")
             expect(panel.locator("#folder-dialog")).not_to_be_visible()
             expect(panel.locator("#queue-table")).to_contain_text(str(target))

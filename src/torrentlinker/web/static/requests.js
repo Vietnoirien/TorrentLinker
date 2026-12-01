@@ -6,7 +6,7 @@ function requestNode(tag, text, cls) {
   if (cls) node.className = cls;
   return node;
 }
-function requestBytes(value) { return value == null ? say("Unavailable", "Indisponible") : `${(value / 1024 ** 3).toFixed(1)} Go`; }
+function requestBytes(value) { return value == null ? say("Unavailable", "Indisponible") : (value / (value >= 2 ** 40 ? 2 ** 40 : 2 ** 30)).toLocaleString(say("en","fr"),{minimumFractionDigits:3,maximumFractionDigits:3}) + (value >= 2 ** 40 ? say(" TiB"," To") : say(" GiB"," Go")); }
 function requestState(value) {
   return ({complete: say("Complete", "Terminé"), pending: say("Pending", "En attente"), accepted: say("Sending", "Envoi"),
     sent: say("Sent", "Envoyée"), downloading: say("Downloading", "Téléchargement"),
@@ -31,13 +31,6 @@ function requestCover(row) {
   img.alt = ""; img.loading = "lazy"; img.src = url.href; img.onerror = () => img.remove();
   return img;
 }
-function requestGauge(used, limit) {
-  const bar = requestNode("div", undefined, "pf-bar");
-  bar.setAttribute("aria-hidden", "true");
-  const fill = requestNode("span");
-  fill.style.width = `${limit > 0 && Number.isFinite(used) ? Math.min(100, Math.max(0, used / limit * 100)) : 0}%`;
-  bar.append(fill); return bar;
-}
 function requestRemaining(limit, used, format) {
   if (limit === null) return say("Unlimited", "Illimité");
   if (!Number.isFinite(limit) || !Number.isFinite(used)) return say("Unknown", "Inconnu");
@@ -58,8 +51,13 @@ function requestMembers() {
       requestRemaining(m.bytes_limit, m.bytes_used, requestBytes),
       `${requestRemaining(m.count_limit, m.count_used, String)} ${say(m.count_limit - m.count_used === 1 ? "request left" : "requests left", m.count_limit - m.count_used === 1 ? "demande restante" : "demandes restantes")}`,
       `${m.pending} ${say("pending", "en attente")}`,
-    ].join(" · ")), requestGauge(m.bytes_used, m.bytes_limit));
-    card.append(avatar, text); group.append(card);
+    ].join(" · ")));
+    const quota = requestNode("span", m.bytes_limit === null ? "∞" : "", "request-ring");
+    const left = m.bytes_limit > 0 ? Math.max(0, Math.min(1, 1 - m.bytes_used / m.bytes_limit)) : 0;
+    quota.style.setProperty("--remaining", (100 * left) + "%");
+    if (m.bytes_limit === null) quota.classList.add("unlimited");
+    quota.setAttribute("aria-hidden", "true");
+    card.append(avatar, text, quota); group.append(card);
   }
   return group;
 }
@@ -68,7 +66,7 @@ async function loadRequests() {
   if (client !== requestReview.client) { requestReview.destination = ""; requestReview.destinationId = ""; }
   const result = await api("requests/review?" + new URLSearchParams({client_id: client}));
   if (generation !== requestReview.generation || client !== requestClient()) return;
-  requestReview.rows = result.requests; requestReview.members = result.members;
+  requestReview.queue = result.queue || []; requestReview.rows = result.requests; requestReview.members = result.members;
   requestReview.margin = result.margin; requestReview.client = client;
   requestReview.picks.clear(); requestReview.wishResults.clear(); requestReview.storage = null; requestReview.storageKey = "";
   renderRequests();
@@ -76,8 +74,7 @@ async function loadRequests() {
 function renderRequests() {
   const root = $("view-requests"); root.replaceChildren();
   const stats = requestNode("section", undefined, "request-stats"); stats.id = "request-capacity";
-  const storage = requestNode("div"); storage.id = "request-storage";
-  root.append(stats, storage, requestMembers());
+  root.append(stats, requestMembers());
   const controls = requestNode("div", undefined, "toolbar");
   const search = requestNode("input"); search.type = "search"; search.placeholder = say("Find a title", "Rechercher un titre"); search.value = requestReview.query;
   search.setAttribute("aria-label", search.placeholder);
@@ -158,7 +155,8 @@ function requestInspector(panel, row) {
     }, e.currentTarget));
     panel.append(search, find);
   }
-  panel.append(releases, description, impact);
+  const storageControls = requestNode("div"); storageControls.id = "request-storage";
+  panel.append(releases, description, storageControls, impact);
   const reason = requestNode("textarea"); reason.maxLength = 500; reason.placeholder = say("Note for the member", "Note pour le membre"); reason.setAttribute("aria-label", reason.placeholder);
   const buttons = requestNode("div", undefined, "toolbar");
   function action(path, label) {
@@ -193,7 +191,7 @@ function requestInspector(panel, row) {
     const selected = chosen();
     releases.replaceChildren(); description.textContent = "";
     if (row.state === "pending" && options.length) {
-      releases.append(requestReleaseTable(options, selected?.hash, pick));
+      releases.append(requestNode("h3", say("Choose a release", "Choisir une release")), requestReleaseTable(options, selected?.hash, pick));
       if (selected?.catalogue && row.kind === "wish") {
         const match = requestNode("div", undefined, "request-hero"), info = requestNode("div");
         const img = requestCover(selected.catalogue); if (img) match.append(img);

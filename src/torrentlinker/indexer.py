@@ -24,6 +24,7 @@ import httpx
 from torrentlinker import net
 from torrentlinker.ratelimit import BudgetQueue, Queue, WindowQueue, cancellable_sleep
 from torrentlinker.store import Store
+from torrentlinker.torrent_meta import verify_descriptor
 
 TORZNAB_NS = "{http://torznab.com/schemas/2015/feed}"
 MAX_RETRIES = 3
@@ -177,6 +178,16 @@ class Candidate:
     # The Tracker whose Indexer listed it (ADR-0025); "" is c411, as every Candidate saved
     # before there were Trackers.
     tracker: str = ""
+
+    @property
+    def download_factor(self) -> float:
+        if self.metadata.get("freeleech") is True:
+            return 0.0
+        try:
+            factor = float(self.metadata.get("downloadvolumefactor", 1))
+        except (ValueError, TypeError):
+            return 1.0
+        return factor if 0 <= factor <= 1 else 1.0
 
 
 def publication_time(value: str | None) -> float | None:
@@ -413,20 +424,81 @@ class Indexer:
             with self._ahead_lock:
                 ahead = self._ahead.pop(self._torrent_key(candidate), None)
             data = ahead.result() if ahead is not None else self._session_torrent(candidate)
-            if self._cache:
-                self._cache.cache_torrent(self._torrent_key(candidate), data)
-            return data
-        url = candidate.download_url
-        try:
-            data = self._request(
-                lambda key: (self._with_key(url, key), None, None), retry=retry, queue="downloads"
-            ).content
-        except TorrentUnavailable:
-            if self._cache and candidate.infohash:
-                self._cache.drop_unavailable_torrent(candidate.infohash)
-            raise
+        else:
+            url = candidate.download_url
+            try:
+                data = self._request(
+                    lambda key: (self._with_key(url, key), None, None),
+                    retry=retry,
+                    queue="downloads",
+                ).content
+            except TorrentUnavailable:
+                if self._cache and candidate.infohash:
+                    self._cache.drop_unavailable_torrent(candidate.infohash)
+                raise
         if self._cache:
+            if candidate.infohash:
+                verify_descriptor(data, candidate.infohash)
             self._cache.cache_torrent(self._torrent_key(candidate), data)
+        return data
+
+    def free_download(self, candidate: Candidate) -> bytes:
+        """One explicit unit request. A cached normal descriptor cannot authorize a free send."""
+        from torrentlinker.send import Refused, UncertainSend
+
+        infohash = candidate.infohash or ""
+        if (
+            not self.is_c411
+            or candidate.tracker not in ("", "c411")
+            or not re.fullmatch(r"[a-fA-F0-9]{40}", infohash)
+        ):
+            raise Refused("A free download requires a C411 release with a verified hash.")
+        from torrentlinker.torrent_meta import read_torrent
+
+        # Get and validate the descriptor before spending. The API returns a JSON
+        # receipt, while the session-only download route returns a torrent file.
+        data = self.fetch_torrent(candidate, retry=False)
+        if read_torrent(data).infohash.lower() != infohash.lower():
+            raise Refused("The downloaded torrent does not match the selected result.")
+        try:
+            response = self._request(
+                lambda key: (
+                    "https://c411.org/api/torrents/free-dl",
+                    None,
+                    {"Authorization": f"Bearer {key}"},
+                ),
+                method="POST",
+                json={"infoHash": infohash.lower()},
+                retry=False,
+                main_key_only=True,
+                scope="free-dl:spend",
+            )
+        except KeyRefused as error:
+            raise Refused(
+                f"C411 rejected the free-download request (HTTP {error.status}). "
+                "The torrent was not sent."
+            ) from None
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 402:
+                raise Refused("No free download unit is available on C411.") from None
+            raise UncertainSend(
+                f"C411 returned HTTP {error.response.status_code} before confirming free "
+                "coverage. The torrent was not sent."
+            ) from None
+        except httpx.RequestError:
+            raise UncertainSend(
+                "C411 did not return a free-download receipt. The torrent was not sent."
+            ) from None
+        try:
+            receipt = response.json()
+        except ValueError:
+            receipt = None
+        if not isinstance(receipt, dict) or receipt.get("outcome") not in (
+            "consumed",
+            "already_active",
+            "covered",
+        ):
+            raise UncertainSend("C411 did not confirm free coverage. The torrent was not sent.")
         return data
 
     def prefetch(self, candidates: Sequence[Candidate]) -> None:
@@ -473,6 +545,10 @@ class Indexer:
             if not error.fatal:
                 raise RuntimeError(str(error)) from None
             raise SessionRefused(str(error), error.status) from None
+
+    @property
+    def caches_descriptors(self) -> bool:
+        return self._cache is not None
 
     def cached_torrent(self, candidate: Candidate) -> bytes | None:
         """The Candidate's .torrent if it was fetched before; never uses the network."""
@@ -868,6 +944,7 @@ def _parse_items(xml: str) -> list[Candidate]:
                     for name, values in attrs.items()
                     if name
                     in {
+                        "downloadvolumefactor",
                         "imdbid",
                         "tmdbid",
                         "season",

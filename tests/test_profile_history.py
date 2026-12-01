@@ -279,3 +279,29 @@ def test_a_malformed_zen_ledger_rejects_the_snapshot(tmp_path, monkeypatch, ledg
             "Bearer " + token["token"],
             {**snapshot(), "zenLedger": ledger},
         )
+
+
+def test_verified_account_retains_history_after_key_rotation(tmp_path, monkeypatch):
+    from tests.test_web_profile import prepared
+    from torrentlinker.profile_workspace import ProfileWorkspace
+
+    _, setup = prepared(tmp_path, monkeypatch)
+    workspace = setup.profile_workspace()
+    url = setup.settings.indexer.url
+    workspace.refresh(url, "fake-key")
+    old = workspace.data["binding"]
+    workspace.history.store.save_profile_day(
+        old, "2026-09-01", {"api": True, "values": {"balance": 67}}
+    )
+    reopened = ProfileWorkspace(workspace.path.parent, history=workspace.history)
+    assert any(d.day == "2026-09-01" for d in reopened.history_days())
+    reopened.bind(url, "renewed")
+    assert not reopened.history_days()
+    reopened.refresh(url, "renewed")
+    assert any(d.values.get("balance") == 67 for d in reopened.history_days())
+    monkeypatch.setattr(
+        "torrentlinker.profile.ProfileClient.fetch",
+        lambda self: replace(PROFILE, account_id="other"),
+    )
+    reopened.refresh(url, "another-account")
+    assert all(d.day != "2026-09-01" for d in reopened.history_days())

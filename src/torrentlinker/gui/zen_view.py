@@ -77,7 +77,7 @@ class ZenBand(ShellView):
     profile_notice_changed = Signal(str)
 
     def __init__(self, language="en") -> None:
-        self.values: dict[str, str | bool | None] = {
+        self.values: dict[str, object] = {
             "balance": None,
             "seeding": None,
             "plan": None,

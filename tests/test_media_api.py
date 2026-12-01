@@ -705,3 +705,37 @@ def test_an_upgrade_finds_its_renamed_library_film_by_its_size(tmp_path):
         library.tracker_artwork("default", "h", entry, for_variant=True)
         == tmp_path / "renamed.webp"
     )
+
+
+def test_indexed_shelves_do_not_resolve_library_files_and_stream_still_checks(
+    tmp_path, monkeypatch
+):
+    app, root = media_app(tmp_path)
+    (root / "Example.2020.mp4").write_bytes(b"fixture video")
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        media = app.state.agent_service.media
+        with monkeypatch.context() as patch:
+
+            def unexpected(*args, **kwargs):
+                raise AssertionError("Shelf browsing touched the library filesystem")
+
+            patch.setattr(media, "checked_path", unexpected)
+            listing = browser.get("/api/media?client_id=default&indexed=true").json()
+            assert listing["rows"]
+            item = listing["rows"][0]
+            assert (
+                browser.get("/api/media/home?client_id=default&include=library").status_code == 200
+            )
+            assert (
+                browser.get(
+                    f"/api/media/items/{item['id']}?client_id=default&indexed=true"
+                ).status_code
+                == 200
+            )
+        (root / item["release"]).unlink()
+        assert (
+            browser.get(f"/api/media/items/{item['id']}/stream?client_id=default").status_code
+            == 409
+        )

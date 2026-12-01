@@ -249,3 +249,18 @@ def test_profile_daily_contribution_uses_site_counts_and_resets_at_midnight(queu
     }
     now[0] += 86400
     assert q.daily_contribution("42")["comment"]["site_used"] == 0
+
+
+def test_profile_chat_awards_use_the_tracker_day(queue):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    q, now = queue
+    day = datetime.fromtimestamp(now[0], ZoneInfo("Europe/Paris")).date().isoformat()
+    obs = observation()
+    awards = {"day": day, "count": 5, "xp": 125}
+    obs["rules"]["chat"]["awards"] = awards
+    q.observe("42", obs)
+    assert q.daily_contribution("42")["chat"]["awards"] == awards
+    now[0] += 86400
+    assert "awards" not in q.daily_contribution("42")["chat"]

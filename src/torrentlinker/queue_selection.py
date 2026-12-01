@@ -92,6 +92,7 @@ def queue_rows(setup) -> list[dict[str, Any]]:
             "title": e.candidate.title,
             "size": e.candidate.size,
             "seeders": e.candidate.seeders,
+            "free_download": e.free_download,
             "category": max(
                 e.candidate.categories,
                 key=lambda c: len(category_path(c, setup.settings.indexer_categories)),

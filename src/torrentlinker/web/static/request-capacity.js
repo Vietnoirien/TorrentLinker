@@ -35,12 +35,12 @@ function requestTotals(selection) {
   const margin = requestReview.margin;
   const transferring = new Set((margin.transfers || []).filter(t => !t.client_id || t.client_id === margin.client_id).map(t => t.hash));
   const other = Array.isArray(margin.reservations)
-    ? margin.reservations.filter(r => c411(r) && !transferring.has(r.hash) && !hashes.has(r.hash) && !r.request_ids.every(id => selectedIds.has(id))).reduce((n,r) => n + r.size, 0)
+    ? margin.reservations.filter(r => c411(r) && !transferring.has(r.hash) && !hashes.has(r.hash) && !r.request_ids.every(id => selectedIds.has(id))).reduce((n,r) => n + c411ProjectedVolume(r, margin), 0)
     : Math.max(0, (margin.pending || 0) - selection.reduce((n,s) => n + (s.row.size || 0), 0));
   const known = releases.every(r => Number.isFinite(r.size));
   const size = known ? releases.reduce((n,r) => n+r.size, 0) : null;
-  const debit = known && releases.every(r => r.tracker) ? releases.filter(r => c411(r) && !transferring.has(r.hash)).reduce((n,r) => n+r.size, 0) : null;
-  const free = Number.isFinite(margin.capacity) && Number.isFinite(margin.downloading) ? margin.capacity - margin.downloading - other : null;
+  const debit = known && releases.every(r => r.tracker) ? releases.filter(r => c411(r) && !transferring.has(r.hash)).reduce((n,r) => n+c411ProjectedVolume(r, margin), 0) : null;
+  const free = Number.isFinite(margin.capacity) && Number.isFinite(margin.downloading) ? margin.capacity - c411ProjectedVolume({size: margin.downloading}, margin) - other : null;
   return {size, debit, other, free, after: free != null && debit != null ? free - debit : null};
 }
 function requestStat(label, value, detail) {
@@ -50,22 +50,22 @@ function requestStat(label, value, detail) {
 }
 function requestCapacity(selection) {
   const root = $("request-capacity"); if (!root) return;
-  const t = requestTotals(selection), m = requestReview.margin;
-  const stale = m.stale ? say(" · stale measurement", " · mesure ancienne") : "";
-  root.replaceChildren(requestStat(say("C411 margin", "Marge C411"), requestBytes(t.free),
-    `${say("Capacity", "Capacité")} ${requestBytes(m.capacity)} · ${say("Downloading", "En cours")} ${requestBytes(m.downloading)} · ${say("Other requests", "Autres demandes")} ${requestBytes(t.other)}${stale}`));
-  root.firstChild.append(requestGauge(Number.isFinite(m.downloading) ? m.downloading + t.other : null, m.capacity));
-  const ledger = requestNode("details");
-  ledger.append(requestNode("summary", say("C411 margin details", "Détail de la marge C411")));
-  if (m.updated_at) ledger.append(requestNode("p", new Date(typeof m.updated_at === "number" ? m.updated_at * 1000 : m.updated_at).toLocaleString()));
-  for (const transfer of m.transfers || []) ledger.append(requestNode("p", `${transfer.name} · ${requestBytes(transfer.size)}`));
-  if (m.unattributed_bytes) ledger.append(requestNode("p", `${say("Unknown tracker", "Tracker inconnu")} · ${requestBytes(m.unattributed_bytes)}`));
-  for (const reservation of m.reservations || []) {
-    const r = requestReview.rows.find(row => reservation.request_ids.includes(row.id));
-    ledger.append(requestNode("p", `${r?.title || reservation.hash} · ${reservation.tracker} · ${requestBytes(reservation.size)}`));
+  const chosenIds = new Set(selection.map(s => s.row.id));
+  const covered = new Set(chosenIds), reserved = [];
+  const prior = new Map();
+  for (const release of requestReview.margin.reservations || [])
+    for (const id of release.request_ids) prior.set(id,release);
+  for (const row of requestReview.rows) {
+    if (row.state !== "pending" || chosenIds.has(row.id)) continue;
+    const options = requestReview.wishResults.get(row.id) || row.releases;
+    const release = requestReview.picks.has(row.id)
+      ? options.find(r => r.hash === requestReview.picks.get(row.id)) : prior.get(row.id);
+    if (release) { reserved.push(release); covered.add(row.id); }
   }
-  root.firstChild.append(ledger);
-  requestStorageCards(root);
+  renderCapacityForecast(root, {storage:requestReview.storage, margin:requestReview.margin,
+    queue:requestReview.queue, selected:selection.map(s => s.release), reservations:reserved,
+    missing:requestReview.rows.filter(r => r.state === "pending" && !covered.has(r.id)).length, say});
+  requestDestinationControl(selection.length > 0);
 }
 function requestImpact(panel, selection) {
   panel.replaceChildren();
@@ -76,7 +76,7 @@ function requestImpact(panel, selection) {
   panel.append(c);
   for (const {free, stale, paths, bytes} of requestDiskImpact(selection)) {
     const after = free != null && bytes != null ? free - bytes : null;
-    const disk = requestStat(say("Destination after acceptance", "Destination après acceptation"), requestBytes(after),
+    const disk = requestStat(say("Destination after acceptance", "Destination après acceptation"), requestDiskBytes(after),
       [...paths, `${say("Selection", "Sélection")} ${requestBytes(bytes)}`, stale && say("Stale", "Ancienne")].filter(Boolean).join(" · "));
     if (after == null || stale) disk.append(requestNode("small", say("A current verified destination is required.", "Une mesure vérifiée et à jour est requise.")));
     if (after != null && after < 0) disk.classList.add("request-warning");
@@ -145,17 +145,18 @@ async function loadRequestStorage(category = "", selection = []) {
   const refresh = requestReview.updateImpact;
   if (refresh) refresh(); else requestCapacity([]);
 }
-function requestStorageCards(root) {
+function requestDiskBytes(bytes) {
+  if (!Number.isFinite(bytes)) return say("Unavailable", "Indisponible");
+  const large = Math.abs(bytes) >= 1024 ** 4;
+  const value = bytes / (large ? 1024 ** 4 : 1024 ** 3);
+  return value.toLocaleString(say("en", "fr"), {maximumFractionDigits: large ? 2 : 1})
+    + (large ? say(" TiB", " To") : say(" GiB", " Go"));
+}
+function requestDestinationControl(show) {
   const s = requestReview.storage, detail = $("request-storage");
-  const unavailable = say("Unavailable", "Indisponible");
-  const dest = s?.destination, free = requestDiskFree(dest);
-  const disk = s?.disks.find(d => d.id === dest?.disk_id);
-  root.append(requestStat(say("Total disk capacity", "Capacité totale des disques"), requestBytes(s?.total_bytes), `${say("Usable after reservations", "Utilisable après réservations")} · ${requestBytes(s?.available_bytes)}`),
-    requestStat(say("Target destination", "Destination cible"), requestBytes(free), dest ? `${dest.client_path || dest.local_path} · ${disk?.source || unavailable}${disk?.stale ? say(" · stale", " · ancienne") : ""}` : say("Destination unknown", "Destination inconnue")));
   if (!detail) return;
-  const wasOpen = detail.querySelector("details")?.open;
   detail.replaceChildren();
-  if (!s) return;
+  if (!s || !show) return;
   const controls = requestNode("div", undefined, "toolbar");
   const destination = requestNode("select"); destination.setAttribute("aria-label", say("Destination", "Destination"));
   destination.append(new Option(say("Automatic destination", "Destination automatique"), ""));
@@ -170,27 +171,5 @@ function requestStorageCards(root) {
   };
 
   if (s.destinations.length) controls.append(destination);
-  const details = requestNode("details", undefined, "request-disks"); details.open = !!wasOpen;
-  details.append(requestNode("summary", say("Disks, folders and transfers", "Disques, dossiers et transferts")));
-  for (const path of s.unavailable_folders || []) details.append(requestNode("p", `${path} · ${unavailable}`));
-  if (!s.disks.length) details.append(requestNode("p", unavailable));
-  for (const d of s.disks) {
-    const entry = requestNode("article", undefined, "pf-panel");
-    entry.append(requestNode("strong", (d.folders || []).map(f => typeof f === "string" ? f : f.path || f.local_path).join(" · ") || d.id),
-      requestNode("p", [
-        `${say("Total", "Total")} ${requestBytes(d.total_bytes)}`,
-        `${say("Free", "Libre")} ${requestBytes(d.free_bytes)}`,
-        `${say("Safety margin", "Marge de sécurité")} ${requestBytes(d.margin_bytes)}`,
-        `${say("Reserved", "Réservé")} ${requestBytes(d.reserved_bytes)}`,
-        `${say("Usable", "Utilisable")} ${requestBytes(d.available_bytes)}`,
-      ].join(" · ")));
-    const measured = d.measured_at && new Date(typeof d.measured_at === "number" ? d.measured_at*1000 : d.measured_at);
-    entry.append(requestNode("small", [d.source, measured && measured.toLocaleString(), d.stale && say("Stale", "Ancienne")].filter(Boolean).join(" · ")));
-    details.append(entry);
-  }
-  for (const t of s.transfers) details.append(requestNode("p", [
-    t.name, `${t.source_path} → ${t.destination_path}`, t.status, `${say("Reserved", "Réservé")} ${requestBytes(t.reserved_bytes)}`,
-    t.verified && say("Verified", "Vérifié"), t.source_released && say("Source released", "Source libérée"),
-  ].filter(Boolean).join(" · ")));
-  detail.append(controls, details);
+  detail.append(controls);
 }

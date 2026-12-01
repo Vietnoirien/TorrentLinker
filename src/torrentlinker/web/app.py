@@ -1524,6 +1524,16 @@ def create_app(
         from torrentlinker.search_workspace import SearchWorkspace
 
         try:
+            if action == "forecast":
+                from torrentlinker.request_approval import account_margin
+                from torrentlinker.web.request_storage import RequestStorage
+
+                storage = RequestStorage(service, agent_service.torrents_workspace)
+                return {
+                    "storage": storage.snapshot(client_id),
+                    "margin": account_margin(service.profile_workspace().state()),
+                    "reservations": [],
+                }
             return SearchWorkspace(for_client(client_id), jobs).request(action, body)
         except (ValueError, KeyError) as error:
             raise HTTPException(400, str(error)) from error
@@ -1761,7 +1771,21 @@ def create_app(
     @app.get("/api/zen/plan")
     def zen_plan(client_id: str = "") -> dict:
         with jobs.lock:
-            return for_client(client_id).planner.read()
+            from torrentlinker.queue_zen import projected_gain
+            from torrentlinker.seeding import seeding
+
+            ops = for_client(client_id)
+            result = ops.planner.read()
+            settings = ops.setup.settings
+            observed = ops.observed
+            cached = {
+                r.infohash: r for r in ops.setup.store.catalogue([t.hash.lower() for t in observed])
+            }
+            seeded = seeding(settings.zen, observed, settings.indexer.url, catalogue=cached)
+            result["projection"] = projected_gain(
+                settings, ops.setup.store, seeded, ops.planner.current
+            )
+            return result
 
     @app.get("/api/zen/preferences")
     def zen_preferences() -> dict:

@@ -28,11 +28,39 @@ export async function communityInTab(request) {
       (c.isDefault === true && !c.classSlug || c.classSlug && c.classSlug.replace(/-/g, "_") === slug))
       .map(c => ({id: c.id, name: String(c.name).slice(0, 160), kind: c.classSlug ? "class" : "general"}));
   };
+  const chatAwards = async () => {
+    const day = new Intl.DateTimeFormat("en-CA", {timeZone: "Europe/Paris",
+      year: "numeric", month: "2-digit", day: "2-digit"}).format(new Date());
+    const seen = new Set();
+    let xp = 0, count = 0, cursor = null;
+    for (let page = 0; page < 8; page++) {
+      const ledger = await get("/api/ic/recent-actions?limit=50" + (cursor === null ? "" : "&cursor=" + cursor));
+      if (!Array.isArray(ledger.actions)) return null;
+      let earlier = false;
+      for (const event of ledger.actions) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(event?.bucketDay)) return null;
+        if (event.bucketDay < day) earlier = true;
+        if (event.bucketDay !== day || event.actionType !== "shout_message") continue;
+        if (!Number.isSafeInteger(event.id) || !Number.isSafeInteger(event.xpGained) || event.xpGained < 0) return null;
+        if (!seen.has(event.id)) {seen.add(event.id); xp += event.xpGained; count++;}
+      }
+      if (earlier || ledger.nextCursor === null) return {day, xp, count};
+      if (!Number.isSafeInteger(ledger.nextCursor) || ledger.nextCursor === cursor) return null;
+      cursor = ledger.nextCursor;
+    }
+    return null;
+  };
   const rules = async () => {
     const body = await get("/api/ic/actions-catalog");
     const result = {};
     for (const [kind, type] of Object.entries({comment: "comment_post", vote: "trust_vote", chat: "shout_message"})) {
       const r = body.entries?.find(e => e.actionType === type && e.audience === "all");
+      // Random shout rewards have no daily counter. Keep this action unavailable
+      // while continuing to honour the independent comment and vote quotas.
+      if (kind === "chat" && r?.random === true && r.today === null && r.dailyLimit === null) {
+        result[kind] = {today: 0, limit: 0, cooldown: 0, locked: true};
+        continue;
+      }
       if (!r || !Number.isSafeInteger(r.today) || !Number.isSafeInteger(r.dailyLimit) ||
           !Number.isSafeInteger(r.cooldownSec)) throw new Error("schema");
       result[kind] = {today: r.today, limit: Math.min(5, r.dailyLimit),
@@ -51,6 +79,10 @@ export async function communityInTab(request) {
       const seeds = request.seeds === false ? {data: []} : await get(`/api/profile/active-seeds?page=${page}&perPage=25`);
       if (!Array.isArray(seeds.data)) throw new Error("schema");
       const channels = await channelsFor(profile);
+      try {
+        const awards = await chatAwards();
+        if (awards) limits.chat.awards = awards;
+      } catch { /* Optional journal data must not prevent collecting action rules. */ }
       if (String((await get("/api/user/profile")).id) !== request.accountId) return fail("refused", "account");
       const total = seeds.meta?.total;
       const pages = seeds.meta?.totalPages;

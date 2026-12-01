@@ -48,7 +48,7 @@ async function loadMedia(append = false) {
   const version = ++media.request;
   // The XXX panel is its own view: recent first, from XXX folders only.
   const adult = media.view === "adult";
-  const query = {kind: media.kind, view: adult ? "recent" : media.view, q: $("media-search").value, offset: append ? media.next || 0 : 0, limit: 100};
+  const query = {indexed: true, kind: media.kind, view: adult ? "recent" : media.view, q: $("media-search").value, offset: append ? media.next || 0 : 0, limit: 100};
   const trackerGrid = media.gridMode && media.homeReturn?.tracker;
   if (trackerGrid) query.view = trackerGrid;
   if (adult) query.adult = true;
@@ -60,8 +60,21 @@ async function loadMedia(append = false) {
   const queryKey=JSON.stringify({client:mediaClient(),grid:media.gridMode,...query,offset:0});
   const keepCount=!append&&media.queryKey===queryKey?media.rows.length:0;
   const home = !append && mediaHomeActive();
+  const firstPage = api(`media?${mediaQuery(query)}`);
+  if (home && !media.queryKey) {
+    // The first shelf is usable while the server builds genre shelves for the whole library.
+    const first = await firstPage;
+    if (version !== media.request) return;
+    if (first.rows.length) {
+      media.rows = first.rows;
+      for (const row of first.rows) mediaItems.set(row.id, row);
+      const {view, adult, anime} = query;
+      media.homeRows = [{key: "recent", title: "", total: first.total, rows: first.rows.slice(0, 20), filters: {view, adult, anime}}];
+      mediaRender();
+    }
+  }
   const [result, continuing, rows] = await Promise.all([
-    api(`media?${mediaQuery(query)}`),
+    firstPage,
     media.kind === "video" ? api(`media?${mediaQuery({...query, view: "continue", offset: 0, limit: 8})}`) : Promise.resolve({rows: []}),
     // Only the library's own shelves are waited for. What c411 has takes about as long as
     // all of them together, so it is asked for after and appended when it lands.
@@ -114,7 +127,7 @@ async function mediaRenderEpisodes(row) {
   const root = $("media-episodes");
   if (!row || media.kind !== "video" || !row.series) { root.hidden = true; root.replaceChildren(); return; }
   const version=media.request;
-  const detail = await api(`media/items/${encodeURIComponent(row.id)}?${mediaQuery({})}`);
+  const detail = await api(`media/items/${encodeURIComponent(row.id)}?${mediaQuery({indexed: true})}`);
   if (media.featureId !== row.id || version!==media.request) return;
   const previousSeason=root.dataset.owner===row.id?Number(root.querySelector("[data-season][aria-pressed=true]")?.dataset.season):row.season;
   // A redraw of the same series keeps where its episodes were scrolled to.

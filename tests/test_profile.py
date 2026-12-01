@@ -5,6 +5,7 @@ from torrentlinker.profile import (
     ProfileClient,
     ProfileError,
     ProfileProblem,
+    account_margin,
     class_from_slug,
 )
 from torrentlinker.zen import ZenClass, ZenProfile
@@ -195,3 +196,24 @@ def test_class_slugs_are_recognised_loosely() -> None:
     assert class_from_slug("TANKER") is ZenClass.TANKER
     assert class_from_slug("mystery") is None
     assert class_from_slug(None) is None
+
+
+@pytest.mark.parametrize(
+    ("silver", "free", "stale", "rate", "available"),
+    [
+        (True, False, False, 0.5, 200),
+        (False, False, False, 1, 100),
+        (True, False, True, 1, 100),
+        (True, True, False, 0, 100),
+    ],
+)
+def test_account_margin_at_current_download_rate(silver, free, stale, rate, available):
+    api = dict(uploaded_total=160, downloaded_total=100, silverleech=silver, freeleech=free)
+    state = {"api": api, "api_stale": stale}
+    margin = account_margin(state)
+    assert (margin["account_rate"], margin["capacity"]) == (rate, available)
+    assert (margin["counted_margin"], margin["ceiling"], margin["downloaded"]) == (100, 200, 100)
+    api["downloaded_total"] = 220
+    assert account_margin(state)["capacity"] == 0
+    del api["uploaded_total"]
+    assert account_margin(state)["capacity"] is None

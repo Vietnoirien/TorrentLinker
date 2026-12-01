@@ -48,6 +48,11 @@ class QueueEntry:
     added_at: float = 0
     retry_safe: bool = False
     origin: dict = field(default_factory=dict)
+    free_download: bool = False
+
+    @property
+    def download_factor(self) -> float:
+        return 0.0 if self.free_download else self.candidate.download_factor
 
 
 def entries(store: Store, *, all_clients: bool = False) -> list[QueueEntry]:
@@ -71,6 +76,7 @@ def entries(store: Store, *, all_clients: bool = False) -> list[QueueEntry]:
                 float(cast(Any, payload.get("added_at", 0))),
                 bool(payload.get("retry_safe", False)),
                 cast(dict, payload.get("origin", {})),
+                payload.get("free_download") is True,
             )
         )
     return result
@@ -101,7 +107,7 @@ def enqueue(
     key = queue_key(indexer, clean)
     if store.client_id != "default":
         key = store.client_id + ":" + key
-    return store.enqueue_download(
+    added = store.enqueue_download(
         key,
         {
             "candidate": asdict(clean),
@@ -111,6 +117,19 @@ def enqueue(
             **({"origin": origin} if origin else {}),
         },
     )
+    if added and getattr(indexer, "caches_descriptors", False):
+        try:
+            indexer.fetch_torrent(
+                replace(clean, download_url=indexer.unredact(clean.download_url)), retry=False
+            )
+        except Exception as error:
+            # Keep the user's selection. Send can fetch again through the normal path.
+            # Transport exception messages may contain a private download URL.
+            reason = type(error).__name__
+            if isinstance(error, RateLimited):
+                reason = f"rate limited, retry after {error.retry_after:.0f}s"
+            store.note_download_prefetch_failure(key, f".torrent unavailable ({reason})")
+    return added
 
 
 def run_queue(
@@ -147,6 +166,7 @@ def run_queue(
             [
                 replace(e.candidate, download_url=indexer.unredact(e.candidate.download_url))
                 for e in pending[start : start + 100]
+                if not e.free_download
             ]
         )
 
@@ -166,7 +186,7 @@ def _send_pending(store, indexer, client, categories, stop, progress, wait, pend
             report.stopped = True
             break
         c = entry.candidate
-        if not store.claim_download(entry.key):
+        if not store.claim_download(entry.key, free_download=entry.free_download):
             continue
 
         def show(retry_at: float | None = None, title: str = c.title) -> None:
@@ -184,6 +204,7 @@ def _send_pending(store, indexer, client, categories, stop, progress, wait, pend
 
         show()
         accepted = False
+        free_granted = False
         try:
             if entry.indexer_url != indexer.url:
                 raise Refused("The Indexer changed. Search again before downloading this torrent.")
@@ -195,7 +216,11 @@ def _send_pending(store, indexer, client, categories, stop, progress, wait, pend
             limited = 0
             while True:
                 try:
-                    data = indexer.fetch_torrent(c, retry=False)
+                    if entry.free_download:
+                        data = indexer.free_download(c)
+                        free_granted = True
+                    else:
+                        data = indexer.fetch_torrent(c, retry=False)
                     break
                 except RateLimited as error:
                     delay = max(error.retry_after, LIMIT_WAITS[min(limited, len(LIMIT_WAITS) - 1)])
@@ -204,7 +229,7 @@ def _send_pending(store, indexer, client, categories, stop, progress, wait, pend
                     if wait(delay):
                         stop.set()
                         break
-            if stop.is_set():
+            if stop.is_set() and not free_granted:
                 store.download_outcome(entry.key, "queued")
                 report.stopped = True
                 break
@@ -238,19 +263,24 @@ def _send_pending(store, indexer, client, categories, stop, progress, wait, pend
             )
         except Refused as error:
             reason = indexer.redact(str(error))
-            store.download_outcome(entry.key, "refused", reason)
+            store.download_outcome(entry.key, "uncertain" if free_granted else "refused", reason)
             report.refused.append((c.title, reason))
         except Exception as error:
             reason = indexer.redact(str(error) or type(error).__name__)
             store.download_outcome(
                 entry.key,
-                "uncertain" if accepted or isinstance(error, UncertainSend) else "failed",
+                "uncertain"
+                if accepted or free_granted or isinstance(error, UncertainSend)
+                else "failed",
                 reason,
-                retry_safe=not accepted and not isinstance(error, UncertainSend),
+                retry_safe=not accepted
+                and not free_granted
+                and not isinstance(error, UncertainSend),
             )
             report.failed.append((c.title, reason))
             if isinstance(error, KeyRefused):
                 report.stopped = True
+                show()
                 break
         else:
             store.remove_downloads([entry.key])

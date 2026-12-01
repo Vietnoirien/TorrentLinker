@@ -231,6 +231,7 @@ class ProfileWorkspace:
                 self.data = saved
         except (OSError, ValueError):
             pass
+        self._adopt_history()
         self._code = ""
         self._code_until = 0.0
         self._pair: tuple[str, str] | None = None
@@ -295,7 +296,7 @@ class ProfileWorkspace:
                 if self.data.get("binding") == binding:
                     self.error = error.problem.value
                     if self.history and error.problem is not ProfileProblem.NO_KEY:
-                        self.history.record_failure(binding)
+                        self.history.record_failure(self._history_key())
             raise
         with self.lock:
             if self.data.get("binding") != binding:
@@ -312,7 +313,8 @@ class ProfileWorkspace:
             self.error = None
             self._save()
             if self.history:
-                self.history.record_api(binding, profile)
+                self._adopt_history()
+                self.history.record_api(self._history_key(), profile)
         self._update_avatar(binding, profile)
         return profile
 
@@ -402,13 +404,24 @@ class ProfileWorkspace:
             ]
             return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:12]
 
+    def _history_key(self) -> str:
+        account = (self.data.get("api") or {}).get("account_id")
+        if account and self.data.get("source"):
+            return f"{self.data['source']}#account/{account}"
+        return self.data.get("binding", "")
+
+    def _adopt_history(self) -> None:
+        binding = self.data.get("binding")
+        if self.history and binding and self.data.get("source") and self._history_key() != binding:
+            self.history.store.merge_profile_history(binding, self._history_key())
+
     def history_days(self) -> list[ProfileDay]:
         """The bound account's Profile history, oldest first; never another account's."""
         with self.lock:
             binding = self.data.get("binding")
             if not self.history or not binding:
                 return []
-            return self.history.days(binding)
+            return self.history.days(self._history_key())
 
     def state(self) -> dict[str, Any]:
         with self.lock:
@@ -604,10 +617,10 @@ class ProfileWorkspace:
             self.data.update(companion=body, received_at=self.clock())
             self._save()
             if self.history:
-                self.history.record_companion(self.data["binding"], body)
+                self.history.record_companion(self._history_key(), body)
                 balance = body["profile"]["balance"]
                 if ledger and balance is not None:
-                    self.history.record_ledger(self.data["binding"], balance, ledger)
+                    self.history.record_ledger(self._history_key(), balance, ledger)
             return {"accepted": True}
 
     def community_account(self) -> str:

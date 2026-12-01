@@ -14,7 +14,30 @@ const labels = () => ({
   failed: say("Failed", "Échec"),
   uncertain: say("Check client", "Vérifier le client"),
 });
+let forecastGeneration, forecastValue, forecastTime = 0;
+let forecastRenderKey = "";
+function updateQueueForecast() {
+  const key = JSON.stringify([generation, language, forecastValue, state.queueRows.map(r => [r.key, r.size, r.status, r.tracker, r.download_factor]), [...state.queueSelected]]);
+  if (key === forecastRenderKey) return;
+  forecastRenderKey = key;
+  renderCapacityForecast($("queue-forecast"), {...forecastValue, queue:state.queueRows,
+    selected:selectedQueue().filter(r=>r.status==="queued"), say});
+}
+async function refreshQueueForecast() {
+  const version = generation;
+  if (forecastGeneration === version && Date.now()-forecastTime < 60000) return;
+  if (forecastGeneration !== version) forecastValue = null;
+  forecastGeneration = version; forecastTime = Date.now();
+  try {
+    const result = await request("forecast");
+    if(version === generation) forecastValue = result;
+  } catch {
+    if(version === generation) forecastValue = null;
+  }
+  if(version === generation) updateQueueForecast();
+}
 function queueControls() {
+  updateQueueForecast();
   const rows = state.queueRows,
     selected = selectedQueue();
   $("start-queue").disabled =
@@ -29,6 +52,7 @@ function queueControls() {
     !!queueActive || !rows.some((r) => r.status === "sent");
 }
 async function loadQueue() {
+  void refreshQueueForecast();
   const value = await request("state");
   queueActive = value.active;
   showQueueCount(value.rows.length);
@@ -55,6 +79,25 @@ async function loadQueue() {
       [
         { label: "Torrent", name: true, render: (r) => r.title },
         { label: say("Size", "Taille"), render: (r) => bytes(r.size) },
+        { label: "Leech", render: (r) => {
+          const cell = element("span");
+          if (r.download_factor === 0 && !r.free_download) cell.textContent = "Freeleech";
+          else if (r.download_factor === 0.5) cell.textContent = "Silverleech";
+          if (r.tracker === "c411" && r.status === "queued") {
+            const label = element("label", say("Free DL", "DL gratuit"), "free-download-choice");
+            const toggle = document.createElement("input");
+            toggle.type = "checkbox"; toggle.setAttribute("role", "switch"); toggle.checked = r.free_download === true;
+            toggle.setAttribute("aria-label", label.textContent + " · " + r.title);
+            toggle.onchange = () => guard(async () => {
+              toggle.disabled = true;
+              try { await request("free-download", {key:r.key, enabled:toggle.checked}); }
+              catch (e) { toggle.checked = r.free_download === true; throw e; }
+              finally { toggle.disabled = false; await loadQueue(); }
+            });
+            label.prepend(toggle); cell.append(label);
+          }
+          return cell;
+        } },
         { label: "≈ Zen / " + say("d", "j"), render: (r) => num(r.zen) },
         { label: "≈ Note", render: (r) => num(r.note) },
         { label: say("Folder", "Dossier"), render: (r) => r.folder },
@@ -69,13 +112,9 @@ async function loadQueue() {
         },
         {
           label: say("Details", "Détails"),
-          render: (r) =>
-            r.status === "uncertain"
-              ? say(
-                  "Check the client before removing and queueing again.",
-                  "Vérifier le client avant de retirer et remettre en file.",
-                )
-              : r.reason,
+          render: (r) => TLToast.translate(r.reason) || (r.status === "uncertain"
+            ? say("Client acceptance is unconfirmed.", "La réception par le client reste à confirmer.")
+            : ""),
         },
         { label: "Client", render: (r) => r.client_name },
         {

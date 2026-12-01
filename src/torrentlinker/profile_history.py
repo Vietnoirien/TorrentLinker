@@ -3,8 +3,8 @@
 Each row keeps the day's last successful API values, the companion's last active
 seeds and seed time, and whether the day saw an API success, a companion snapshot
 or a failure. A failure never overwrites the day's good values. Days before any
-sync can be replayed from c411's Zen ledger; those never replace an API day. The account is the
-profile cache's binding, so changing the indexer or its key starts a new history.
+sync can be replayed from c411's Zen ledger. Verified account IDs keep history
+across API key changes. An unverified key has its own history.
 History never changes planning inputs.
 """
 

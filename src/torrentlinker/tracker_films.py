@@ -27,6 +27,7 @@ from typing import Any
 from guessit import guessit
 
 from torrentlinker import age_ratings
+from torrentlinker.film_names import volume_title
 from torrentlinker.media_ratings import AgeRatings
 from torrentlinker.media_tracker import TrackerRows, film_key, plain
 from torrentlinker.trackers import DEFAULT_TRACKER, valid_order
@@ -88,7 +89,7 @@ def film_id(tmdb: str, tkey: str, tracker: str, infohash: str) -> str:
 def parse_release(name: str) -> tuple[str, str]:
     """The title and year a release name says; the year is empty when it names none."""
     guessed = guessit(name, {"type": "movie"})
-    return str(guessed.get("title") or "").strip(), str(guessed.get("year") or "")
+    return volume_title(guessed, name), str(guessed.get("year") or "")
 
 
 def native_children(indexer, root: str, wanted, noun: str) -> list[int]:

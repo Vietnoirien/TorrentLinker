@@ -1,7 +1,7 @@
 "use strict";
 /* The Web player host. Browsing runs in the shared media/view.html frame. */
 const media = {kind: "video", view: "recent", selected: null, session: null, playerClient: "", queue: [], index: 0, shuffle: false, repeat: "off", ack: 0,
-  preview: null, playbackGeneration: 0, chat: false, scan: "", scanQuiet: false, browseContext: null};
+  preview: null, playbackGeneration: 0, chat: false, browseContext: null};
 const mediaTab = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
 const mediaChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("torrentlinker-media") : null;
 const mediaClaims = new Set();
@@ -385,23 +385,6 @@ async function mediaHeartbeat(fresh=false) {
   })();
   try {await mediaHeartbeatPending} finally {mediaHeartbeatPending=null}
 }
-async function mediaScan() {
-  const job = await api("media/scan", {client_id: mediaClient()}); media.scan = job.id; media.scanQuiet = true;
-}
-// New films and episodes appear on their own: a quiet rescan reloads only what changed.
-const MEDIA_AUTO_REFRESH = 60000;
-async function mediaAutoScan() {
-  if (state.view !== "media" || $("workspace").hidden || media.scan || !state.setup?.capabilities?.scan) return;
-  await mediaScan();
-}
-async function mediaPollScan() {
-  if (!media.scan) return;
-  const job = await api(`jobs/${encodeURIComponent(media.scan)}`);
-  if (!["queued", "running"].includes(job.status)) {
-    media.scan = ""; media.scanQuiet = false;
-    if (job.result?.changed) await loadMedia();
-  }
-}
 const MEDIA_CHAT_MIN = 320, MEDIA_SIDE_MIN = 480;
 function mediaChatWidth(width) {
   // The chat keeps its remembered width, leaving the media side its minimum.
@@ -537,5 +520,4 @@ $("media-video").addEventListener("playing", () => {
     if (next) guard(() => mediaChangeQuality({quality: next}));
   }, 2000);
 });
-setInterval(() => { guard(mediaHeartbeat); guard(mediaPollScan); }, 1000);
-setInterval(() => guard(mediaAutoScan), MEDIA_AUTO_REFRESH);
+setInterval(() => guard(mediaHeartbeat), 1000);

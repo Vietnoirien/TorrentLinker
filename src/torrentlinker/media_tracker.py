@@ -21,6 +21,7 @@ from typing import Any
 from guessit import guessit
 
 from torrentlinker import media_artwork
+from torrentlinker.film_names import volume_title
 from torrentlinker.trackers import DEFAULT_TRACKER, tracker, valid_order
 
 LATEST_PAGES = 20  # at most this many listing pages per refresh; known releases end it sooner
@@ -49,7 +50,7 @@ def _download_film_key(name: str) -> str:
         return ""
     parsed = guessit(name)
     if parsed.get("type") == "movie" and parsed.get("year") and parsed.get("title"):
-        return film_key(str(parsed["title"]), str(parsed["year"]))
+        return film_key(volume_title(parsed, name), str(parsed["year"]))
     return ""
 
 

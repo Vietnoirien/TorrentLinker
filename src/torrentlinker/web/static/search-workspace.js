@@ -31,6 +31,7 @@ function searchEnvironment() {
   );
 }
 // A hand-off to the search page (a Feeds torrent's details) waits for a frame that has not loaded yet.
+let searchQueueRevision = "";
 let searchLoaded = false, searchPendingDetail = null;
 function searchOpenDetail(row) {
   if (searchLoaded) searchFrame.contentWindow.postMessage({ type: "search-open-detail", row }, location.origin);
@@ -66,7 +67,16 @@ window.addEventListener("message", async (e) => {
       throw Error("The target client changed.");
     delete body._client;
     let value = { ok: true };
-    if (m.path === "preferences") {
+    if (m.path === "forecast" && document.documentElement.dataset.members === "true") {
+      const query = "?client_id=" + encodeURIComponent(state.clientId);
+      const [storage, review] = await Promise.all([
+        api("requests/storage-options" + query), api("requests/review" + query)
+      ]);
+      const reservations = review.margin.reservations || [];
+      const covered = new Set(reservations.flatMap(r => r.request_ids));
+      value = {storage, margin:review.margin, reservations,
+        missing:review.requests.filter(r => r.state === "pending" && !covered.has(r.id)).length};
+    } else if (m.path === "preferences") {
       value = {};
       for (const key of ["tl-search-density", "tl-search-posters"]) {
         if (typeof body[key] === "string") localStorage.setItem(key, body[key]);
@@ -88,6 +98,13 @@ window.addEventListener("message", async (e) => {
           encodeURIComponent(state.clientId),
         body,
       );
+    if (m.path === "state" && state.view === "queue") {
+      const queued = JSON.stringify([state.clientId, value.rows.filter(r => r.status === "queued").map(r => r.key)]);
+      if (queued !== searchQueueRevision) {
+        searchQueueRevision = queued;
+        guard(loadZenPlan);
+      }
+    }
     if (m.path === "job" && value.job) locallyTrackedJobs.add(value.job);
     searchFrame.contentWindow?.postMessage(
       { type: "search-response", id: m.id, value },

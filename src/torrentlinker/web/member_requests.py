@@ -339,6 +339,20 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                     pass
             row["artwork_url"] = (row.get("catalogue") or {}).get("artwork_url", "")
             row["releases"] = [compare_release(r, profile) for r in row["releases"]]
+        from torrentlinker.download_queue import entries
+
+        queued = [
+            {
+                "hash": e.candidate.infohash,
+                "key": e.key,
+                "size": e.candidate.size,
+                "tracker": e.candidate.tracker or "c411",
+                "status": e.status,
+                "download_factor": e.download_factor,
+            }
+            for e in entries(media.setup(client).store)
+            if e.status == "queued"
+        ]
         reserved = reservations(rows)
         margin = approval.margin(sum(r["size"] for r in reserved if r["tracker"] == "c411"), client)
         downloading = {r["hash"] for r in margin.get("transfers", []) if r["client_id"] == client}
@@ -348,6 +362,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
         margin["reservations"] = reserved
         return {
             "requests": rows,
+            "queue": queued,
             "members": requests.review_members(),
             "margin": margin,
         }

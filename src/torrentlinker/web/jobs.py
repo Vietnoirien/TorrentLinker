@@ -218,6 +218,31 @@ class Jobs:
                 (*values.values(), identifier),
             )
 
+    @staticmethod
+    def _queue_outcome(job: dict, result: dict | None) -> None:
+        """Prefer the final receipts over the last progress event, including for old jobs."""
+        if job["status"] != "completed" or job["kind"] not in ("search-send-queue", "send-queue"):
+            return
+        if not isinstance(result, dict) or "attempted_count" not in result:
+            return
+        rows = result.get("rows") or []
+        failures = len(result.get("failed") or [])
+        refusals = len(result.get("refused") or [])
+        job["progress"] = {
+            "done": result["attempted_count"],
+            "total": result["selected_count"],
+            "added": result["added"],
+            "failed": failures,
+            "refused": refusals,
+        }
+        if failures or refusals:
+            job["status"] = "partial" if result["added"] else "failed"
+            first = next((row for row in rows if row.get("reason")), None)
+            if first:
+                from torrentlinker.torrent_management import safe_error
+
+                job["error"] = safe_error(ValueError(first["reason"]))
+
     def get(self, identifier: str) -> dict[str, Any]:
         with self.lock:
             row = self.db.execute("SELECT * FROM jobs WHERE id=?", (identifier,)).fetchone()
@@ -226,6 +251,7 @@ class Jobs:
         result = dict(row)
         for key in ("progress", "result", "subject"):
             result[key] = json.loads(result[key])
+        self._queue_outcome(result, result["result"])
         return result
 
     def diagnostic_rows(self) -> list[dict[str, Any]]:
@@ -239,8 +265,10 @@ class Jobs:
     def list(self) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute(
-                "SELECT id,kind,status,created,progress,error,client_id,lane,subject "
-                "FROM jobs WHERE status IN ('queued','running') OR id IN "
+                "SELECT id,kind,status,created,progress,error,client_id,lane,subject, "
+                "CASE WHEN kind IN ('search-send-queue','send-queue') AND status='completed' "
+                "THEN result END AS queue_result FROM jobs "
+                "WHERE status IN ('queued','running') OR id IN "
                 "(SELECT id FROM jobs WHERE status NOT IN ('queued','running') "
                 "ORDER BY created DESC LIMIT 100) ORDER BY created DESC"
             ).fetchall()
@@ -250,6 +278,9 @@ class Jobs:
         ]
         lanes: dict[str, list[dict]] = {}
         for row in reversed(result):
+            saved = row.pop("queue_result")
+            if saved:
+                self._queue_outcome(row, json.loads(saved))
             if row["status"] not in {"running", "queued"}:
                 continue
             ahead = lanes.setdefault(row["lane"], [])

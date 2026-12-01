@@ -193,6 +193,8 @@ class BundledView(QWidget):
                         for name in (
                             "base.css",
                             "profile-cards.css",
+                            "capacity-forecast.js",
+                            "capacity-forecast.css",
                             "toast.js",
                             "toast.css",
                             "info.js",

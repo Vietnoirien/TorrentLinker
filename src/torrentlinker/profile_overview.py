@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from typing import Any, TypeGuard
 
 from torrentlinker.domain import Torrent
+from torrentlinker.profile import account_margin
 from torrentlinker.profile_history import ProfileDay, active_seeds
 from torrentlinker.seeding import combined_seeding, indexer_torrents
 from torrentlinker.torrent_management import safe_error
@@ -52,6 +53,7 @@ def header(state: dict[str, Any]) -> dict[str, Any]:
             "allowed": api.get("download_allowed") if api else None,
             "reason": api.get("blocked_reason"),
         },
+        "silverleech": api.get("silverleech") is True,
         "freeleech": {
             "active": bool(api.get("freeleech")),
             "sources": list(api.get("freeleech_sources") or []),
@@ -285,6 +287,7 @@ def overview(
             "spent": api.get("total_spent"),
         },
         "transfers": transfers(api),
+        "account_margin": account_margin(state),
         "companion": {
             "active_seeds": active_seeds(companion),
             "validated_uploads": details.get("validatedUploadsCount"),

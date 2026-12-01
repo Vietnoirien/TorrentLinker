@@ -18,8 +18,10 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from torrentlinker.community_schedule import (
     AUTOMATION,
@@ -188,7 +190,7 @@ class CommunityActions:
                 (account, today_start),
             ).fetchall()
         )
-        return {
+        quotas = {
             kind: {
                 "local_used": counts.get(kind, 0),
                 "site_used": snapshot.get("rules", {}).get(kind, {}).get("today"),
@@ -196,6 +198,15 @@ class CommunityActions:
             }
             for kind in KINDS
         }
+
+        awards = snapshot.get("rules", {}).get("chat", {}).get("awards")
+        if (
+            awards
+            and awards["day"]
+            == datetime.fromtimestamp(today_start, ZoneInfo("Europe/Paris")).date().isoformat()
+        ):
+            quotas["chat"]["awards"] = awards
+        return quotas
 
     def state(self, account: str) -> dict[str, Any]:
         with self._db() as db:
@@ -440,6 +451,17 @@ class CommunityActions:
                 "limit": bounded(rule.get("limit"), 0, 5),
                 "cooldown": bounded(rule.get("cooldown"), 0, 86400),
                 "locked": rule.get("locked") is not False,
+            }
+        awards = rules["chat"].get("awards")
+        if awards is not None:
+            if not isinstance(awards, dict) or not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}", str(awards.get("day", ""))
+            ):
+                raise ValueError("Invalid chat award day.")
+            clean_rules["chat"]["awards"] = {
+                "day": awards["day"],
+                "xp": bounded(awards.get("xp"), 0, 1000000),
+                "count": bounded(awards.get("count"), 0, 1000000),
             }
         channels = data["channels"]
         candidates = data["candidates"]

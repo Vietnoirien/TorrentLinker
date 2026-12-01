@@ -23,6 +23,7 @@ from guessit import guessit
 from torrentlinker import media_artwork, media_tracks
 from torrentlinker.accounts import OWNER, OWNER_ACTOR, Actor, Permission
 from torrentlinker.domain import ContentKind
+from torrentlinker.film_names import VOLUME, volume_title
 from torrentlinker.tracker_films import TrackerFilms
 from torrentlinker.tracker_series import TrackerSeries
 
@@ -63,6 +64,11 @@ ANIME_MARK = re.compile(
 ANIME_FOLDERS = {"anime", "animes", "animé", "animés", "japanimation", "manga", "mangas"}
 
 
+def _unfinished_path(path: Path, unfinished: set[Path]) -> bool:
+    """An incomplete file or a folder with an unknown torrent layout blocks playback."""
+    return path in unfinished or any(parent in unfinished for parent in path.parents)
+
+
 def anime_episode(path: Path) -> tuple[int, bool] | None:
     """The episode number of an anime-style file name, and whether it is an OAV."""
     found = ANIME_MARK.search(path.stem)
@@ -96,7 +102,7 @@ def is_anime(body, path) -> bool:
 
 def film_title(guessed, path: Path) -> str:
     """`Star Wars Episode 4 – A New Hope` for a film the guesser split into parts."""
-    title = str(guessed.get("title") or "")
+    title = volume_title(guessed, path.name)
     number, subtitle = guessed.get("episode"), guessed.get("alternative_title")
     if title and isinstance(number, int):
         title += f" Episode {number}"
@@ -195,7 +201,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         self._rows: dict[tuple, tuple[float, list[dict]]] = {}
         self._setups: dict[str, tuple[float, Any]] = {}
         self.previews: dict[str, dict[str, Any]] = {}
-        self.observations: dict[str, tuple[object, set[str]]] = {}
+        self.observations: dict[str, tuple[object, tuple, set[Path]]] = {}
         self.unfinished_files: dict[str, dict[str, dict[str, int]]] = {}
         with self.db:
             self.db.executescript("""
@@ -230,6 +236,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         self.create_films()
         self.create_series()
         self.index_items()
+        self._restore_indexed_library_facts()
 
     # What a listing narrows by, read out of each item's body so SQLite can index it. The
     # value is computed on read (VIRTUAL), so nothing is stored twice and no write path has
@@ -364,13 +371,18 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         """Drop the kept copies, for when Settings changes under us."""
         self._setups.clear()
 
-    def checked_path(self, client_id: str, value: str, folder: str) -> Path:
+    def _registered_path(self, client_id: str, value: str, folder: str) -> tuple[Path, Path]:
         setup = self.setup(client_id)
         roots = [f.path.absolute() for f in setup.settings.library_folders]
         base = Path(folder).absolute()
         path = Path(value).absolute()
         if base not in roots or not path.is_relative_to(base):
             raise ValueError("This media folder is no longer registered.")
+        return path, base
+
+    def checked_path(self, client_id: str, value: str, folder: str) -> Path:
+        path, base = self._registered_path(client_id, value, folder)
+        setup = self.setup(client_id)
         # Reject links in every ancestor, including an in-root symlink to another file.
         for ancestor in (path, *path.parents):
             if ancestor.is_symlink():
@@ -501,7 +513,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         if not path.is_file() or path.stat().st_size != row["size"] or row["size"] <= 0:
             raise ValueError("This file is missing or has changed. Refresh the media library.")
         unfinished = self.incomplete_paths(client_id) if incomplete is None else incomplete
-        if any(path.is_relative_to(p) for p in unfinished):
+        if _unfinished_path(path, unfinished):
             raise UnfinishedMedia("This file is still downloading or awaiting Verification.")
         return path
 
@@ -519,31 +531,39 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         """
         target = self.agent.for_client(client_id)
         observed = target.observed
+        settings = target.setup.settings
+        roots = tuple(Path(folder.path.absolute()) for folder in settings.library_folders)
+        mappings = tuple((m.local, m.qbit) for m in settings.path_mappings)
+        scope = (roots, mappings)
         cached = self.observations.get(client_id)
-        if cached is not None and cached[0] is observed:
-            return cached[1]
+        if cached is not None and cached[0] is observed and cached[1] == scope:
+            return cached[2]
         from torrentlinker.paths import PathMapper
 
-        mapper = PathMapper(target.setup.settings.path_mappings)
+        mapper = PathMapper(settings.path_mappings)
         paths = set()
         known = self.unfinished_files.get(client_id, {})
         kept: dict[str, dict[str, int]] = {}
         for torrent in observed:
             if torrent.progress >= 1 and "checking" not in torrent.state.lower():
                 continue
-            save_path = Path(mapper.to_local(str(torrent.save_path)))
+            save_path = Path(mapper.to_local(str(torrent.save_path))).absolute()
+            if not any(
+                root.is_relative_to(save_path) or save_path.is_relative_to(root) for root in roots
+            ):
+                continue
             # The refresh every fifteen seconds lists torrents without their files; an unfinished
             # one's list is asked once and kept while it downloads, so its save folder (often a
             # whole Library Folder) is not taken for it.
             files = torrent.files or known.get(torrent.hash) or self._torrent_files(target, torrent)
             if files:
                 kept[torrent.hash] = files
-                paths.update(str((save_path / p).absolute()) for p in files)
+                paths.update((save_path / p).absolute() for p in files)
             else:
                 # An incomplete torrent without its file list cannot establish safe children.
-                paths.add(str(save_path.absolute()))
+                paths.add(save_path.absolute())
         self.unfinished_files[client_id] = kept
-        self.observations[client_id] = (observed, paths)
+        self.observations[client_id] = (observed, scope, paths)
         return paths
 
     @staticmethod
@@ -585,6 +605,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         body["content_id"] = new_id
                     if body.get("series") and (named := series_folder(there)):
                         body["series"], body["series_from_folder"] = named, True
+                    self._fill_indexed_library_facts(body)
                     self.db.execute(
                         "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)",
                         (new_id, row["client"], str(there), folder, row["size"],
@@ -628,6 +649,76 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     (json.dumps(swapped), row["id"]),
                 )
 
+    def _restore_indexed_library_facts(self):
+        """Apply the move-time lookup once to videos already present before this update."""
+        key = "migration-library-index-facts-v2"
+        with self.lock, self.db:
+            if not self.db.execute(
+                "INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,)
+            ).rowcount:
+                return
+            rows = self.db.execute(
+                "SELECT client, id, body FROM media_items WHERE c_kind='video'"
+            ).fetchall()
+            for row in rows:
+                body = json.loads(row["body"])
+                before = body.copy()
+                self._fill_indexed_library_facts(body)
+                if body != before:
+                    self.db.execute(
+                        "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                        (json.dumps(body), row["client"], row["id"]),
+                    )
+
+    def _fill_indexed_library_facts(self, body):
+        """Fill gaps from the local tracker index as soon as a video enters the library."""
+        from torrentlinker.media_tracker import film_key
+
+        if body.get("kind") != "video" or (
+            body.get("description") and (body.get("remote_artwork") or body.get("artwork"))
+        ):
+            return
+        series = body.get("series")
+        title = series or body.get("title")
+        if not title:
+            return
+        if not series:
+            year = body.get("year")
+            if year:
+                release = str(body.get("release") or "")
+                if body.get("identity_source") == "filename" and VOLUME.search(release):
+                    guessed = guessit(release, {"type": "movie"})
+                    if guessed.get("volume") and str(guessed.get("year")) == str(year):
+                        if self._plain(title) == self._plain(guessed.get("title")):
+                            title = body["title"] = volume_title(guessed, release)
+                keys = [film_key(title, year)]
+                if match := VOLUME.search(title):
+                    alias = "Volume" if match[1].lower() == "vol" else "Vol"
+                    keys.append(
+                        film_key(title[: match.start(1)] + alias + title[match.end(1) :], year)
+                    )
+                facts = self._film_facts(keys)
+                if facts:
+                    self._library_fill(body, facts)
+            return
+        # An episode's release year need not be the series premiere year. Look up all
+        # indexed years for the exact series name and leave remakes to release matching.
+        prefix = film_key(title, "")[:-3]
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT original_title, title, year, overview, genres, poster FROM series_c411"
+                " WHERE tkey >= ? AND tkey < ? ORDER BY fetched DESC",
+                (prefix, prefix + "\uffff"),
+            ).fetchall()
+        identities = {(self._plain(r["original_title"] or r["title"]), r["year"]) for r in rows}
+        if len(identities) != 1:
+            return
+        for row in rows:
+            if row["overview"] or row["poster"]:
+                # Preserve the episode title and the series folder's display name.
+                self._library_fill(body, {**dict(row), "title": ""})
+                break
+
     def _read_new(self, new: Path) -> int:
         """Read the videos at `new` alone, for each client whose Library Folders hold it."""
         with self.lock:
@@ -644,6 +735,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     continue
                 stat = path.stat()
                 body = self.inspect(path, extension, client_id, folder)
+                self._fill_indexed_library_facts(body)
                 body["missing"], body["incomplete"] = False, False
                 with self.lock, self.db:
                     self.db.execute(
@@ -729,7 +821,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
     def _scan(self, client_id, setup, stop, progress):
         found, errors = [], []
-        incomplete: set[str] = set()
+        incomplete: set[Path] = set()
         target = self.agent.for_client(client_id)
         observed = target.observed
         if setup.configured:
@@ -849,10 +941,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                                 body["remote_artwork"] = source.get("image_url") or ""
                                 facts = source.get("facts") or {}
                                 body["year"] = str(facts.get("releaseDate") or body["year"])[:4]
+                        self._fill_indexed_library_facts(body)
                         body["sidecar_signature"] = sidecar_signature
-                        body["incomplete"] = partial_name or any(
-                            path.is_relative_to(p) for p in incomplete
-                        )
+                        body["incomplete"] = partial_name or _unfinished_path(path, incomplete)
                         body["missing"] = False
                         added = previous["added"] if previous else time.time()
                         folder_rows.append(
@@ -985,7 +1076,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         words = [w for w in re.findall(r"[A-Za-z0-9]+", wanted) if len(w) > 1][:6]
         for row in setup.store.catalogue_titled(words):
             guessed = guessit(row.title)
-            if self._plain(guessed.get("title") or "") != wanted:
+            if self._plain(volume_title(guessed, row.title)) != wanted:
                 continue
             # A complete-series pack ("…INTEGRALE…") has no episode marker, so series accept
             # any release of that title; films still refuse episodes.
@@ -1079,7 +1170,10 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 self._unstain(client_id, row["id"], body, found[2] if found else "")
             if body.get("kind") != "video" or body.get("release_details"):
                 continue
-            if body.get("description") and body.get("identity_source") != "filename":
+            if body.get("description") and body.get("identity_source") not in {
+                "filename",
+                "film index",
+            }:
                 continue  # local or verified metadata already describes it
             series = bool(body.get("series"))
             title = (body["series"] if series else body["title"]).strip()
@@ -1617,6 +1711,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         anime=None,
         oav=None,
         actor=OWNER_ACTOR,
+        indexed=False,
         **unused,
     ):
         setup = self.setup(client_id)
@@ -1756,11 +1851,23 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         # Which files are still downloading, walked once for this page instead of once per row
         # it shows and once per alternative it tries (incomplete_paths).
         unfinished = self.incomplete_paths(client_id)
+
+        def page_row(identifier):
+            record = by_id[identifier]
+            if not indexed or availability:
+                return self.row(record, incomplete=unfinished, **who)
+            item = self.row(record, check=False, **who)
+            if _unfinished_path(Path(record["path"]), unfinished):
+                item.update(
+                    available=False, availability="unfinished", reason="File is unfinished."
+                )
+            return item
+
         for row in rows[offset : offset + limit]:
-            checked = self.row(by_id[row["id"]], incomplete=unfinished, **who)
+            checked = page_row(row["id"])
             if not checked["available"] and row["kind"] == "video" and not availability:
                 for alternative in releases_by_content[row["content_id"]][:200]:
-                    candidate = self.row(by_id[alternative], incomplete=unfinished, **who)
+                    candidate = page_row(alternative)
                     if candidate["available"]:
                         checked = candidate
                         break
@@ -1944,7 +2051,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         rows = []
 
         def add(key, title, **filters):
-            page = self.listing(client_id, kind=kind, limit=limit, actor=actor, **filters)
+            page = self.listing(
+                client_id, indexed=True, kind=kind, limit=limit, actor=actor, **filters
+            )
             if page["rows"]:
                 rows.append(
                     {
@@ -1957,7 +2066,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 )
 
         def genre_rows(view, least=3, **extra):
-            page = self.listing(client_id, kind=kind, view=view, limit=200, actor=actor, **extra)
+            page = self.listing(
+                client_id, indexed=True, kind=kind, view=view, limit=200, actor=actor, **extra
+            )
             counts: dict[str, int] = {}
             while True:
                 for row in page["rows"]:
@@ -1967,6 +2078,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     break
                 page = self.listing(
                     client_id,
+                    indexed=True,
                     kind=kind,
                     view=view,
                     limit=200,
@@ -2054,9 +2166,10 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         releases_offset=0,
         limit=200,
         actor=OWNER_ACTOR,
+        indexed=False,
     ):
         who = {"account": actor.account, "viewer": actor.viewer}
-        item = self.row(self.record(client_id, identifier), **who)
+        item = self.row(self.record(client_id, identifier), check=not indexed, **who)
         sees = self.visibility(client_id, actor)
         with self.lock:
             records = self.db.execute(
@@ -2134,8 +2247,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             image = self.remote_poster(client_id, row)
             if not image:
                 return None
-        self.checked_path(client_id, row["path"], row["folder"])
         if image.startswith("asset:"):
+            self._registered_path(client_id, row["path"], row["folder"])
             key = image[6:]
             if not re.fullmatch(r"[a-f0-9]{64}\.(png|webp)", key):
                 raise ValueError("Artwork unavailable.")
@@ -2143,6 +2256,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             if path.is_symlink() or not path.is_file():
                 raise ValueError("Artwork unavailable.")
             return path
+        self.checked_path(client_id, row["path"], row["folder"])
         checked = self.checked_path(client_id, image, row["folder"])
         if checked.stat().st_size > 8 * 1024 * 1024:
             raise ValueError("Artwork is unavailable.")
@@ -2159,7 +2273,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         """The cached poster of a row known only remotely, downloaded once ("" without one)."""
         if not json.loads(row["body"]).get("remote_artwork"):
             return ""
-        self.checked_path(client_id, row["path"], row["folder"])
+        self._registered_path(client_id, row["path"], row["folder"])
         with media_artwork.download_lock(f"{client_id}|{row['id']}"):
             body = json.loads(self.record(client_id, row["id"])["body"])
             remote = body.get("remote_artwork")
