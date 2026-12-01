@@ -1533,12 +1533,12 @@ def test_collection_feature_keeps_its_name_and_an_episode_keeps_its_number(world
     season.mkdir(parents=True)
     episode = season / "Example.Show.S01E01.mkv"
     feature = pack / "Example.Show.2008.BluRay.mkv"
-    for video in (episode, feature):
+    for video in (episode, season / "Example.Show.S01E02.mkv", feature):
         video.write_bytes(b"v" * 100)
     from torrentlinker.library_items import one
 
     item = one(pack, {}, {}, True)
-    item.kind = "series"
+    assert item.kind == "series"
     plan = world.board.plan_item(item, str(world.series))
     assert not plan["error"]
     moves = {Path(r["from"]): Path(r["to"]) for r in plan["renames"]}

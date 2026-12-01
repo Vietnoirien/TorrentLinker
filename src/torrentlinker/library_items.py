@@ -227,6 +227,16 @@ def kind_of(path: str, videos: list[tuple[str, int]], series_folder: bool = Fals
     numbered = (len(main) > 1 or bool(main and EPISODE.search(Path(main[0][0]).stem))) and all(
         episode_number(p) is not None for p, _ in main
     )
+    # A season collection may start with a feature film. Independent episode names
+    # are stronger series evidence than the alphabetically first video's type.
+    if (
+        len(main) >= 3
+        and sum(
+            bool(re.search(r"(?:^|[ ._-])S\d{1,2}E\d{1,3}", Path(p).stem, re.I)) for p, _ in main
+        )
+        > len(main) // 2
+    ):
+        return "series"
     episode = guessed.get("type") == "episode" and (marked or series_folder)
     # An OAV is a special of its series, even alone and read by guessit as a film.
     special = any(

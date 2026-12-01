@@ -92,7 +92,7 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
     numbered_pack = series and prefix and named_season
     if spelled:
         season, episode = int(spelled.group(1)), int(spelled.group(2))
-    elif numbered_pack:
+    elif series and named_season and prefix:
         season, episode = int(named_season[1]), int(prefix[1])
     else:
         season = first(body.get("season"), guessed.get("season"), 1)
