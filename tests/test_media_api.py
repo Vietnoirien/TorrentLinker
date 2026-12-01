@@ -772,6 +772,37 @@ def test_ranger_rename_recovers_numbered_episode_and_reopens_existing_index(tmp_
     check()
     with media.db:
         media.db.execute("UPDATE media_items SET body=?", (json.dumps(body),))
-        media.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v4'")
+        media.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v5'")
     media._restore_indexed_library_facts()
     check()
+
+
+@pytest.mark.parametrize(
+    ("release", "organized", "numbers"),
+    [
+        ("Loki.S01E06v2.FiNAL.MULTi.mkv", "Loki/Saison 01/Loki S01E06.mkv", [6]),
+        (
+            "The.Simpsons.S28E12E13.CUSTOM.MULTi.mkv",
+            "The Simpsons/Saison 28/The Simpsons S28E12E13.mkv",
+            [12, 13],
+        ),
+    ],
+)
+def test_version_and_double_episode_survive_arrival_scan_and_ranger(
+    tmp_path, release, organized, numbers
+):
+    from torrentlinker.media import is_episode
+
+    app, root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    path = root / release
+    path.touch()
+    assert is_episode(path)
+    body = media.inspect(path, ".mkv", "default", str(root))
+    assert body["series"] and body["episode"] == numbers[0]
+    assert body.get("episode_numbers", [body["episode"]]) == numbers
+    legacy = dict(kind="video", identity_source="filename", series="", release=release)
+    media._follow_episode(legacy, root / organized)
+    assert legacy["series"] == organized.split("/")[0]
+    assert legacy["episode"] == numbers[0]
+    assert legacy.get("episode_numbers", [legacy["episode"]]) == numbers

@@ -75,9 +75,23 @@ def anime_episode(path: Path) -> tuple[int, bool] | None:
     return (int(found["number"]), bool(found["oav"])) if found else None
 
 
+# Ranger retains consecutive episode numbers; release names may also carry a revision.
+NUMBERED_EPISODES = re.compile(
+    r"(?i)(?<![a-z0-9])S(\d{1,2})((?:E\d{1,3})+)(?:v\d+)?(?![a-z0-9])"
+)
+
+
+def numbered_episodes(path: Path) -> tuple[int, list[int]] | None:
+    match = NUMBERED_EPISODES.search(path.stem)
+    if not match:
+        return None
+    return int(match[1]), [int(n) for n in re.findall(r"\d+", match[2])]
+
+
 def is_episode(path: Path) -> bool:
     return bool(
-        EPISODE_MARK.search(path.name)
+        NUMBERED_EPISODES.search(path.stem)
+        or EPISODE_MARK.search(path.name)
         or SEASON_FOLDER.search(path.parent.name)
         or anime_episode(path)
     )
@@ -671,13 +685,16 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             named = body["series"]
         if body.get("series"):
             body["series"], body["series_from_folder"] = named, True
-        match = re.search(r"(?i)(?<![a-z0-9])S(\d{1,2})E(\d{1,3})(?![a-z0-9])", path.stem)
-        if not match or body.get("identity_source") != "filename":
+        numbers = numbered_episodes(path)
+        if not numbers or body.get("identity_source") != "filename":
             return
+        season, episodes = numbers
         was_episode = bool(body.get("series"))
-        body.update(
-            series=named, series_from_folder=True, season=int(match[1]), episode=int(match[2])
-        )
+        body.update(series=named, series_from_folder=True, season=season, episode=episodes[0])
+        if len(episodes) > 1:
+            body["episode_numbers"] = episodes
+        else:
+            body.pop("episode_numbers", None)
         if not was_episode:
             body["title"] = named
             # A bare number followed by the episode title is common in season packs.
@@ -687,7 +704,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
     def _restore_indexed_library_facts(self):
         """Apply the move-time lookup once to videos already present before this update."""
-        key = "migration-library-index-facts-v4"
+        key = "migration-library-index-facts-v5"
         with self.lock, self.db:
             if not self.db.execute(
                 "INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,)
@@ -1577,6 +1594,12 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     season=season if isinstance(season, int) and season < 100 else None,
                     episode=episode if isinstance(episode, int) else None,
                 )
+                numbers = numbered_episodes(path)
+                if numbers:
+                    body["season"], episodes = numbers
+                    body["episode"] = episodes[0]
+                    if len(episodes) > 1:
+                        body["episode_numbers"] = episodes
                 body["series"] = body["title"]
                 body["episode_title"] = str(guessed.get("episode_title") or "")
                 if named := series_folder(path):

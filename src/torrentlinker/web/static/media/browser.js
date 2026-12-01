@@ -151,7 +151,7 @@ async function mediaRenderEpisodes(row) {
       if (season !== undefined && episode.season !== season) return;
       const preview = mediaCanPreview(episode);
       const card = button("", () => preview ? mediaPreview(episode.id) : mediaStart(episodes.map(e => e.id), index), "media-episode-card");
-      const number = episode.episode ?? null;
+      const number = episode.episode_numbers?.join(" + ") || (episode.episode ?? null);
       const name = episode.episode_title ? `${number !== null ? `${number}. ` : ""}${episode.episode_title}` : number !== null ? say(`Episode ${number}`, `Épisode ${number}`) : episode.release || episode.title;
       const facts = [episode.duration ? mediaTime(episode.duration) : "", episode.watched ? say("watched", "vu") : episode.position ? say(`resume at ${mediaTime(episode.position)}`, `reprendre à ${mediaTime(episode.position)}`) : "", episode.available === false ? say("unavailable", "indisponible") : ""].filter(Boolean).join(" · ");
       const still = mediaArt({...row, title: name}, "media-episode-still");
