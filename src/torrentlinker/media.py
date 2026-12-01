@@ -770,7 +770,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 with self.lock:
                     matches = [
                         self.db.execute(
-                            "SELECT original_title, title, year, overview, genres, poster FROM series_c411"
+                            "SELECT original_title, title, year, overview, genres, poster"
+                            " FROM series_c411"
                             " WHERE tkey >= ? AND tkey < ? ORDER BY fetched DESC",
                             (key, key + "\uffff"),
                         ).fetchall()
