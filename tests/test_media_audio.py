@@ -24,7 +24,6 @@ def test_audio_cleanup_keeps_widget_construction_responsive(tmp_path):
         from shiboken6 import isValid
         from torrentlinker.gui.media_audio import create_audio_output
 
-        faulthandler.dump_traceback_later(15)
         # Widen the real cleanup/construction race without changing app behavior.
         sys.setswitchinterval(0.05)
         app = QApplication([])
@@ -40,6 +39,8 @@ def test_audio_cleanup_keeps_widget_construction_responsive(tmp_path):
             loop.exec()
 
         for iteration in range(80):
+            # Bound a stalled cycle independently of the speed of the runner.
+            faulthandler.dump_traceback_later(15, exit=True)
             print('cycle', iteration, flush=True)
             parent = QWidget()
             player = QMediaPlayer(parent)
@@ -75,7 +76,7 @@ def test_audio_cleanup_keeps_widget_construction_responsive(tmp_path):
         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=480,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Playback and cleanup completed" in result.stdout

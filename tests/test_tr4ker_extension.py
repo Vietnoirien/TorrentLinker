@@ -13,7 +13,8 @@ import pytest
 
 from tests.test_tr4ker_companion import ME, SECRETS, STATS
 
-pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="needs Node")
 MODULE = Path(__file__).parent.parent / "src/torrentlinker/companion_extension/tr4ker.js"
 
 DRIVER = """
@@ -46,7 +47,7 @@ console.log(JSON.stringify({ out, seen: seen.map((s) => [s.path, s.init]) }));
 def run(routes, options=None, **extra):
     script = DRIVER % {"module": json.dumps(MODULE.as_uri())}
     result = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
+        [NODE, "--input-type=module", "-e", script],
         env={
             "INPUT": json.dumps({"routes": routes, "options": options or {}, **extra}),
             "PATH": "/usr/bin:/bin",
@@ -177,7 +178,7 @@ console.log(JSON.stringify({ out: await readTr4kerPages(input.commands), seen })
 def read(commands, **extra):
     script = READ_DRIVER % {"module": json.dumps(MODULE.as_uri())}
     result = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
+        [NODE, "--input-type=module", "-e", script],
         env={"INPUT": json.dumps({"commands": commands, **extra}), "PATH": "/usr/bin:/bin"},
         capture_output=True, text=True, timeout=60, check=True,
     )  # fmt: skip
