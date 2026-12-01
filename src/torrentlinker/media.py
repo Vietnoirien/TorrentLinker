@@ -110,8 +110,14 @@ def film_title(guessed, path: Path) -> str:
     number, subtitle = guessed.get("episode"), guessed.get("alternative_title")
     if title and isinstance(number, int):
         title += f" Episode {number}"
-    if title and subtitle and not RELEASE_AUDIO_SUFFIX.fullmatch(str(subtitle)):
-        title += f" – {subtitle}"
+    if title and subtitle:
+        year = str(guessed.get("year") or "")
+        after_year = path.stem.partition(year)[2] if year else ""
+        audio_flags = RELEASE_AUDIO_SUFFIX.fullmatch(str(subtitle)) and re.match(
+            r"[ ._()-]+multi\b", after_year.replace("_", " "), re.I
+        )
+        if not audio_flags:
+            title += f" – {subtitle}"
     if title:
         from torrentlinker.library_items import bracketed
 

@@ -722,6 +722,13 @@ def test_audio_flags_do_not_hide_an_indexed_film(films):
     release = "Ant-Man.and.the.Wasp.Quantumania.2023.MULTi.AD.1080p.DSNP.WEB.H264-BYOR.mkv"
     assert film_title(guessit(release, {"type": "movie"}), Path(release)) == title
     assert (
+        film_title(
+            {"title": "Film", "alternative_title": "Multi", "year": 2023},
+            Path("Film.Multi.2023.mkv"),
+        )
+        == "Film – Multi"
+    )
+    assert (
         film_title({"title": "Film", "alternative_title": "A New Hope"}, Path("Film.mkv"))
         == "Film – A New Hope"
     )
