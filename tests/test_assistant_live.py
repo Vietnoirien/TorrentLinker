@@ -561,7 +561,16 @@ def test_live_category_presentation(controlled, case):
         for word in case["required"]
         if not any(variant.casefold() in normalized for variant in word.split("|"))
     ]
-    unsupported = [word for word in case["forbidden"] if word.casefold() in normalized]
+    # Acronyms such as PLA denote materials. « Emplacements » describes cable slots.
+    unsupported = [
+        word
+        for word in case["forbidden"]
+        if (
+            re.search(rf"\b{re.escape(word.casefold())}\b", normalized)
+            if word.isalpha() and word.isupper()
+            else word.casefold() in normalized
+        )
+    ]
     invalid_tags = []
     stack = []
     for tag in re.findall(r"\[[^\]]+\]", presentation):
