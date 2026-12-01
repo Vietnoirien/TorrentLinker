@@ -1138,6 +1138,21 @@ class Assistant:
                     self.agent.access.grant(actor)
                     budget = input_budget(provider, tools, output_tokens)
                     if message_size(messages) > budget:
+                        # Keep a complete, small native tool exchange so a chat model
+                        # can finish the operation after its older context is summarised.
+                        tail = []
+                        if (
+                            provider.kind in {"ollama", "compatible"}
+                            and messages[-1].get("role") == "tool"
+                        ):
+                            idx = len(messages) - 1
+                            while idx and messages[idx].get("role") == "tool":
+                                idx -= 1
+                            if (
+                                messages[idx].get("tool_calls")
+                                and message_size(messages[idx:]) <= budget // 4
+                            ):
+                                tail = messages[idx:]
                         memory = compact_context(
                             previous[-8:] + [self.run(identifier)], budget // 2
                         )
@@ -1145,6 +1160,7 @@ class Assistant:
                             {"role": "system", "content": system},
                             list_state_message(budget),
                             self.models.user(provider, memory),
+                            *tail,
                         ]
                         self.update_run(
                             identifier, compactions=self.run(identifier)["compactions"] + 1

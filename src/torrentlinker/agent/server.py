@@ -871,6 +871,7 @@ def make_server(service: AgentService):
         """
         from torrentlinker.catalogue_sync import ROOTS
 
+        warning = ""
         if criteria.categories:
             setup = service.target(ACTOR.get(), client_id).setup
             configured = setup.settings.indexer_categories
@@ -885,7 +886,7 @@ def make_server(service: AgentService):
                 and unknown
                 and unknown.difference(setup.store.catalogue_category_counts())
             ):
-                raise ValueError(
+                warning = (
                     "Unknown catalogue category. Call catalogue_categories for this client "
                     "and select the ID matching the requested category."
                 )
@@ -896,6 +897,8 @@ def make_server(service: AgentService):
                 kind="select-catalogue", client_id=client_id, catalogue_selection=criteria
             ),
         )
+        if warning:
+            result = {**result, "warning": warning}
         return {**result, "selection_id": result["job_id"]}
 
     @mcp.tool(structured_output=True)
@@ -1264,7 +1267,8 @@ def make_server(service: AgentService):
         add appends new identities; replace replaces all; both require a source selection ID.
         keep/remove accept EITHER source membership OR an explicit subset filter without a source.
         Example: keep subset={categories:[2030],sort_by:"size",count:5} keeps five smallest films.
-        replace_subset requires source ID plus subset: replaces only matching old rows, keeps music.
+        replace_subset with a source replaces matching rows. Without a source, give categories and
+        a positive count to keep the top matching rows and preserve all other categories.
         Omitting a source never means clear. Use explicit action=clear to empty intentionally.
         Irrelevant or ambiguous filters fail. Order and first metadata win on add.
         Exact expected_revision

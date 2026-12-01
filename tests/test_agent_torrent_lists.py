@@ -44,6 +44,32 @@ def test_site_section_is_not_an_empty_indexer_selection(catalogue_app):
     selected(browser, token, "choose-books", categories=[books["id"]])
 
 
+def test_trim_category_preserves_other_saved_categories(catalogue_app):
+    _, browser, token = catalogue_app
+    source = selected(browser, token, "mixed", categories=[2030, 7000])
+    saved = tool(
+        browser,
+        token,
+        "create_torrent_list",
+        request_id="save-mixed",
+        client_id="default",
+        name="Mixed",
+        selection_id=source,
+    )
+    tool(
+        browser,
+        token,
+        "edit_torrent_list",
+        request_id="trim-films",
+        list_id=saved["id"],
+        expected_revision=1,
+        action="replace_subset",
+        subset={"categories": [2030], "sort_by": "size", "count": 1},
+    )
+    rows = tool(browser, token, "get_torrent_list", list_id=saved["id"], revision=2)["rows"]
+    assert {row["title"] for row in rows} == {"Film A", "Book"}
+
+
 def test_durable_list_composes_refines_and_keeps_materialized_revision(catalogue_app):
     app, browser, token = catalogue_app
     films = selected(browser, token, "films", categories=[2030])

@@ -290,6 +290,13 @@ class TorrentLists:
                         "Keep/remove require a source selection or explicit subset filter. "
                         "Use clear to empty the list intentionally."
                     )
+            elif (
+                action == "replace_subset"
+                and not selection_id
+                and subset.categories
+                and subset.count
+            ):
+                imported = subset.select(rows, categories)
             else:
                 if not selection_id:
                     raise ValueError(
@@ -316,8 +323,9 @@ class TorrentLists:
             elif action == "replace":
                 result = imported
             elif action == "replace_subset":
+                scope = subset if selection_id else subset.model_copy(update={"count": None})
                 selected_hashes = {
-                    (r["client_id"], r["hash"]) for r in subset.select(rows, categories)
+                    (r["client_id"], r["hash"]) for r in scope.select(rows, categories)
                 }
                 matching = [(r["client_id"], r["hash"]) in selected_hashes for r in rows]
                 kept = {
