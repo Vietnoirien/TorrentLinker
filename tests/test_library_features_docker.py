@@ -120,7 +120,7 @@ def test_real_client_reseeds_pack_from_two_folders_without_copying(context, monk
     )
 
     class Indexer:
-        def fetch_torrent(self, candidate):
+        def fetch_torrent(self, candidate, *, retry=True):
             return data
 
         def redact(self, value):
