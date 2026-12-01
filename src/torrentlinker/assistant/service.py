@@ -1077,8 +1077,10 @@ class Assistant:
                 ]
             elif required:
                 guidance = {
-                    "refresh": "For a client refresh, use propose_action(kind=refresh), then read "
-                    "the torrent inventory. Saved lists do not measure client state.",
+                    "refresh": "Read the current torrent inventory by calling propose_action "
+                    "with operation={kind: refresh, client_id: the requested client}. A refresh "
+                    "only reads the torrent client, including under a read-only policy. Then "
+                    "inspect its job result and use list_items(collection=torrents).",
                     "enqueue_selection": "When authorized to queue a saved list, select its "
                     "revision with select_torrent_list, then verify the enqueue_selection result.",
                     "control_media_player": "Use control_media_player for each requested change to "
@@ -1176,8 +1178,8 @@ class Assistant:
                         messages.append(
                             self.models.user(
                                 provider,
-                                f"No {required} result is recorded. Check the original request "
-                                "and any conditions. Use ask_user if clarification is needed. "
+                                f"No {required} result is recorded. {guidance} "
+                                "Check the requested conditions. Use ask_user if unsure. "
                                 "Never repeat a pending or ambiguous action.",
                             )
                         )
