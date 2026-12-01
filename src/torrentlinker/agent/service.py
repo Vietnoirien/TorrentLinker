@@ -674,17 +674,24 @@ class AgentService:
             item = {"path": checked["local"], "client_path": checked["client"]}
             if item not in suggestions:
                 suggestions.append(item)
+        configured = setup.download_folder(category)
+        current = next((item for item in suggestions if item["path"] == str(configured)), None)
         return {
             "client_id": client_id,
             "client": setup.settings.profile().name,
             "category": category,
             "categories": {str(k): v.name for k, v in setup.settings.indexer_categories.items()},
+            "configured_folder": current,
             "suggestions": suggestions,
             "custom_answer_allowed": True,
-            "instruction": "Ask the user for an absolute folder visible to TorrentLinker. "
-            "Their answer does not approve a settings change. Propose the exact "
-            "client, category and folder with propose_download_folder, then wait "
-            "for owner approval before continuing the original action.",
+            "instruction": (
+                "Use the configured Download Folder for this category. No settings change is needed."
+                if current
+                else "Ask the user for an absolute folder visible to TorrentLinker. "
+                "Their answer does not approve a settings change. Propose the exact "
+                "client, category and folder with propose_download_folder, then wait "
+                "for owner approval before continuing the original action."
+            ),
         }
 
     def proposal(self, identifier: str) -> dict:

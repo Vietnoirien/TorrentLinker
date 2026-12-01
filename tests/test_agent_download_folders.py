@@ -81,6 +81,7 @@ def test_scoped_download_folder_requires_exact_owner_approval_and_persists(tmp_p
                 "category": 7000,
             },
         )["structuredContent"]
+        assert options["configured_folder"] is None
         assert options["custom_answer_allowed"]
         assert options["suggestions"] == [{"path": str(books), "client_path": "/downloads/books"}]
         before = (tmp_path / "config" / "settings.json").read_bytes()
@@ -104,6 +105,17 @@ def test_scoped_download_folder_requires_exact_owner_approval_and_persists(tmp_p
             assert approved.status_code == 200, approved.text
             result = finished(browser, approved.json()["job_id"])
             assert result["status"] == "completed", result
+            options = call(
+                browser,
+                grant["token"],
+                "download_folder_options",
+                {"client_id": "default", "category": 7000},
+            )["structuredContent"]
+            assert options["configured_folder"] == {
+                "path": str(books),
+                "client_path": "/downloads/books",
+            }
+            assert "No settings change is needed" in options["instruction"]
             repeated = call(browser, grant["token"], "propose_download_folder", arguments)
             assert repeated["structuredContent"]["id"] == proposal["id"]
             repeated_approval = browser.post(f"/api/agents/proposals/{proposal['id']}/approve")
