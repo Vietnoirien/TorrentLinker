@@ -1596,3 +1596,30 @@ def test_rescan_bilingual_series_preserves_filed_episodes_with_incidental_year(w
     assert not plan["error"]
     assert plan["renames"] == []
     assert Path(plan["new_top"]) == root
+
+
+def test_discovery_recovers_unfinished_named_season_in_its_own_series(world):
+    world.organise()
+    root = world.series / "Example Show (2014)"
+    filed = root / "Saison 00"
+    filed.mkdir(parents=True)
+    (filed / "Example Show S00E01.mkv").write_bytes(b"v" * 1000)
+    remainder = root / "Example.Show.2014.S00.MULTi"
+    remainder.mkdir()
+    short = remainder / "Example Show S00E02.mkv"
+    short.write_bytes(b"v" * 50)
+
+    def items():
+        return discover(world.series, series_folder=True)
+
+    [item] = items()
+    assert Path(item.path) == root
+    plan = world.board.plan_item(item, str(world.series))
+    assert not plan["error"]
+    assert plan["renames"] == [{"from": str(short), "to": str(filed / short.name)}]
+    short.rename(filed / short.name)
+    [item] = items()
+    assert world.board.plan_item(item, str(world.series))["renames"] == []
+    (remainder / "Different Show S00E02.mkv").write_bytes(b"v")
+    remainder.rename(root / "Example.Show.2024.S00.MULTi")
+    assert all(Path(i.path) != root for i in items())

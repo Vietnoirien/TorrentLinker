@@ -199,6 +199,18 @@ def _is_release(path: str, videos: list[tuple[str, int]]) -> bool:
     # them; only bare "Saison 2" folders belong to the series around them.
     depths = [Path(p).relative_to(path).parts for p, _ in main]
     inner = {parts[0] for parts in depths if len(parts) > 1}
+    # A previous move can leave a named season pack beside the finished season
+    # folders. Keep it with its parent only when the full series name (including
+    # any year) agrees. Otherwise discovery must still descend into each release.
+    if any(SEASON_ONLY.fullmatch(sub) for sub in inner):
+        parent_words = re.findall(r"[^\W_]+", name.casefold())
+        unfinished = [sub for sub in inner if sub != "Extras" and not SEASON_ONLY.fullmatch(sub)]
+        if unfinished and all(
+            (mark := SERIES_MARK.search(sub))
+            and re.findall(r"[^\W_]+", sub[: mark.start()].casefold()) == parent_words
+            for sub in unfinished
+        ):
+            return True
     if any(SERIES_MARK.search(f" {sub}") and not SEASON_ONLY.match(sub) for sub in inner):
         return False
     # Only "Saison 01", "Saison 02"… inside: one series filed by season, whatever each
