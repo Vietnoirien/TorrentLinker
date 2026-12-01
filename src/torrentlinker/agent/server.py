@@ -859,6 +859,8 @@ def make_server(service: AgentService):
         Use catalogue_categories for IDs. For the 500 smallest films, set categories
         to the Films ID, sort_by=size, descending=false, count=500. Filters include
         category descendants, title query/exclusions, size and seeder ranges.
+        exclude_hashes filters before ranking. To add the top N again, rank the same catalogue
+        without excluding list members. edit_torrent_list(add) deduplicates after ranking.
         offset skips ranked matches. job_status pages rows while keeping exact totals
         for the whole selection. Report selected_count, shortfall and total_size_bytes;
         totals are exact for cached metadata, never proof of full tracker coverage.
