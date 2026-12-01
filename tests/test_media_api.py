@@ -772,7 +772,7 @@ def test_ranger_rename_recovers_numbered_episode_and_reopens_existing_index(tmp_
     check()
     with media.db:
         media.db.execute("UPDATE media_items SET body=?", (json.dumps(body),))
-        media.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v5'")
+        media.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v6'")
     media._restore_indexed_library_facts()
     check()
 

@@ -682,7 +682,7 @@ def test_moved_numbered_film_matches_its_volume_after_upgrade(films):
     # Upgrade an already-organized library, without a rescan or a tracker request.
     folder = films.setup("default").settings.library_folders[0].path
     with films.db:
-        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v5'")
+        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v6'")
         films.db.execute(
             "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
             (
@@ -751,3 +751,44 @@ def test_audio_flags_do_not_hide_an_indexed_film(films):
         "Action",
         POSTER.format("ant"),
     )
+
+
+def test_animated_series_localized_folder_uses_premiere_year(films):
+    from pathlib import Path
+
+    title = "Example The Animated Series"
+    with films.db:
+        films.db.executemany(
+            "INSERT INTO series_c411(tkey,title,original_title,year,overview,genres,poster)"
+            " VALUES (?,?,?,?,?,?,?)",
+            [
+                (
+                    film_key("Example La Série animée", "1973"),
+                    "Example : La Série animée",
+                    "Example",
+                    "1973",
+                    "La série animée.",
+                    '["Animation"]',
+                    POSTER.format("example"),
+                ),
+                (
+                    film_key("Example", "1966"),
+                    "Example",
+                    "Example",
+                    "1966",
+                    "The live-action series.",
+                    "[]",
+                    "",
+                ),
+            ],
+        )
+    for folder in (title, title + " (1966)", title + " (1973)"):
+        body = dict(kind="video", title="Pilot", series=title, series_from_folder=True)
+        films._fill_indexed_library_facts(body, Path(folder, "Saison 01", "Example S01E01.mkv"))
+        assert body["title"] == "Pilot" and body["series"] == title
+        if folder.endswith("(1973)"):
+            assert body["description"] == "La série animée."
+            assert body["genre"] == "Animation"
+            assert body["remote_artwork"] == POSTER.format("example")
+        else:
+            assert "description" not in body
