@@ -76,9 +76,7 @@ def anime_episode(path: Path) -> tuple[int, bool] | None:
 
 
 # Ranger retains consecutive episode numbers; release names may also carry a revision.
-NUMBERED_EPISODES = re.compile(
-    r"(?i)(?<![a-z0-9])S(\d{1,2})((?:E\d{1,3})+)(?:v\d+)?(?![a-z0-9])"
-)
+NUMBERED_EPISODES = re.compile(r"(?i)(?<![a-z0-9])S(\d{1,2})((?:E\d{1,3})+)(?:v\d+)?(?![a-z0-9])")
 
 
 def numbered_episodes(path: Path) -> tuple[int, list[int]] | None:
