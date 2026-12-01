@@ -110,6 +110,8 @@ def film_title(guessed, path: Path) -> str:
     number, subtitle = guessed.get("episode"), guessed.get("alternative_title")
     if title and isinstance(number, int):
         title += f" Episode {number}"
+    if isinstance(subtitle, list):
+        subtitle = " – ".join(str(part) for part in subtitle)
     if title and subtitle:
         year = str(guessed.get("year") or "")
         after_year = path.stem.partition(year)[2] if year else ""
@@ -616,8 +618,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     new_id = identity(str(there))
                     if body.get("content_id") == identity(str(here)):
                         body["content_id"] = new_id
-                    if body.get("series") and (named := series_folder(there)):
-                        body["series"], body["series_from_folder"] = named, True
+                    self._follow_episode(body, there)
                     self._fill_indexed_library_facts(body)
                     self.db.execute(
                         "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)",
@@ -662,20 +663,43 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     (json.dumps(swapped), row["id"]),
                 )
 
+    def _follow_episode(self, body, path):
+        """Refresh filename-derived identity when Ranger files a video under a season."""
+        if body.get("kind") != "video" or not (named := series_folder(path)):
+            return
+        if body.get("series_folder_alias") == named:
+            named = body["series"]
+        if body.get("series"):
+            body["series"], body["series_from_folder"] = named, True
+        match = re.search(r"(?i)(?<![a-z0-9])S(\d{1,2})E(\d{1,3})(?![a-z0-9])", path.stem)
+        if not match or body.get("identity_source") != "filename":
+            return
+        was_episode = bool(body.get("series"))
+        body.update(
+            series=named, series_from_folder=True, season=int(match[1]), episode=int(match[2])
+        )
+        if not was_episode:
+            body["title"] = named
+            # A bare number followed by the episode title is common in season packs.
+            old = re.fullmatch(r"(\d{1,3})\s*[-–]\s*(.+)", Path(body.get("release") or "").stem)
+            if old and int(old[1]) == body["episode"] and not body.get("episode_title"):
+                body["episode_title"] = old[2]
+
     def _restore_indexed_library_facts(self):
         """Apply the move-time lookup once to videos already present before this update."""
-        key = "migration-library-index-facts-v3"
+        key = "migration-library-index-facts-v4"
         with self.lock, self.db:
             if not self.db.execute(
                 "INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,)
             ).rowcount:
                 return
             rows = self.db.execute(
-                "SELECT client, id, body FROM media_items WHERE c_kind='video'"
+                "SELECT client, id, path, body FROM media_items WHERE c_kind='video'"
             ).fetchall()
             for row in rows:
                 body = json.loads(row["body"])
                 before = body.copy()
+                self._follow_episode(body, Path(row["path"]))
                 self._fill_indexed_library_facts(body)
                 if body != before:
                     self.db.execute(
@@ -735,6 +759,30 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 " WHERE tkey >= ? AND tkey < ? ORDER BY fetched DESC",
                 (prefix, prefix + "\uffff"),
             ).fetchall()
+        if not rows and body.get("series_from_folder"):
+            # Some release folders concatenate two language titles. Accept only if both
+            # complete aliases independently identify the same series and premiere year.
+            words = self._plain(title).split()
+            for split in range(1, min(len(words), 24)):
+                keys = [
+                    film_key(" ".join(part), "")[:-3] for part in (words[:split], words[split:])
+                ]
+                with self.lock:
+                    matches = [
+                        self.db.execute(
+                            "SELECT original_title, title, year, overview, genres, poster FROM series_c411"
+                            " WHERE tkey >= ? AND tkey < ? ORDER BY fetched DESC",
+                            (key, key + "\uffff"),
+                        ).fetchall()
+                        for key in keys
+                    ]
+                if all(matches):
+                    joined = matches[0] + matches[1]
+                    if len({(r["title"], r["year"]) for r in joined}) == 1:
+                        rows = joined
+                        body["series_folder_alias"] = title
+                        body["series"] = rows[0]["title"]
+                        break
         identities = {(self._plain(r["original_title"] or r["title"]), r["year"]) for r in rows}
         if len(identities) != 1:
             return
@@ -934,7 +982,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                                 # Read before Age Ratings: only the NFO's rating is new.
                                 body.update(self.nfo_age_rating(client_id, path, base))
                             named = series_folder(path)
-                            if body.get("series") and named and body["series"] != named:
+                            if (
+                                body.get("series")
+                                and named
+                                and named not in (body["series"], body.get("series_folder_alias"))
+                            ):
                                 # One series per folder, whatever each season's release says.
                                 body["series"], body["series_from_folder"] = named, True
                             if (

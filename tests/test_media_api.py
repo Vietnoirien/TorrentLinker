@@ -739,3 +739,39 @@ def test_indexed_shelves_do_not_resolve_library_files_and_stream_still_checks(
             browser.get(f"/api/media/items/{item['id']}/stream?client_id=default").status_code
             == 409
         )
+
+
+def test_ranger_rename_recovers_numbered_episode_and_reopens_existing_index(tmp_path):
+    app, root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    old = root / "30 - First title - Second title.mkv"
+    new = root / "Some Show" / "Saison 04" / "Some Show S04E30.mkv"
+    body = dict(
+        kind="video",
+        title="30",
+        series="",
+        identity_source="filename",
+        release=old.name,
+        codec="HEVC",
+        duration=5095,
+    )
+    media.db.execute(
+        "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
+        ("old", "default", str(old), str(root), 123, 123, 123, json.dumps(body)),
+    )
+    assert media.follow(old, new) == 1
+
+    def check():
+        [(p, raw)] = media.db.execute("SELECT path, body FROM media_items")
+        episode = json.loads(raw)
+        assert p == str(new)
+        assert (episode["series"], episode["season"], episode["episode"]) == ("Some Show", 4, 30)
+        assert episode["episode_title"] == "First title - Second title"
+        assert episode["codec"] == "HEVC" and episode["duration"] == 5095
+
+    check()
+    with media.db:
+        media.db.execute("UPDATE media_items SET body=?", (json.dumps(body),))
+        media.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v4'")
+    media._restore_indexed_library_facts()
+    check()
