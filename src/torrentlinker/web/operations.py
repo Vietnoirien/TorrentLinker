@@ -1106,6 +1106,19 @@ class Operations:
                     "filters": request.filters,
                 },
             }
+            if (
+                request.indexer_search
+                and indexer.is_c411
+                and not found
+                and not request.filters.get("options")
+            ):
+                metadata["search_hint"] = (
+                    "This live search returned no matches. The query searches release names. "
+                    "For a requested genre, call search_indexer_options for the client and then "
+                    "for the selected subcategory to find its genre option ID. Search with that "
+                    "category, filters.options and an empty query unless a title was requested. "
+                    "For a year range, check the release years of the genre results."
+                )
             result = []
             catalogue = []
             for c in found:
