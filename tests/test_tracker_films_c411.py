@@ -682,7 +682,7 @@ def test_moved_numbered_film_matches_its_volume_after_upgrade(films):
     # Upgrade an already-organized library, without a rescan or a tracker request.
     folder = films.setup("default").settings.library_folders[0].path
     with films.db:
-        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v2'")
+        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v3'")
         films.db.execute(
             "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
             (
@@ -708,4 +708,39 @@ def test_moved_numbered_film_matches_its_volume_after_upgrade(films):
         "Synopsis 3",
         "Action",
         POSTER.format("3"),
+    )
+
+
+def test_audio_flags_do_not_hide_an_indexed_film(films):
+    from pathlib import Path
+
+    from guessit import guessit
+
+    from torrentlinker.media import film_title
+
+    title = "Ant-Man and the Wasp Quantumania"
+    release = "Ant-Man.and.the.Wasp.Quantumania.2023.MULTi.AD.1080p.DSNP.WEB.H264-BYOR.mkv"
+    assert film_title(guessit(release, {"type": "movie"}), Path(release)) == title
+    assert (
+        film_title({"title": "Film", "alternative_title": "A New Hope"}, Path("Film.mkv"))
+        == "Film – A New Hope"
+    )
+    with films.db:
+        films.db.execute(
+            "INSERT INTO film_c411(tkey,title,year,overview,genres,poster) VALUES(?,?,?,?,?,?)",
+            (film_key(title, "2023"), title, "2023", "Résumé", '["Action"]', POSTER.format("ant")),
+        )
+    old = dict(
+        kind="video",
+        title=title + " – MULTi AD",
+        year="2023",
+        identity_source="filename",
+        release=release,
+    )
+    films._fill_indexed_library_facts(old)
+    assert (old["title"], old["description"], old["genre"], old["remote_artwork"]) == (
+        title,
+        "Résumé",
+        "Action",
+        POSTER.format("ant"),
     )

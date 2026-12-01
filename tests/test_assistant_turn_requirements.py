@@ -20,6 +20,17 @@ def test_refresh_needs_a_client_job_and_queue_needs_a_queue_receipt():
     empty = [{"tool": "list_torrent_lists", "arguments": {}, "result": {"total": 0}}]
     assert not has_receipt("refresh", empty)
     assert not has_receipt("enqueue_selection", [])
+    assert not has_receipt("refresh", [{"tool": "list_torrent_lists", "result": {"error": "bad"}}])
+    assert has_receipt(
+        "refresh",
+        [
+            {
+                "tool": "propose_action",
+                "arguments": {"operation": '{"kind":"refresh","client_id":"default"}'},
+                "result": {"job_id": "confirmed"},
+            }
+        ],
+    )
     assert has_receipt(
         "refresh",
         [

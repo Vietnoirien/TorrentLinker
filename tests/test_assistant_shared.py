@@ -2,7 +2,7 @@
 
 from fastapi.testclient import TestClient
 
-from tests.shell_support import shell_navigate
+from tests.shell_support import media_option, shell_navigate
 from tests.test_assistant import login
 from torrentlinker.web.app import create_app
 
@@ -161,7 +161,7 @@ def test_web_shared_discussion_and_history(tmp_path):
             assert len(confirmations) == 1
             panel.locator("#assistant-prompt").fill("Keep this unsent draft")
             shell_navigate(page, "media")
-            page.frame_locator("#media-frame").locator("#media-toolbar-chat").click()
+            media_option(page, "#media-toolbar-chat").click()
             compact_prompt = page.frame_locator("#media-assistant-frame").locator(
                 "#assistant-prompt"
             )

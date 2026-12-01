@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from tests.shell_support import shell_navigate
+from tests.shell_support import media_option, shell_navigate
 from tests.test_web_plan_execution import prepared
 from torrentlinker.web.app import create_app
 
@@ -43,7 +43,7 @@ def test_multitrack_studio_autosave_curve_and_render(tmp_path):
                 page.locator("#login-form button.primary").click()
                 shell_navigate(page, "media")
                 panel = page.frame_locator("#media-frame")
-                panel.get_by_role("button", name="Pre-rolls", exact=True).click()
+                media_option(page, "#media-prerolls").click()
                 panel.get_by_role("button", name="Studio", exact=True).click()
                 panel.get_by_role("button", name="New project", exact=True).click()
                 expect(panel.locator("#studio-preview")).to_have_attribute(

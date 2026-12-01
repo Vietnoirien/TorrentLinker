@@ -192,7 +192,7 @@ def test_guided_setup_and_management_on_small_screen(tmp_path: Path):
             queue = page.frame_locator("#search-frame")
             enqueue(writer, indexer, candidate, tmp_path)
             expect(queue.locator("#queue-table")).to_contain_text(candidate.title, timeout=6000)
-            checkbox = queue.locator("#queue-table tbody input[type=checkbox]")
+            checkbox = queue.get_by_role("checkbox", name=candidate.title, exact=True)
             checkbox.check()
             writer.download_outcome(entries(writer)[0].key, "sent")
             expect(queue.locator("#queue-table")).to_contain_text("Sent", timeout=6000)

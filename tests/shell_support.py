@@ -13,7 +13,8 @@ def shell_navigate(page, view):
         selector.select_option(view)
     else:
         frame.locator(f'[data-view="{view}"]').click()
-    page.locator(f"#view-{'search' if view == 'queue' else view}").wait_for(state="visible")
+    target = {"queue": "search", "member-search": "media"}.get(view, view)
+    page.locator(f"#view-{target}").wait_for(state="visible")
 
 
 def shell_close_navigation(page):

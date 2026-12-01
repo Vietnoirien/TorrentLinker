@@ -100,13 +100,17 @@ def is_anime(body, path) -> bool:
     return any(part.casefold() in ANIME_FOLDERS for part in Path(path).parent.parts)
 
 
+# GuessIt can label the language and audio-description flags after a film year as a subtitle.
+RELEASE_AUDIO_SUFFIX = re.compile(r"multi(?:[ ._-]+(?:ad|vff|vfq|vfi|vf2))*", re.I)
+
+
 def film_title(guessed, path: Path) -> str:
     """`Star Wars Episode 4 – A New Hope` for a film the guesser split into parts."""
     title = volume_title(guessed, path.name)
     number, subtitle = guessed.get("episode"), guessed.get("alternative_title")
     if title and isinstance(number, int):
         title += f" Episode {number}"
-    if title and subtitle:
+    if title and subtitle and not RELEASE_AUDIO_SUFFIX.fullmatch(str(subtitle)):
         title += f" – {subtitle}"
     if title:
         from torrentlinker.library_items import bracketed
@@ -654,7 +658,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
     def _restore_indexed_library_facts(self):
         """Apply the move-time lookup once to videos already present before this update."""
-        key = "migration-library-index-facts-v2"
+        key = "migration-library-index-facts-v3"
         with self.lock, self.db:
             if not self.db.execute(
                 "INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,)
@@ -694,6 +698,18 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     if guessed.get("volume") and str(guessed.get("year")) == str(year):
                         if self._plain(title) == self._plain(guessed.get("title")):
                             title = body["title"] = volume_title(guessed, release)
+                base, separator, suffix = title.rpartition(" – ")
+                if (
+                    separator
+                    and release
+                    and body.get("identity_source") == "filename"
+                    and RELEASE_AUDIO_SUFFIX.fullmatch(suffix)
+                ):
+                    guessed = guessit(release, {"type": "movie"})
+                    if str(guessed.get("year")) == str(year) and self._plain(base) == self._plain(
+                        film_title(guessed, Path(release))
+                    ):
+                        title = body["title"] = base
                 keys = [film_key(title, year)]
                 if match := VOLUME.search(title):
                     alias = "Volume" if match[1].lower() == "vol" else "Vol"

@@ -36,8 +36,9 @@ def test_empty_pages_offer_nothing_that_cannot_work(tmp_path):
             )
             expect(conversations).to_have_class("assistant-conversations assistant-empty")
             assert conversations.evaluate("el => getComputedStyle(el).resize") == "none"
-            shell_navigate(page, "queue")
+            shell_navigate(page, "search")
             panel = page.frame_locator("#search-frame")
+            panel.locator("#search-tab-queue").click()
             empty = panel.locator("#queue-table .empty")
             expect(empty).to_be_visible()
             assert empty.evaluate("el => parseFloat(getComputedStyle(el).paddingLeft)") >= 12

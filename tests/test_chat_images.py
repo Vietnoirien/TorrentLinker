@@ -266,16 +266,14 @@ def test_browser_cover_uses_authenticated_proxy_and_opens_original(
             panel = page.frame_locator("#assistant-frame")
             panel.locator("#assistant-prompt").wait_for(state="attached")
             frame = next(f for f in page.frames if f.url.endswith("assistant/view.html"))
-            frame.wait_for_function("typeof aMarkdown === 'function'")
+            frame.wait_for_load_state("load")
             frame.evaluate(
                 "html => document.body.append(aMarkdown({html}))",
                 render("![Book cover](https://covers.example/cover.png)"),
             )
             image = panel.locator(".assistant-markdown img")
             expect(image).to_be_visible()
-            frame.wait_for_function(
-                "document.querySelector('.assistant-markdown img').naturalWidth === 480"
-            )
+            expect(image).to_have_js_property("naturalWidth", 480)
             assert image.bounding_box()["height"] <= 360
             link = panel.locator(".assistant-markdown a")
             expect(link).to_have_attribute("href", "https://covers.example/cover.png")

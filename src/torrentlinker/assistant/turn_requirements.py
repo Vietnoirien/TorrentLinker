@@ -1,5 +1,6 @@
 """Honour explicit instructions for this turn and verify claims against its tool receipts."""
 
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -39,16 +40,20 @@ def requested_receipt(request: str) -> str:
 def has_receipt(required, events):
     for event in events:
         result = event.get("result") or {}
-        if result.get("error") or result.get("requires_owner_approval"):
-            return True  # A real blocker or proposal can be reported to the owner.
         if required == "refresh":
-            if (
-                event["tool"] == "propose_action"
-                and event["arguments"].get("operation", {}).get("kind") == "refresh"
-                and result.get("job_id")
-            ):
-                return True
-        elif event["tool"] == required and result.get("job_id"):
+            if event["tool"] != "propose_action":
+                continue
+            operation = event["arguments"].get("operation")
+            if isinstance(operation, str):
+                try:
+                    operation = json.loads(operation)
+                except ValueError:
+                    continue
+            if not isinstance(operation, dict) or operation.get("kind") != "refresh":
+                continue
+        elif event["tool"] != required:
+            continue
+        if result.get("job_id") or result.get("requires_owner_approval") or result.get("error"):
             return True
     return False
 

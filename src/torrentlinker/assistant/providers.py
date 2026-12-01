@@ -248,6 +248,8 @@ class Models:
                 "max_tokens": maximum,
                 "stream": False,
             }
+            if not tools:
+                body.pop("tools")
             if p.temperature is not None:
                 body["temperature"] = p.temperature
             result = self.request(p, key, "/chat/completions", body, timeout)

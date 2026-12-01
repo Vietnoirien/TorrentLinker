@@ -263,7 +263,7 @@ def test_a_member_has_medias_without_the_owners_tools(tmp_path):
                 navigation = other.frame_locator("#shell-navigation-frame")
                 # Settings hold only "My account" for a Member (#135).
                 expect(navigation.locator("#pages button")).to_have_text(
-                    ["Media", "Documentation", "Notifications", "Settings"]
+                    ["Media", "Documentation", "Notifications", "Films on the tracker", "Settings"]
                 )
                 frame = other.frame_locator("#media-frame")
                 expect(frame.locator("#media-center-mode")).to_be_visible()
@@ -422,7 +422,9 @@ def test_who_watches_on_a_shared_screen_and_mon_compte(tmp_path):
                 picker.get_by_role("button", name="Open Media").click()
                 page.wait_for_url("**#/media/video")
                 navigation = page.frame_locator("#shell-navigation-frame")
-                expect(navigation.locator("#pages button")).to_have_text(["Media", "Documentation"])
+                expect(navigation.locator("#pages button")).to_have_text(
+                    ["Media", "Documentation", "Films on the tracker"]
+                )
 
                 navigation.get_by_role("button", name="Change profile").click()
                 picker.get_by_role("button", name="Léa, PIN needed").click()
@@ -436,7 +438,7 @@ def test_who_watches_on_a_shared_screen_and_mon_compte(tmp_path):
                 expect(picker.get_by_role("heading", name="Enjoy, Léa")).to_be_visible()
                 picker.get_by_role("button", name="Open Media").click()
                 expect(navigation.locator("#pages button")).to_have_text(
-                    ["Media", "Documentation", "Notifications", "Settings"]
+                    ["Media", "Documentation", "Notifications", "Films on the tracker", "Settings"]
                 )
                 shell_navigate(page, "setup")
                 panel = page.frame_locator("#settings-frame")
@@ -484,7 +486,7 @@ def test_single_user_server_hides_members_controls(tmp_path):
                 time.sleep(0.02)
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                page = browser.new_page()
+                page = browser.new_page(locale="en-US")
                 page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/")
                 expect(page.get_by_label("Sign-in name")).to_be_hidden()
                 expect(page.locator("#login-owner")).to_be_hidden()
@@ -584,14 +586,12 @@ def test_member_search_can_request_but_cannot_download_directly(tmp_path):
         {Permission.FILMS, Permission.SEARCH, Permission.REQUEST, Permission.QUEUE},
         password="lea-password-long",
     )
-    app.state.request_approval.choices = lambda q: [
-        {"hash": "a" * 40, "name": "Example.2025", "size": 100, "score": 80}
-    ]
-    app.state.agent_service.media.tracker_entry = lambda client, infohash: {
-        "title": "Example",
-        "year": "2025",
-        "release": {"hash": "a" * 40, "name": "Example.2025", "size": 100},
-    }
+    seed_index(
+        app.state.agent_service.media,
+        {"7": ("Example", "Example", "2025", ["Science-Fiction"], "12", 100)},
+        [("c411", "a" * 40, "Example.2025.1080p", 100, 4, "7")],
+        poster=False,
+    )
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -605,20 +605,19 @@ def test_member_search_can_request_but_cannot_download_directly(tmp_path):
                 time.sleep(0.02)
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                page = browser.new_page()
+                page = browser.new_page(locale="en-US")
                 page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/")
                 page.get_by_label("Sign-in name").fill("lea")
                 page.get_by_label("Password", exact=True).fill("lea-password-long")
                 page.locator("#login-form button.primary").click()
                 shell_navigate(page, "member-search")
-                page.get_by_label("Film title").fill("Example")
-                page.locator("#view-member-search").get_by_role(
-                    "button", name="Search", exact=True
-                ).click()
-                expect(page.get_by_text("Example.2025", exact=True)).to_be_visible()
-                expect(page.get_by_role("button", name="Download", exact=True)).to_have_count(0)
-                page.get_by_role("button", name="Request", exact=True).click()
-                expect(page.get_by_role("button", name="Requested", exact=True)).to_be_disabled()
+                panel = page.frame_locator("#media-frame")
+                row = panel.locator('section[aria-label="Science-Fiction"]')
+                row.locator(".media-row-card", has_text="Example").click()
+                feature = panel.locator("#media-feature")
+                expect(feature.get_by_role("button", name="Download", exact=True)).to_have_count(0)
+                feature.get_by_role("button", name="Ask the owner").click()
+                expect(feature.get_by_text("Pending", exact=True)).to_be_visible()
                 assert len(app.state.requests.review()) == 1
                 shell_navigate(page, "member-queue")
                 expect(
@@ -663,7 +662,7 @@ def test_member_assistant_shows_private_chat_and_daily_limit(tmp_path, monkeypat
                 time.sleep(0.02)
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                page = browser.new_page()
+                page = browser.new_page(locale="en-US")
                 page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/")
                 page.get_by_label("Sign-in name").fill("lea")
                 page.get_by_label("Password", exact=True).fill("lea-password-long")
@@ -717,7 +716,7 @@ def test_notification_settings_and_private_unread_badge(tmp_path, monkeypatch):
                 time.sleep(0.02)
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
-                page = browser.new_page(viewport={"width": 1400, "height": 1000})
+                page = browser.new_page(viewport={"width": 1400, "height": 1000}, locale="en-US")
                 url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
                 page.goto(url)
                 page.get_by_role("button", name="I am the owner").click()
@@ -740,7 +739,7 @@ def test_notification_settings_and_private_unread_badge(tmp_path, monkeypatch):
                 assert len(deliveries) == 1
                 page.screenshot(path="/tmp/tl-notifications-settings.png", full_page=True)
                 app.state.notifications.emit(lea, "accepted", "Private film", "accepted")
-                member_page = browser.new_page()
+                member_page = browser.new_page(locale="en-US")
                 member_page.goto(url)
                 member_page.get_by_label("Sign-in name").fill("lea")
                 member_page.get_by_label("Password", exact=True).fill("lea-password-long")

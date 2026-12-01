@@ -234,7 +234,7 @@ def test_settings_toast_the_wrong_address_and_a_refused_login_in_french(tmp_path
     import uvicorn
     from playwright.sync_api import expect, sync_playwright
 
-    from tests.shell_support import shell_navigate
+    from tests.shell_support import settings_tab, shell_navigate
     from torrentlinker.login_guard import LoginRefused
     from torrentlinker.web.app import create_app
 
@@ -270,6 +270,7 @@ def test_settings_toast_the_wrong_address_and_a_refused_login_in_french(tmp_path
             page.locator("#login-form button").click()
             shell_navigate(page, "setup")
             panel = page.frame_locator("#settings-frame")
+            settings_tab(panel, "Clients").click()
             address = panel.get_by_label("Adresse", exact=True)
             test = panel.get_by_role("button", name="Tester la connexion", exact=True)
             address.fill("nas:99999")
