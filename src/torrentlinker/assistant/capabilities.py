@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import secrets
 import struct
 import time
@@ -93,7 +94,9 @@ def assess(models, provider, key):
     expected = {"value": nonce, "count": 3, "labels": ["a", "b"]}
 
     def structured():
-        history = messages(f"Call assessment_probe with these exact arguments: {expected!r}.")
+        history = messages(
+            f"Call assessment_probe with these exact arguments: {json.dumps(expected)}."
+        )
         _, calls = turn(history, [tool])
         ok = len(calls) == 1 and calls[0]["name"] == tool["name"]
         ok = ok and calls[0]["arguments"] == expected
@@ -129,7 +132,9 @@ def assess(models, provider, key):
     def recovery():
         if not state:
             raise ValueError("Structured call unavailable; correction was not tested.")
-        history = messages(f"Call assessment_probe with these exact arguments: {expected!r}.")
+        history = messages(
+            f"Call assessment_probe with these exact arguments: {json.dumps(expected)}."
+        )
         _, calls = turn(history, [tool])
         if len(calls) != 1:
             return False, "No single call available to reject."
