@@ -585,3 +585,28 @@ def test_client_undo_rechecks_ownership_and_follows_the_file(world, operation):
     assert original.read_bytes() == b"d" * 3000 and not current.exists()
     torrent = client.torrents["a" * 40]
     assert torrent.save_path / next(iter(torrent.files)) == original
+
+
+def test_task_waiting_for_another_move_stays_queued(world):
+    import threading
+
+    root, storage, _ = world
+    entered = threading.Event()
+    real = storage.mutations
+
+    class ObservedLock:
+        def __enter__(self):
+            entered.set()
+            return real.__enter__()
+
+        def __exit__(self, *exc):
+            return real.__exit__(*exc)
+
+    storage.mutations = ObservedLock()
+    tasks = Tasks(storage, threaded=True)
+    with real:
+        task, item = one(tasks, "move", root / "Films" / "Dune.mkv", root / "Downloads")
+        assert entered.wait(3)
+        assert task["state"] == item["state"] == "queued"
+    tasks.wait_for_workers()
+    assert task["state"] == "done"

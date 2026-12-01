@@ -50,6 +50,10 @@ class AutoTidy:
         rows = self._db.execute("SELECT * FROM tidied ORDER BY at DESC LIMIT 50").fetchall()
         return [dict(r) for r in rows]
 
+    def poll(self, client_id: str, client, roots: list[Path]) -> list[str]:
+        """Read completion from the mapped client even when no UI refresh is running."""
+        return self.tick(client_id, client.torrents(with_files=False), roots, client.files)
+
     def tick(
         self,
         client_id: str,

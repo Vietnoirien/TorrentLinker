@@ -1335,7 +1335,7 @@ class RangerQueue:
             ).fetchall()
             if not rows:
                 return
-            self._db.execute("UPDATE jobs SET state='running' WHERE id=?", (identifier,))
+            self._db.execute("UPDATE jobs SET state='queued' WHERE id=?", (identifier,))
             self._db.commit()
         items = [
             {"from": r["top"], "to": "", "job": identifier, "seq": r["seq"], "prov": r["prov"],
@@ -1350,6 +1350,8 @@ class RangerQueue:
         )  # fmt: skip
 
     def planner(self, entry: dict[str, Any]) -> dict[str, Any]:
+        with self._lock, self._db:
+            self._db.execute("UPDATE jobs SET state='running' WHERE id=?", (entry["job"],))
         plan = self.board.plan(entry)
         with self._lock, self._db:
             self._db.execute(

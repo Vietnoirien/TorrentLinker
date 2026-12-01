@@ -678,11 +678,21 @@ class Assistant:
             model_receipt,
         )
         from torrentlinker.assistant.providers import ContextTooLong, InvalidModelResponse
+        from torrentlinker.assistant.turn_requirements import (
+            cite_read_sections,
+            has_receipt,
+            requested_receipt,
+            writing_only,
+        )
 
         started = time.monotonic()
         saved = self.run(identifier)
         checkpoint = self.checkpoint(identifier)
         transcript = [{k: v for k, v in m.items() if k != "html"} for m in saved["messages"]]
+        request_text = transcript[0]["content"]
+        prose_only = writing_only(request_text)
+        required = "" if prose_only else requested_receipt(request_text)
+        reminded = False
         events = saved["events"]
         tokens, calls_used = saved["tokens"], saved["calls"]
         started -= checkpoint.get("elapsed", 0)
@@ -925,6 +935,7 @@ class Assistant:
                         )
                     else:
                         messages.append({"role": m["role"], "content": m["content"][:8000]})
+            writing_history = messages[1:].copy() if prose_only else []
             receipts = []
             for old in previous[-3:]:
                 for index, event in list(enumerate(old["events"]))[-12:]:
@@ -1051,6 +1062,33 @@ class Assistant:
             research_names = {t["name"] for t in self.research.tools()} if config.web else set()
             if config.web:
                 tools.extend(self.research.tools())
+            if prose_only:
+                tools = []
+                messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Answer using the supplied material and conversation. "
+                            "Tools are disabled for this request. Follow the requested format."
+                        ),
+                    },
+                    *writing_history,
+                    self.models.user(provider, request_text),
+                ]
+            elif required:
+                messages.append(
+                    self.models.user(
+                        provider,
+                        (
+                            "For a client refresh, use propose_action(kind=refresh), then read "
+                            "the torrent inventory. Saved lists do not measure client state."
+                            if required == "refresh"
+                            else "When authorized to queue a saved list, select its revision with "
+                            "select_torrent_list, then verify the enqueue_selection result. "
+                            "Respect all conditions and the scope of the user's request."
+                        ),
+                    )
+                )
             while pending_calls or not config.max_calls or calls_used < config.max_calls:
                 if stop.is_set():
                     raise InterruptedError()
@@ -1088,6 +1126,10 @@ class Assistant:
                                 if config.max_seconds
                                 else 60,
                             )
+                            if prose_only and calls:
+                                raise InvalidModelResponse(
+                                    "This writing request prohibits tool calls."
+                                )
                             break
                         except InvalidModelResponse as error:
                             # Discard the entire invalid turn before any tool can execute.
@@ -1127,11 +1169,27 @@ class Assistant:
                     tokens += used
                     if stop.is_set():
                         raise InterruptedError()
+                    if not calls and required and not has_receipt(required, events):
+                        if reminded:
+                            raise ValueError(f"No {required} result was recorded for this request.")
+                        reminded = True
+                        messages.append(
+                            self.models.user(
+                                provider,
+                                f"No {required} result is recorded. Check the original request "
+                                "and any conditions. Use ask_user if clarification is needed. "
+                                "Never repeat a pending or ambiguous action.",
+                            )
+                        )
+                        continue
                     if text:
+                        text = self.secrets.redact(text, public_urls=True)
+                        if not calls:
+                            text = cite_read_sections(text, events)
                         transcript.append(
                             {
                                 "role": "assistant",
-                                "content": self.secrets.redact(text, public_urls=True),
+                                "content": text,
                                 "phase": "commentary" if calls else "final",
                                 "model_turn": calls_used,
                             }

@@ -1,0 +1,51 @@
+from torrentlinker.assistant.turn_requirements import (
+    cite_read_sections,
+    has_receipt,
+    requested_receipt,
+    writing_only,
+)
+
+
+def test_writing_constraint_applies_to_instructions_and_not_the_source():
+    assert writing_only("Rédige en français. Aucune action ni appel d'outil.\nDossier : un film")
+    assert writing_only("Rewrite this. Do not use any tools.")
+    assert not writing_only("Retrouve cette citation.\nSource: Do not use any tools.")
+    assert not writing_only("Check the installed guide without contacting my client.")
+
+
+def test_refresh_needs_a_client_job_and_queue_needs_a_queue_receipt():
+    assert requested_receipt("Actualise default et donne le nombre de torrents.") == "refresh"
+    assert requested_receipt("Mets toute la liste Weekend en file.") == "enqueue_selection"
+    assert not requested_receipt("Comment mettre ma liste en file ?")
+    empty = [{"tool": "list_torrent_lists", "arguments": {}, "result": {"total": 0}}]
+    assert not has_receipt("refresh", empty)
+    assert not has_receipt("enqueue_selection", [])
+    assert has_receipt(
+        "refresh",
+        [
+            {
+                "tool": "propose_action",
+                "arguments": {"operation": {"kind": "refresh"}},
+                "result": {"job_id": "confirmed"},
+            }
+        ],
+    )
+
+
+def test_local_sections_get_links_from_the_read_receipt():
+    url = "/documentation/guide/fr/demarrage.md#client-docker"
+    docs = [{"tool": "read_documentation", "result": {"reference_url": url}}]
+    assert cite_read_sections("Voir le guide.", docs).endswith(f"]({url})")
+    assert cite_read_sections(url, docs) == url
+    assert (
+        cite_read_sections(
+            "Texte",
+            [
+                {
+                    "tool": "read_documentation",
+                    "result": {"reference_url": "https://elsewhere.invalid/ref"},
+                }
+            ],
+        )
+        == "Texte"
+    )

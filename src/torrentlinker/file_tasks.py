@@ -206,19 +206,18 @@ class Tasks:
 
     def run(self, identifier: str) -> None:
         task, stop = self.tasks[identifier], self._cancel[identifier]
-        task["state"] = "running"
         for item in task["items"]:
             if stop.is_set():
                 item.update(state="cancelled", reason="Cancelled before it started.")
                 self._hook(identifier, 0, task, item)
                 continue
-            item["state"] = "running"
             started = time.monotonic()
             operation = None
             try:
                 with self.storage.mutations:
                     if stop.is_set():
                         raise InterruptedError("cancelled")
+                    task["state"] = item["state"] = "running"
                     operation = self.storage.begin(
                         task["kind"], task["actor"], {"from": item["from"], "to": item["to"]}, {}
                     )

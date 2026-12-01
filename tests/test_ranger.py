@@ -1376,3 +1376,27 @@ def test_split_episodes_and_glued_release_language_keep_distinct_paths(world):
         assert "multi" not in str(moved.relative_to(world.series)).lower()
         assert moved.read_bytes() == bytes([part]) * 64
         assert moved.with_suffix(".fr.srt").read_text() == f"part {part}"
+
+
+def test_auto_polls_mapped_client_when_no_page_is_open(world):
+    from unittest.mock import Mock
+
+    root = world.old
+    torrent = Torrent("a" * 40, "Film", root, progress=0.5)
+    outside = replace(torrent, hash="b" * 40, save_path=root.parent / "elsewhere")
+    client = Mock()
+    client.torrents.side_effect = [
+        [torrent, outside],
+        [replace(torrent, progress=1), replace(outside, progress=1)],
+    ]
+    client.files.return_value = {"Film.mkv": 100}
+    enqueue = Mock()
+    tidy = AutoTidy(world.data, enqueue)
+    try:
+        assert tidy.poll("default", client, [root]) == []
+        assert tidy.poll("default", client, [root]) == ["queued"]
+        assert all(call.kwargs == {"with_files": False} for call in client.torrents.call_args_list)
+        client.files.assert_called_once_with(torrent.hash)
+        assert enqueue.call_args.args[-1][0]["top"] == str(root / "Film.mkv")
+    finally:
+        tidy.close()

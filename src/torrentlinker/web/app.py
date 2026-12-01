@@ -462,13 +462,13 @@ def create_app(
                         continue
                     for profile in service.settings.client_profiles:
                         if profile.enabled:
-                            target = for_client(profile.id)
-                            auto_tidy.tick(
-                                profile.id,
-                                list(target.observed),
-                                roots,
-                                target.setup.client().files,
-                            )
+                            try:
+                                client = for_client(profile.id).setup.client()
+                                auto_tidy.poll(profile.id, client, roots)
+                            except Exception:
+                                logger.warning(
+                                    "Auto could not check client %s.", profile.id, exc_info=True
+                                )
                 except Exception:  # noqa: BLE001 - tried again a minute later
                     logger.warning("Auto could not run.", exc_info=True)
 
