@@ -422,6 +422,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(self.tr("Ready"))
 
         self._checking = False
+        self._verification_closed = False
         self.catalogue_runner: CatalogueRunner | None = None
         self.send_runner: SendRunner | None = None
         self._crawl_position = [0, 0]  # category being crawled, of how many (worker writes)
@@ -1900,6 +1901,8 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._verification_closed = True
+        self.verify_timer.stop()
         self._scan_stop.set()
         self.profile_timer.stop()
         if self.companion_receiver is not None:
@@ -2878,7 +2881,7 @@ class MainWindow(QMainWindow):
         self.verify_timer.start()
 
     def check_verifications(self) -> None:
-        if self._checking:
+        if self._checking or self._verification_closed:
             return
         self._checking = True
         targets = [
@@ -2908,6 +2911,8 @@ class MainWindow(QMainWindow):
         run_in_background(work, self._verified, self._verify_error)
 
     def _verified(self, result: tuple[list[Outcome], list[Path]]) -> None:
+        if not isValid(self) or self._verification_closed:
+            return
         self._checking = False
         outcomes, pending = result
         for outcome in outcomes:
@@ -2981,5 +2986,7 @@ class MainWindow(QMainWindow):
         self.scan()  # the archive leaves the Library
 
     def _verify_error(self, error: Exception) -> None:
+        if not isValid(self) or self._verification_closed:
+            return
         self._checking = False  # the timer keeps running: the next poll retries
         self.statusBar().showMessage(self.tr("Could not check Verifications: {0}").format(error))

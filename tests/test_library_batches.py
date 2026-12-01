@@ -247,3 +247,12 @@ def test_reseed_again_after_verification_does_not_claim_verification_continues(
     assert "verification continues" not in window.statusBar().currentMessage()
     assert "already" in window.statusBar().currentMessage().lower()
     assert window.library_model.status[entry.item.path] == "Already in torrent client"
+
+
+def test_verification_callbacks_after_window_close_leave_timer_stopped(qtbot, tmp_path, monkeypatch):
+    window, *_ = setup(qtbot, tmp_path, monkeypatch)
+    window.verify_timer.start()
+    window.close()
+    window._verified(([], [tmp_path / "model.stl"]))
+    window._verify_error(RuntimeError("late client reply"))
+    assert not window.verify_timer.isActive()
