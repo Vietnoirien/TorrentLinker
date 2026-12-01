@@ -343,6 +343,7 @@ html[data-theme="light"] .media-view #media-player-shell { box-shadow: 0 8px 30p
 #view-media[data-layout="focus"] .media-feature-copy.has-poster > .media-feature-poster { display: none; }
 
 /* A chosen series: season tabs, then a numbered episode list. */
+.media-episode-track { scroll-snap-type: none; }
 .media-episodes { margin: 6px 0 26px; }
 .media-episodes-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .media-episodes-header h2 { margin: 0 14px 0 0; font-size: 20px; }

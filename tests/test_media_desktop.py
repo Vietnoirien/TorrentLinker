@@ -1318,7 +1318,8 @@ def test_series_card_unfolds_its_seasons_and_episodes(qtbot, tmp_path):
         qtbot,
         tab,
         """
-        window.episodeScroll > 0 &&
+        getComputedStyle(window.episodeTrack).scrollSnapType === "none" &&
+            window.episodeScroll > 0 &&
         window.episodeTrack === document.querySelector('.media-episode-track') &&
         window.episodeTrack.scrollLeft === window.episodeScroll &&
         document.querySelector('[data-season="2"]').getAttribute('aria-pressed') === 'true'
