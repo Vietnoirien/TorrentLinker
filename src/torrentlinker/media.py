@@ -2107,10 +2107,35 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         return list(found[1])
 
     @staticmethod
+    def _episode_key(row):
+        from torrentlinker.library_items import part_number
+
+        numbers = row.get("episode_numbers") or [row["episode"]]
+        if row["season"] is None or None in numbers:
+            return (row["id"],)
+        return (
+            row["series"],
+            bool(row.get("oav")),
+            row["season"],
+            tuple(numbers),
+            part_number(row.get("release") or ""),
+        )
+
+    @staticmethod
+    def _episode_choice(row):
+        return (
+            row.get("available") is not False,
+            bool(row.get("position") or row.get("watched")),
+            bool(row.get("episode_title")),
+            row["id"],
+        )
+
+    @staticmethod
     def _series_cards(rows):
         """One card per series instead of every episode: the first episode stands for the
         series, with how many episodes and seasons it has."""
         cards: dict[tuple[str, bool], dict] = {}
+        seen = set()
         for row in sorted(rows, key=lambda r: (r["season"] or 0, r["episode"] or 0)):
             # A series' OAVs make a card of their own.
             key = (row["series"], bool(row.get("oav")))
@@ -2125,7 +2150,10 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     "content_id": ("oav:" if key[1] else "series:")
                     + identity(row["series"].casefold()),
                 }
-            card["episode_count"] += 1
+            episode = MediaLibrary._episode_key(row)
+            if episode not in seen:
+                seen.add(episode)
+                card["episode_count"] += 1
             if row["season"] is not None and row["season"] not in card["seasons"]:
                 card["seasons"].append(row["season"])
             if not card.get("artwork_url") and row.get("artwork_url"):
@@ -2302,14 +2330,20 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             ).fetchall()
         others = [self.row(r, check=False, **who) for r in records if sees(r)]
         releases = [r for r in others if r["content_id"] == item["content_id"]]
-        episodes = sorted(
-            [
-                r
-                for r in others
-                if item["series"] and r["series"] == item["series"] and r["oav"] == item["oav"]
-            ],
-            key=lambda r: (r["season"] or 0, r["episode"] or 0),
-        )
+        editions: dict[tuple, list[dict]] = {}
+        if item["series"]:
+            for row in others:
+                if row["series"] == item["series"] and row["oav"] == item["oav"]:
+                    editions.setdefault(self._episode_key(row), []).append(row)
+            releases = editions.get(self._episode_key(item), releases)
+        episodes = []
+        for copies in editions.values():
+            episode = max(copies, key=self._episode_choice)
+            if not episode.get("episode_title"):
+                title = next((r["episode_title"] for r in copies if r.get("episode_title")), "")
+                episode = {**episode, "episode_title": title}
+            episodes.append(episode)
+        episodes.sort(key=lambda r: (r["season"] or 0, r["episode"] or 0))
         limit = min(200, max(1, int(limit)))
         episodes_offset, releases_offset = (
             max(0, int(episodes_offset)),

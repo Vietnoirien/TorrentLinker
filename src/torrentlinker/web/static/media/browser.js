@@ -123,25 +123,37 @@ function mediaMarkSelected() {
   for (const card of document.querySelectorAll(".media-row-card[data-id], .media-poster-button[data-id]")) card.setAttribute("aria-pressed", String(card.dataset.id === media.featureId));
 }
 // A chosen series unfolds under its description: one tab per season, then its episodes.
+let episodeRenderRevision = 0, episodeShelfSignature;
 async function mediaRenderEpisodes(row) {
+  const revision = ++episodeRenderRevision;
   const root = $("media-episodes");
-  if (!row || media.kind !== "video" || !row.series) { root.hidden = true; root.replaceChildren(); return; }
+  if (!row || media.kind !== "video" || !row.series) { root.hidden = true; root.replaceChildren(); episodeShelfSignature = undefined; return; }
   const version=media.request;
   const detail = await api(`media/items/${encodeURIComponent(row.id)}?${mediaQuery({indexed: true})}`);
-  if (media.featureId !== row.id || version!==media.request) return;
-  const previousSeason=root.dataset.owner===row.id?Number(root.querySelector("[data-season][aria-pressed=true]")?.dataset.season):row.season;
-  // A redraw of the same series keeps where its episodes were scrolled to.
-  const previousScroll=root.dataset.owner===row.id?root.querySelector(".media-episode-track")?.scrollLeft||0:0;
+  if (revision !== episodeRenderRevision || media.featureId !== row.id || version!==media.request) return;
   const episodes = detail.episodes || [];
   // A long series comes in pages (The X Files: 218 episodes): its last seasons too.
   for (let next = detail.episodes_next_offset, more = detail.episodes_has_more; more;) {
-    const page = await api(`media/items/${encodeURIComponent(row.id)}?${mediaQuery({episodes_offset: next, limit: 200})}`);
-    if (media.featureId !== row.id || version!==media.request) return;
+    const page = await api(`media/items/${encodeURIComponent(row.id)}?${mediaQuery({indexed: true, episodes_offset: next, limit: 200})}`);
+    if (revision !== episodeRenderRevision || media.featureId !== row.id || version!==media.request) return;
     episodes.push(...(page.episodes || [])); next = page.episodes_next_offset; more = page.episodes_has_more && (page.episodes || []).length > 0;
   }
-  root.hidden = !episodes.length; root.replaceChildren();root.dataset.owner=row.id;
+  const owner = JSON.stringify([mediaClient(), row.series, !!row.oav]);
+  const sameSeries = root.dataset.owner === owner;
+  const signature = JSON.stringify([owner, language, row.id, row.artwork_url, episodes.map(e => [
+    e.id, e.episode, e.episode_numbers, e.season, e.episode_title, e.release, e.title,
+    e.duration, e.position, e.watched, e.available, e.availability, e.preview_supported,
+  ])]);
+  if (sameSeries && episodeShelfSignature === signature) return;
+  const previousSeason = sameSeries ? Number(root.querySelector("[data-season][aria-pressed=true]")?.dataset.season) : row.season;
+  const previousList = sameSeries && root.querySelector(".media-episode-track");
+  const previousScroll = previousList ? previousList.scrollLeft : 0;
+  episodeShelfSignature = signature;
+  root.dataset.owner = owner;
+  root.hidden = !episodes.length;
+  if (!previousList || !episodes.length) root.replaceChildren();
   if (!episodes.length) return;
-  const header = element("div", undefined, "media-episodes-header"), list = element("div", undefined, "media-row-track media-episode-track");
+  const header = element("div", undefined, "media-episodes-header"), list = previousList || element("div", undefined, "media-row-track media-episode-track");
   header.append(element("h2", detail.series));
   const seasons = [...new Set(episodes.map(e => e.season).filter(s => s !== null && s !== undefined))].sort((a, b) => a - b);
   const show = season => {
@@ -169,13 +181,14 @@ async function mediaRenderEpisodes(row) {
     tab.dataset.season = season; header.append(tab);
   }
   // The episodes scroll like the home rows: the wheel moves them sideways, and ‹ › step a screen.
-  list.addEventListener("wheel", event => mediaRowWheel(list, event), {passive: false});
+  if (!previousList) list.addEventListener("wheel", event => mediaRowWheel(list, event), {passive: false});
   const step = direction => list.scrollBy({left: direction * Math.max(180, list.clientWidth - 180), behavior: "smooth"});
   const back = button("‹", () => step(-1), "icon-button"), forward = button("›", () => step(1), "icon-button");
   back.setAttribute("aria-label", say("Scroll left", "Défiler à gauche")); forward.setAttribute("aria-label", say("Scroll right", "Défiler à droite"));
   const arrows = element("span", undefined, "media-episode-arrows"); arrows.append(back, forward);
   header.append(arrows);
-  root.append(header, list);
+  if (previousList) root.firstElementChild.replaceWith(header);
+  else root.append(header, list);
   const season = seasons.includes(previousSeason) ? previousSeason : seasons.includes(detail.season) ? detail.season : seasons[0];
   show(season);
   if (season === previousSeason && previousScroll) list.scrollLeft = previousScroll;

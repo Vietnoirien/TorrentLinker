@@ -414,6 +414,28 @@ def test_movie_group_chooses_an_accessible_release_and_availability_filter_is_cu
         assert unavailable["rows"][0]["available"] is False
 
 
+def test_overlapping_season_editions_share_a_card_and_keep_both_files(tmp_path):
+    app, root = media_app(tmp_path)
+    for folder, count in (("original", 2), ("complete", 3)):
+        directory = root / folder
+        directory.mkdir()
+        for number in range(1, count + 1):
+            (directory / f"Show.S04E{number:02}.mkv").write_bytes(folder.encode())
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        series = browser.get("/api/media?client_id=default&kind=video&view=series").json()
+        card = next(row for row in series["rows"] if row["series"] == "Show")
+        assert card["episode_count"] == 3
+        endpoint = "/api/media/items/{}?client_id=default&indexed=true"
+        detail = browser.get(endpoint.format(card["id"])).json()
+        assert [row["episode"] for row in detail["episodes"]] == [1, 2, 3]
+        for episode, copies in zip(detail["episodes"], (2, 2, 1), strict=True):
+            versions = browser.get(endpoint.format(episode["id"])).json()["releases"]
+            assert len({version["id"] for version in versions}) == copies
+            assert all(version["episode"] == episode["episode"] for version in versions)
+
+
 def test_episode_details_have_explicit_pagination(tmp_path):
     app, root = media_app(tmp_path)
     for episode in range(1, 6):

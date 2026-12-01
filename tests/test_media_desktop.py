@@ -1301,6 +1301,29 @@ def test_series_card_unfolds_its_seasons_and_episodes(qtbot, tmp_path):
         )
         == 1
     )
+    video_js(
+        qtbot,
+        tab,
+        """
+        window.episodeTrack = document.querySelector('.media-episode-track');
+        window.episodeTrack.style.maxWidth = '90px';
+        window.episodeTrack.scrollLeft = 45;
+        window.episodeScroll = window.episodeTrack.scrollLeft;
+        window.episodeRefreshFinished = false;
+        mediaRenderEpisodes(media.selected).then(() => { window.episodeRefreshFinished = true; });
+    """,
+    )
+    video_wait(qtbot, tab, "window.episodeRefreshFinished")
+    assert video_js(
+        qtbot,
+        tab,
+        """
+        window.episodeScroll > 0 &&
+        window.episodeTrack === document.querySelector('.media-episode-track') &&
+        window.episodeTrack.scrollLeft === window.episodeScroll &&
+        document.querySelector('[data-season="2"]').getAttribute('aria-pressed') === 'true'
+    """,
+    )
     played = []
     tab.browser.hostRequested.connect(lambda action, body: played.append((action, body)))
     video_js(qtbot, tab, "document.querySelector('#media-episodes .media-episode-card').click()")
