@@ -65,7 +65,7 @@ def test_multitrack_studio_autosave_curve_and_render(tmp_path):
                 expect(panel.locator(".studio-track")).to_have_count(1)
                 expect(panel.locator("#studio-preview")).to_have_js_property("naturalWidth", 640)
                 page.screenshot(path="/tmp/tl-studio-editor.png", full_page=True)
-                panel.get_by_role("button", name="Close", exact=True).click()
+                panel.locator("#preroll-panel > header").get_by_role("button", name="Close").click()
                 page.evaluate(
                     "window.introsDone=false; void playPrerolls({steps:["
                     "{kind:'pause',seconds:60,title:'First'},"

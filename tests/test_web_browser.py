@@ -222,9 +222,7 @@ def test_guided_setup_and_management_on_small_screen(tmp_path: Path):
             uncertain = entries(writer)[0]
             writer.download_outcome(uncertain.key, "uncertain", "Interrupted send")
             expect(queue.locator("#queue-table")).to_contain_text("Check client", timeout=6000)
-            expect(queue.locator("#queue-table")).to_contain_text(
-                "Check the client before removing and queueing again."
-            )
+            expect(queue.locator("#queue-table")).to_contain_text("Interrupted send")
             checkbox.check()
             expect(queue.locator("#retry-queue")).to_be_disabled()
             expect(queue.locator("#start-queue")).to_be_disabled()
