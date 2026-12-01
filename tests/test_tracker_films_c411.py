@@ -682,7 +682,7 @@ def test_moved_numbered_film_matches_its_volume_after_upgrade(films):
     # Upgrade an already-organized library, without a rescan or a tracker request.
     folder = films.setup("default").settings.library_folders[0].path
     with films.db:
-        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v3'")
+        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v4'")
         films.db.execute(
             "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
             (
