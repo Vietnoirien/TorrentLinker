@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -1427,6 +1428,40 @@ def test_split_episodes_and_glued_release_language_keep_distinct_paths(world):
         assert "multi" not in str(moved.relative_to(world.series)).lower()
         assert moved.read_bytes() == bytes([part]) * 64
         assert moved.with_suffix(".fr.srt").read_text() == f"part {part}"
+
+
+def test_worker_finishes_items_already_in_library_without_opening_board(world):
+    world.organise()
+    loose = world.films / "Moon.2009.FRENCH.720p.BluRay.x264.mkv"
+    loose.write_bytes(b"video")
+    world.board._scans.clear()  # a fresh process, with no board request
+    world.queue.reconcile()
+    organised = world.films / "Moon (2009)" / "Moon (2009).mkv"
+    assert organised.read_bytes() == b"video"
+    world.queue.reconcile()
+    assert world.queue._db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 1
+    assert world.board.todo(str(world.films)) == []
+
+
+def test_backlog_retries_failed_moves_and_preserves_a_duplicate(world):
+    world.organise()
+    loose = world.films / "Moon.2009.FRENCH.720p.BluRay.x264.mkv"
+    loose.write_bytes(b"video")
+    world.board.scan([str(world.films)])
+    with world.queue._db as db:
+        db.execute("INSERT INTO jobs VALUES ('old','Ranger','owner',0,'failed')")
+        db.execute(
+            "INSERT INTO items(job,seq,prov,top,kind,state) VALUES ('old',0,?,?,?, 'failed')",
+            (str(world.films), str(loose), "film"),
+        )
+    world.queue.reconcile()
+    assert (world.films / "Moon (2009)" / "Moon (2009).mkv").is_file()
+    loose.write_bytes(b"second copy")
+    world.board.scan([str(world.films)])
+    world.queue.now = lambda: time.time() + 1800
+    world.queue.reconcile()
+    assert loose.read_bytes() == b"second copy"
+    assert world.queue._db.execute("SELECT count(*) FROM jobs").fetchone()[0] == 2
 
 
 def test_auto_polls_mapped_client_when_no_page_is_open(world):

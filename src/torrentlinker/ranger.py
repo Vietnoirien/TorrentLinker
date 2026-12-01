@@ -126,6 +126,7 @@ TITLES_FOR = 300.0  # seconds the suggestions keep the indexes' titles
 KINDS = {ContentKind.MOVIE: "films", ContentKind.SERIES: "series"}
 CONTENT = {"films": ContentKind.MOVIE, "series": ContentKind.SERIES, "other": ContentKind.OTHER}
 ACTOR = "Rangement"
+BACKLOG_ACTOR = "Rangement automatique (rattrapage)"
 HIDDEN = {TRASH_NAME, ".liens"}
 
 
@@ -321,6 +322,17 @@ class Board:
 
     def ready(self, path: str) -> bool:
         return self._scans.get(path, {}).get("state") == "ready"
+
+    def refresh_backlog(self, folders: set[str]) -> None:
+        with self._lock:
+            due = [
+                path
+                for path in folders
+                if self._scans.get(path, {}).get("state") != "scanning"
+                and time.time() - self._scans.get(path, {}).get("at", 0) >= 900
+            ]
+        if due:
+            self.scan(due)
 
     def ensure_scanned(self) -> None:
         """Read the folders the first time the board is asked for, then keep what was read."""
@@ -699,6 +711,7 @@ class Board:
                 "bytes": sum(i.size for i in items),
                 "pinned": sum(1 for p in self.provenances() if self.pinned(p) == lib["path"]),
                 "todo": len(scan.get("todo", ())) if scan else 0,
+                "pending_paths": [item.path for item in scan.get("todo", ())] if scan else [],
                 "ready": bool(scan and scan["state"] == "ready"),
                 "templates": self._templates(lib),
             })  # fmt: skip
@@ -1281,7 +1294,9 @@ class Board:
     def settle(self, prov: str, libraries: list[str]) -> bool:
         """A provenance that was a Library Folder and is now empty is replaced in the settings
         by the organised libraries that took its content; Member grants follow."""
-        if prov not in {str(f.path) for f in self.library_folders()} or not libraries:
+        if self.roles().get(prov) != "prov" or not libraries:
+            return False
+        if prov not in {str(f.path) for f in self.library_folders()}:
             return False
         self._scans[prov] = {"state": "scanning", "items": []}
         self._scans[prov] = {"state": "ready", "items": self._discover(prov), "at": time.time()}
@@ -1339,6 +1354,47 @@ class RangerQueue:
         self._launch(identifier)
         return identifier
 
+    def reconcile(self) -> None:
+        """Finish eligible work left in managed folders, even after a restart or missed poll."""
+        roots = {lib["path"] for lib in self.board.libraries()}
+        sources = {str(path) for path in self.board.auto_roots()}
+        folders = roots | sources
+        if not folders:
+            return
+        self.board.refresh_backlog(folders)
+        with self._lock:
+            recent = self._db.execute(
+                "SELECT i.top FROM items i JOIN jobs j ON i.job=j.id "
+                "WHERE i.state IN ('queued','running') OR j.created > ?",
+                (self.now() - 900,),
+            ).fetchall()
+        busy = {Path(row[0]) for row in recent}
+        rows = []
+        for folder in sorted(folders):
+            if not self.board.ready(folder):
+                continue
+            for item in self.board.todo(folder):
+                path = Path(item.path)
+                if not item.recognised or any(
+                    path.is_relative_to(other) or other.is_relative_to(path) for other in busy
+                ):
+                    continue
+                if folder in sources and not item.torrents:
+                    continue  # only complete client downloads are caught up at a download source
+                if any(
+                    t.get("complete") is not True or t.get("linked") or t.get("verifying")
+                    for t in item.torrents
+                ):
+                    continue
+                if folder in roots:
+                    plan = self.board.plan_item(item, folder)
+                    if plan.get("error") or plan.get("duplicate"):
+                        continue
+                rows.append({"top": item.path, "prov": folder, "kind": item.kind})
+                busy.add(path)
+        if rows:
+            self.enqueue("Ranger les éléments en attente", BACKLOG_ACTOR, rows)
+
     def resume(self) -> int:
         """After a restart: what was running goes back to the queue, and every batch with
         items left is run again; items already done are never repeated."""
@@ -1367,6 +1423,7 @@ class RangerQueue:
         items = [
             {"from": r["top"], "to": "", "job": identifier, "seq": r["seq"], "prov": r["prov"],
              "kind": r["kind"], "title": r["title"],
+             "automatic_backlog": job["actor"] == BACKLOG_ACTOR,
              **({"plan": json.loads(r["plan"])} if r["plan"] else {})}
             for r in rows
         ]  # fmt: skip
@@ -1379,7 +1436,21 @@ class RangerQueue:
     def planner(self, entry: dict[str, Any]) -> dict[str, Any]:
         with self._lock, self._db:
             self._db.execute("UPDATE jobs SET state='running' WHERE id=?", (entry["job"],))
+        if (
+            entry.get("automatic_backlog")
+            and not entry.get("plan")
+            and (
+                entry["from"] in self.board.storage.board()["kept"]
+                or not (
+                    self.board.roles().get(entry["prov"]) == "lib"
+                    or Path(entry["prov"]) in self.board.auto_roots()
+                )
+            )
+        ):
+            return {"error": "Automatic organisation is disabled for this item."}
         plan = self.board.plan(entry)
+        if entry.get("automatic_backlog") and plan.get("duplicate"):
+            plan = {"error": "Two editions share a destination. Review which edition to keep."}
         with self._lock, self._db:
             self._db.execute(
                 "UPDATE items SET state='running', dest=?, plan=? WHERE job=? AND seq=?",

@@ -458,17 +458,21 @@ def create_app(
             while not shutdown.wait(60):
                 try:
                     roots = board.auto_roots()
-                    if not roots:
-                        continue
-                    for profile in service.settings.client_profiles:
+                    for profile in service.settings.client_profiles if roots else ():
                         if profile.enabled:
                             try:
-                                client = for_client(profile.id).setup.client()
+                                from torrentlinker.paths import MappedQbit, PathMapper
+
+                                setup = for_client(profile.id).setup
+                                client = MappedQbit(
+                                    setup.client(), PathMapper(setup.settings.path_mappings)
+                                )
                                 auto_tidy.poll(profile.id, client, roots)
                             except Exception:
                                 logger.warning(
                                     "Auto could not check client %s.", profile.id, exc_info=True
                                 )
+                    ranger.reconcile()
                 except Exception:  # noqa: BLE001 - tried again a minute later
                     logger.warning("Auto could not run.", exc_info=True)
 

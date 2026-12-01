@@ -3,8 +3,8 @@
 A provenance with Auto on (the default for a Download Folder, off for an old library) ranges
 each release that finishes while it is on: the same move and rename as Ranger, queued as a
 Tâche, to the provenance's pinned library or, for Automatique, the one the kind and the
-placement rule pick. A release that was already finished when Auto went on is left to the
-Owner's Ranger.
+placement rule pick. The board worker also reconciles completed releases missed by this
+completion watcher, including unfinished naming in destination libraries.
 """
 
 from __future__ import annotations
