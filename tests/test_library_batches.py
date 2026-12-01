@@ -249,7 +249,9 @@ def test_reseed_again_after_verification_does_not_claim_verification_continues(
     assert window.library_model.status[entry.item.path] == "Already in torrent client"
 
 
-def test_verification_callbacks_after_window_close_leave_timer_stopped(qtbot, tmp_path, monkeypatch):
+def test_verification_callbacks_after_window_close_leave_timer_stopped(
+    qtbot, tmp_path, monkeypatch
+):
     window, *_ = setup(qtbot, tmp_path, monkeypatch)
     window.verify_timer.start()
     window.close()
