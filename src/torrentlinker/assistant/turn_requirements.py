@@ -38,6 +38,68 @@ def direct_client_action(request: str):
     return None
 
 
+def ranked_torrent_limits(request: str) -> dict:
+    """An explicit numeric size ranking in the owner's request, before any tool output."""
+    matches = {
+        (
+            int(m[1]),
+            "smallest_size" if m[2] in {"smallest", "petits", "petites"} else "largest_size",
+        )
+        for m in re.finditer(
+            r"\b(\d{1,5})\s+(?:(?:torrents?\s+)?(?:les?\s+)?plus\s+)?"
+            r"(largest|biggest|smallest|gros|grands|grandes|petits|petites)\b",
+            request.casefold(),
+        )
+    }
+    if len(matches) != 1:
+        return {}
+    count, ranking = matches.pop()
+    limits = {"count": count, "ranking": ranking}
+    if re.search(r"\b(?:per.client|par client|on each client)\b", request, re.I):
+        limits["count_scope"] = "per_client"
+    elif re.search(
+        r"\b(?:in total|au total|count_scope=global|across (?:both|all) clients)\b", request, re.I
+    ):
+        limits["count_scope"] = "global"
+    return limits
+
+
+def validate_bulk_selection(tool, args, limits, events):
+    """Check the actual selection receipt before a model can operate on its members."""
+    if tool == "select_torrents" and (limits or len(args.get("client_ids") or []) > 1):
+        criteria = args.get("criteria")
+        if not isinstance(criteria, dict) or not {"count", "ranking"} <= criteria.keys():
+            raise ValueError(
+                "Supply criteria.count and criteria.ranking explicitly in select_torrents."
+                + (f" This request requires {limits}." if limits else "")
+            )
+        actual = {**criteria, "count_scope": args.get("count_scope", "global")}
+        if any(actual.get(k) != v for k, v in limits.items()):
+            raise ValueError(f"The requested selection requires {limits}.")
+    if not limits:
+        return
+    if tool == "propose_action" and operation_of(args).get("kind") == "manage":
+        raise ValueError("Use manage_selection with the verified ranked selection.")
+    if tool != "manage_selection":
+        return
+    valid = set()
+    for event in events:
+        job = (event.get("result") or {}).get("job") or {}
+        if job.get("status") != "completed":
+            continue
+        result = job.get("result") or {}
+        actual = {**(result.get("criteria") or {}), "count_scope": result.get("count_scope")}
+        if any(actual.get(k) != v for k, v in limits.items()):
+            continue
+        if event["tool"] == "select_torrents" and result.get("ranking_complete", True):
+            valid.add(job["id"])
+        elif event["tool"] == "refine_selection" and result.get("parent_selection_id") in valid:
+            valid.discard(result["parent_selection_id"])
+            valid.add(job["id"])
+    if args.get("selection_id") not in valid:
+        raise ValueError("Use the completed ranked selection or its verified refinement.")
+
+
 def operation_of(arguments):
     operation = arguments.get("operation")
     if isinstance(operation, str):

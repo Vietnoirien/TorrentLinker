@@ -90,3 +90,50 @@ def test_repeated_completed_pause_reuses_receipt_until_a_different_control():
     assert completed_control(args, [{**event, "result": {"job": {"status": "failed"}}}]) is None
     resume = {"operation": {**args["operation"], "action": "resume"}}
     assert completed_control(args, [event, {**event, "arguments": resume}]) is None
+
+
+def test_ranked_control_requires_matching_receipt_and_keeps_refinement():
+    import pytest
+
+    from torrentlinker.assistant.turn_requirements import (
+        ranked_torrent_limits,
+        validate_bulk_selection,
+    )
+
+    limits = ranked_torrent_limits("Select the 4 largest seeding ebooks across two clients.")
+    assert limits == {"count": 4, "ranking": "largest_size"}
+    assert ranked_torrent_limits("Les 4 torrents les plus gros") == limits
+    assert ranked_torrent_limits("Select the 3 smallest") == {
+        "count": 3,
+        "ranking": "smallest_size",
+    }
+    assert ranked_torrent_limits("Compare sizes for client 4") == {}
+    global_limits = ranked_torrent_limits("Select the 4 largest in total")
+    assert global_limits == {**limits, "count_scope": "global"}
+    with pytest.raises(ValueError):
+        validate_bulk_selection(
+            "select_torrents", {"criteria": limits, "count_scope": "per_client"}, global_limits, []
+        )
+    for criteria in (None, {}, {"count": 1000, "ranking": "lowest_note_largest_size"}):
+        with pytest.raises(ValueError):
+            validate_bulk_selection("select_torrents", {"criteria": criteria}, limits, [])
+    validate_bulk_selection("select_torrents", {"criteria": limits}, limits, [])
+    result = {"criteria": limits, "ranking_complete": True}
+
+    def event(tool, id_, payload):
+        return {
+            "tool": tool,
+            "result": {"job": {"id": id_, "status": "completed", "result": payload}},
+        }
+
+    events = [
+        event("select_torrents", "wide", {"criteria": {"count": 1000}}),
+        event("select_torrents", "four", result),
+        event("refine_selection", "three", {**result, "parent_selection_id": "four"}),
+    ]
+    for bad in ("wide", "four", "unrelated"):
+        with pytest.raises(ValueError):
+            validate_bulk_selection("manage_selection", {"selection_id": bad}, limits, events)
+    validate_bulk_selection("manage_selection", {"selection_id": "three"}, limits, events)
+    with pytest.raises(ValueError):
+        validate_bulk_selection("propose_action", {"operation": {"kind": "manage"}}, limits, events)
