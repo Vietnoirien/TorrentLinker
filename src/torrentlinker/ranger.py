@@ -1107,12 +1107,19 @@ class Board:
                 )
             }
             main = [v for v in main if v not in features]
+        keep_folder_alias = (
+            item.kind == "series" and base == lib and str(top) not in self.storage.board()["titles"]
+        )
         video_facts = {}
         for video in main:
             relative = (
                 f"{top.name}/{video.relative_to(top).as_posix()}" if top.is_dir() else video.name
             )
             body = self._body(item, str(video))
+            # Enrichment may translate a series after it was filed. Its verified
+            # folder alias remains the on-disk title on subsequent organisation passes.
+            if keep_folder_alias and body.get("series_folder_alias") == top.name:
+                body = {**body, "series": top.name}
             if item.kind == "series" and not body.get("episode"):
                 # "Cowboy Bebop Session - part1.mkv" lost its number; the video still says
                 # "Session #12".
@@ -1121,17 +1128,16 @@ class Board:
             video_facts[video] = facts_of(body, relative)
         if item.kind == "series" and "{année}" in template.split("/")[0]:
             years = {v["année"] for v in video_facts.values()}
-            if "" in years and len(years) == 2:
-                year = next(y for y in years if y)
+            if len(years) > 1:
                 from torrentlinker.media_tracker import plain
 
                 title = plain(item.title)
                 matches = {
-                    row["year"]
+                    (row["keys"][-1], row["year"])
                     for row in self._known_titles()
                     if row["kind"] == "series" and title in row["keys"]
                 }
-                if matches == {year}:
+                if len(matches) == 1 and (year := next(iter(matches))[1]):
                     for facts in video_facts.values():
                         facts["année"] = year
         targets: dict[Path, Path] = {}

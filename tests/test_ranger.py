@@ -1570,3 +1570,29 @@ def test_short_numbered_special_is_organised_even_beside_a_long_finale(world):
     target = next(Path(r["to"]) for r in plan["renames"] if r["from"] == str(short))
     assert target.parent.name == "Saison 00"
     assert target.name.endswith("S00E02.mkv")
+
+
+def test_rescan_bilingual_series_preserves_filed_episodes_with_incidental_year(world):
+    world.organise()
+    alias = "Attack on Titan Shingeki no Kyojin"
+    root = world.series / alias
+    season = root / "Saison 01"
+    season.mkdir(parents=True)
+    localized = "L'Attaque des Titans"
+    (world.series / localized).mkdir()
+    db = world.media.db
+    db.execute("CREATE TABLE series_c411(title TEXT, original_title TEXT, year TEXT)")
+    db.execute("INSERT INTO series_c411 VALUES (?, '進撃の巨人', '2013')", (localized,))
+    for n, year in enumerate(("2000", ""), 1):
+        path = season / f"{alias} S01E0{n}.mkv"
+        path.write_bytes(b"episode")
+        body = dict(series=localized, series_folder_alias=alias, year=year, season=1, episode=n)
+        db.execute(
+            "INSERT INTO media_items VALUES (?, 'c', ?, ?)", (10 + n, str(path), json.dumps(body))
+        )
+    world.board.scan([str(world.series)])
+    item = next(i for i in world.board.items(str(world.series)) if i.path == str(root))
+    plan = world.board.plan_item(item, str(world.series))
+    assert not plan["error"]
+    assert plan["renames"] == []
+    assert Path(plan["new_top"]) == root
