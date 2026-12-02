@@ -67,6 +67,13 @@ def until(check, timeout=45):
     pytest.fail("Client did not reach the expected state")
 
 
+def client_version(client):
+    try:
+        return client._inner.check()
+    except Exception:
+        return False
+
+
 @dataclass
 class Cluster:
     root: Path
@@ -190,13 +197,7 @@ def cluster(tmp_path_factory):
                     },
                 )
 
-            def ready(client=client):
-                try:
-                    return client._inner.check()
-                except Exception:
-                    return False
-
-            version = until(ready)
+            version = until(lambda client=client: client_version(client))
             print(f"{name}: {version}")
         gateway = json.loads(docker("network", "inspect", network))[0]["IPAM"]["Config"][0][
             "Gateway"
@@ -499,10 +500,18 @@ def test_web_combined_overview_and_same_hash_actions_are_isolated(cluster, tmp_p
         assert all(cluster.clients[name].torrent(hash) for name in ("deluge", "transmission"))
         # A stopped container must not block refreshed rows from the surviving clients.
         docker("stop", "-t", "3", cluster.containers["qbit-a"])
-        completed(browser, {"kind": "refresh", "client_id": "all"})
-        overview = browser.get("/api/torrents?client_id=all&limit=200").json()
-        assert overview["client_errors"]
-        assert {r["client_name"] for r in overview["rows"]} >= {"qbit-b", "deluge", "transmission"}
+        try:
+            completed(browser, {"kind": "refresh", "client_id": "all"})
+            overview = browser.get("/api/torrents?client_id=all&limit=200").json()
+            assert overview["client_errors"]
+            assert {r["client_name"] for r in overview["rows"]} >= {
+                "qbit-b",
+                "deluge",
+                "transmission",
+            }
+        finally:
+            docker("start", cluster.containers["qbit-a"])
+            until(lambda: client_version(cluster.clients["qbit-a"]))
 
 
 @pytest.mark.parametrize("name", IMAGES)
