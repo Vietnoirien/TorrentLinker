@@ -49,6 +49,14 @@ def test_review_sort_send_and_resume_plan_in_browser(tmp_path):
             page = browser.new_page(viewport={"width": 1600, "height": 1100}, locale="en-US")
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
+            # Keep the header in the offline state exercised below. A live profile
+            # refresh can otherwise clear the notice before the click.
+            page.route(
+                "**/api/zen/profile?*",
+                lambda route: route.fulfill(
+                    json={"error": "failed", "refresh_after": time.time() + 3600}
+                ),
+            )
             page.goto(f"http://127.0.0.1:{port}/")
             page.locator("#login-password").fill("test-password-long")
             page.locator("#login-form button").click()

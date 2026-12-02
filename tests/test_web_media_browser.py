@@ -451,7 +451,10 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             assert resumed["track_result"]["sequence"] == command_sequence
             assert resumed["track_result"]["applied"]
             assert not resumed["paused"]
-            page.unroute("**/api/media/sessions/*", player_transport)
+            # A heartbeat can still be fetching its real response after reporting
+            # the command acknowledgement. Let its interceptor finish before
+            # opening the chat through the unmodified session API.
+            page.unroute_all(behavior="wait")
             # Complete a real MCP -> player -> backend preparation, without injected commands.
             with page.expect_response(lambda reply: reply.url.endswith("/chat")) as attached:
                 player_action(page, "#media-chat")
@@ -1314,8 +1317,13 @@ def test_cinematic_home_keeps_the_banner_and_menu_pinned_while_rows_scroll(tmp_p
             track = media_locator(page, ".media-row-track").first
             # The scan publishes partial shelves. Wait for enough cards to overflow
             # the 1280px viewport before exercising horizontal wheel navigation.
-            expect(track.locator(".media-row-card").nth(9)).to_be_attached(timeout=15000)
-            assert track.evaluate("node => node.scrollWidth > node.clientWidth")
+            frame.wait_for_function(
+                """() => {
+                    const row = document.querySelector('.media-row-track');
+                    return row && row.clientWidth > 0 && row.scrollWidth > row.clientWidth;
+                }""",
+                timeout=15000,
+            )
             # The wheel over a row scrolls the row, not the page.
             track.hover()
             before = frame.evaluate("scrollY")
