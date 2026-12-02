@@ -16,6 +16,19 @@ appdir=build/AppDir
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin"
 cp -a dist/torrentlinker/. "$appdir/usr/bin/"
+# Qt Multimedia loads the VA libraries even when playback uses software decoding.
+# Bundle the loader libraries; the graphics driver still comes from the host.
+for library in libva.so.2 libva-drm.so.2; do
+  target="$appdir/usr/bin/_internal/$library"
+  if [ ! -f "$target" ]; then
+    source_path=$(cc -print-file-name="$library")
+    if [ ! -f "$source_path" ]; then
+      echo "Missing $library. Install libva2 and libva-drm2 before packaging." >&2
+      exit 1
+    fi
+    cp -L "$source_path" "$target"
+  fi
+done
 # Use the host compiler runtime together with its Mesa/LLVM drivers. The runtime
 # collected on Ubuntu 22.04 can lack symbols required by newer system drivers,
 # preventing GLX initialization. Remove versioned files and symlinks, including
