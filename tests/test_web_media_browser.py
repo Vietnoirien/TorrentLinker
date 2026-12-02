@@ -832,8 +832,16 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             ).click()
             expect(player_locator(page, "#player-queue li")).to_have_count(1)
             assert page.locator("#media-audio").evaluate("node => node.paused") is True
+
+            def save_playlist(control):
+                with page.expect_response(
+                    lambda r: "/api/media/playlists" in r.url and r.request.method == "POST"
+                ) as saved:
+                    control.click()
+                assert saved.value.ok
+
             page.once("dialog", lambda dialog: dialog.accept("Evening listening"))
-            player_locator(page, "#player-playlist-save").click()
+            save_playlist(player_locator(page, "#player-playlist-save"))
             expect(media_locator(page, "#media-playlist-list")).to_contain_text("Evening listening")
             cache_check = page.evaluate("""async () => {
               const owner = playerPlaylistsClient, queue = [...media.queue];
@@ -901,7 +909,7 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             ).click()
             expect(media_locator(page, "#media-show-queue")).to_have_text("Playback queue · 3")
             media_locator(page, "#media-playlist-name").fill("Full listening")
-            media_locator(page, "#media-save-playlist button").click()
+            save_playlist(media_locator(page, "#media-save-playlist button"))
             expect(media_locator(page, "#media-playlist-list")).to_contain_text("Full listening")
             page.wait_for_timeout(1300)
             page.reload()
@@ -913,7 +921,7 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             assert not player_locator(page, "#player-queue-details").evaluate("node => node.open")
             expect(media_locator(page, "#media-save-playlist button")).to_be_enabled()
             media_locator(page, "#media-playlist-name").fill("Restored listening")
-            media_locator(page, "#media-save-playlist button").click()
+            save_playlist(media_locator(page, "#media-save-playlist button"))
             expect(media_locator(page, "#media-playlist-list")).to_contain_text(
                 "Restored listening"
             )
@@ -922,11 +930,7 @@ def test_media_playback_survives_browsing_and_contextual_chat(tmp_path):
             expect(media_option(page, "#media-music-tab")).to_be_visible()
             media_option(page, "#media-music-tab").click()
             media_locator(page, "#media-playlist-name").fill("Original client queue")
-            with page.expect_response(
-                lambda r: "/api/media/playlists" in r.url and r.request.method == "POST"
-            ) as saved:
-                media_locator(page, "#media-save-playlist button").click()
-            assert saved.value.ok
+            save_playlist(media_locator(page, "#media-save-playlist button"))
             assert "Original client queue" in [
                 p["name"]
                 for p in page.request.get(

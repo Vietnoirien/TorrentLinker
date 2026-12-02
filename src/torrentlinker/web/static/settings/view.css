@@ -40,6 +40,7 @@ main,
   align-content: start;
   gap: 6px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .settings-field input,
 .settings-field select,

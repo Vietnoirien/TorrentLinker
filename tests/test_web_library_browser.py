@@ -4,12 +4,11 @@ import hashlib
 import os
 import socket
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
-from tests.shell_support import shell_navigate
+from tests.shell_support import shell_navigate, wait_for_server
 
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
 
@@ -58,10 +57,7 @@ def test_folder_explorer_and_candidate_review(tmp_path):
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.02)
+    wait_for_server(server, thread)
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()

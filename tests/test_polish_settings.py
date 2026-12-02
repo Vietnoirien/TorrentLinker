@@ -107,6 +107,9 @@ def test_settings_web_keyboard_and_zoom(tmp_path, language, theme, zoom):
 
     config, setup, _, _ = prepared(tmp_path)
     setup.settings.language, setup.settings.theme = language, theme
+    long_folder = Path(setup.settings.download_folders.default) / ("Collection" * 12)
+    long_folder.mkdir()
+    setup.settings.download_folders.default = str(long_folder)
     app = create_app(
         config, password="test-password-long", service_override=setup, monitor_verifications=False
     )
