@@ -137,7 +137,7 @@ def test_chat_image_endpoint_requires_login_and_never_fetches_private_redirects(
 def test_native_cover_loads_async_resizes_and_survives_transcript_refresh(
     qtbot, public_images, monkeypatch, tmp_path
 ):
-    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtGui import QDesktopServices, QImageReader
 
     from torrentlinker.gui.chat_images import ChatImages
     from torrentlinker.gui.chat_transcript import MessageText
@@ -146,6 +146,14 @@ def test_native_cover_loads_async_resizes_and_survives_transcript_refresh(
     url = "https://covers.example/cover.png"
     cache = ChatImages()
     opened = []
+    gui_thread = threading.get_ident()
+    reader_size = QImageReader.size
+
+    def gui_reader_size(reader):
+        assert threading.get_ident() == gui_thread, "worker entered Qt image plugin discovery"
+        return reader_size(reader)
+
+    monkeypatch.setattr(QImageReader, "size", gui_reader_size)
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda value: opened.append(value.toString()))
     widget = MessageText(f"![Film poster]({url})", images=cache)
     qtbot.addWidget(widget)

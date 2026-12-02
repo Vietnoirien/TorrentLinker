@@ -1,14 +1,15 @@
 """Asynchronous image previews shared across transcript refreshes."""
 
 from collections import OrderedDict
+from io import BytesIO
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PIL import Image
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 from shiboken6 import isValid
 
 from torrentlinker.assistant.images import fetch_image, image_url
 from torrentlinker.gui.tasks import run_in_background
-from torrentlinker.gui.torrent_details import decode_preview
 from torrentlinker.upload_assets import inline_image
 
 
@@ -29,9 +30,15 @@ class ChatImages(QObject):
             return None
         self.pending.add(url)
 
-        def finished(image):
+        def finished(preview):
             if not isValid(self):
                 return
+            image = None
+            if preview is not None:
+                pixels, width, height = preview
+                image = QImage(
+                    pixels, width, height, width * 4, QImage.Format.Format_RGBA8888
+                ).copy()
             self.pending.discard(url)
             self.images[url] = image
             while len(self.images) > 32:
@@ -39,12 +46,16 @@ class ChatImages(QObject):
             self.ready.emit(url, image)
 
         def load():
-            return decode_preview(inline[0] if inline else fetch_image(url)[0]).scaled(
-                360,
-                360,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            # Qt may already be loading image plugins while laying out the transcript.
+            # Decode independently on the worker and deliver owned pixels to the GUI.
+            data = inline[0] if inline else fetch_image(url)[0]
+            with Image.open(BytesIO(data), formats=("PNG", "JPEG", "GIF", "WEBP")) as source:
+                if source.width * source.height > 40_000_000:
+                    raise ValueError("Image dimensions exceed preview limit")
+                side = max(source.size)
+                size = tuple(max(1, round(360 * n / side)) for n in source.size)
+                image = source.convert("RGBA").resize(size, Image.Resampling.LANCZOS)
+                return image.tobytes(), image.width, image.height
 
         run_in_background(load, finished, lambda error: finished(None))
         return None
