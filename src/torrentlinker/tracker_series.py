@@ -230,6 +230,8 @@ class TrackerSeries(TrackerRows, AgeRatings):
                     manual TEXT NOT NULL DEFAULT '', download_url TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(tracker, infohash));
                 CREATE INDEX IF NOT EXISTS series_release_tkey ON series_release(tkey);
+                CREATE INDEX IF NOT EXISTS series_pack_size ON series_release(size)
+                    WHERE pack IN ('complete','season');
                 CREATE TABLE IF NOT EXISTS series_title
                     (tkey TEXT PRIMARY KEY, tmdb TEXT NOT NULL, manual INTEGER NOT NULL DEFAULT 0,
                     checked REAL);

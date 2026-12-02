@@ -828,3 +828,90 @@ def test_version_and_double_episode_survive_arrival_scan_and_ranger(
     assert legacy["series"] == organized.split("/")[0]
     assert legacy["episode"] == numbers[0]
     assert legacy.get("episode_numbers", [legacy["episode"]]) == numbers
+
+
+def test_organised_series_match_pack_size_and_catalogue_aliases_after_move(tmp_path):
+    app, root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    db = media.db
+
+    def facts(alias, title, year):
+        key = json.dumps([alias.lower(), year])
+        db.execute(
+            "INSERT INTO series_c411(tkey,title,original_title,year,overview,genres,poster,fetched)"
+            " VALUES (?,?,?,?,?,?,?,1)",
+            (
+                key,
+                title,
+                title,
+                year,
+                "Series overview",
+                '["Mystère"]',
+                f"https://image.tmdb.org/{year}.jpg",
+            ),
+        )
+        return key
+
+    def episode(folder, number, size):
+        path = root / folder / "Saison 01" / f"show S01E{number:02}.mkv"
+        body = dict(
+            kind="video",
+            title="Pilot",
+            episode_title="Pilot",
+            season=1,
+            episode=number,
+            series=folder,
+            description="Episode synopsis",
+            identity_source="filename",
+        )
+        db.execute(
+            "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
+            (str(path), "default", str(path), str(root), size, 1, 1, json.dumps(body)),
+        )
+        return path
+
+    with db:
+        modern = facts("the signal", "The Signal", "2014")
+        classic = facts("the signal", "The Signal", "1970")
+        db.execute(
+            "INSERT INTO series_release(tracker,infohash,name,tkey,size,pack)"
+            " VALUES ('c411','one','The Signal',?,30,'complete')",
+            (modern,),
+        )
+        first = episode("The Signal", 1, 11)
+        second = episode("The Signal", 2, 19)
+        other = episode("Unknown Signal", 1, 30)
+        archive = facts(
+            "foreign archive alternate name integrale custom", "Foreign Archive", "1999"
+        )
+        db.execute(
+            "INSERT INTO series_release(tracker,infohash,name,tkey,size,pack)"
+            " VALUES ('c411','two',?, ?,22,'season')",
+            ("Foreign Archive S02 (Another Language: Arc / Foreign Archive: Arc)", archive),
+        )
+        aliases = [episode(n, 1, 14) for n in ("Alternate Name Integral", "Another Language")]
+        db.execute("DELETE FROM media_options WHERE key='migration-catalogue-aliases-v1'")
+        media._restore_catalogue_aliases()
+
+    def read(path):
+        return json.loads(
+            db.execute("SELECT body FROM media_items WHERE path=?", (str(path),)).fetchone()[0]
+        )
+
+    for path in (first, second):
+        assert read(path)["remote_artwork"].endswith("/2014.jpg")
+        assert read(path)["description"] == "Episode synopsis"
+    assert all(read(path)["remote_artwork"].endswith("/1999.jpg") for path in aliases)
+    assert "remote_artwork" not in read(other)
+    # A second edition with the same title AND the same byte count stays ambiguous.
+    db.execute(
+        "INSERT INTO series_release(tracker,infohash,name,tkey,size,pack)"
+        " VALUES ('c411','three','The Signal',?,30,'season')",
+        (classic,),
+    )
+    for path in (first, second):
+        b = read(path)
+        del b["remote_artwork"]
+        db.execute("UPDATE media_items SET body=? WHERE path=?", (json.dumps(b), str(path)))
+    media._resolve_series_folders("default")
+    assert all("remote_artwork" not in read(path) for path in (first, second))

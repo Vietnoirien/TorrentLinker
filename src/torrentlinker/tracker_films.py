@@ -196,6 +196,12 @@ class TrackerFilms(TrackerRows, AgeRatings):
                     overview TEXT, genres TEXT, runtime INTEGER, poster TEXT, artwork TEXT,
                     fetched REAL);
             """)
+            for table in ("film_meta", "film_c411"):
+                for column in ("title", "original_title"):
+                    self.db.execute(
+                        f"CREATE INDEX IF NOT EXISTS {table}_{column}_year"
+                        f" ON {table}({column} COLLATE NOCASE,year)"
+                    )
             # Which release a film's c411 facts came from (see `_films_save`).
             if "source" not in {r[1] for r in self.db.execute("PRAGMA table_info(film_c411)")}:
                 self.db.execute("ALTER TABLE film_c411 ADD COLUMN source TEXT NOT NULL DEFAULT ''")
@@ -534,7 +540,7 @@ class TrackerFilms(TrackerRows, AgeRatings):
                 named, named_year = parse_release(PurePath(row["path"]).stem)
                 if named and named_year:
                     tkeys.append(film_key(named, named_year))
-                facts = self._film_facts(tkeys)
+                facts = self._film_facts(tkeys) or self._film_alias_facts(title, year)
                 if facts and self._library_fill(body, facts):
                     updates.append((json.dumps(body), client_id, row["id"]))
             elif body.get("release_details") and body.get("description"):
@@ -554,6 +560,25 @@ class TrackerFilms(TrackerRows, AgeRatings):
                     "UPDATE media_items SET body=? WHERE client=? AND id=?", updates
                 )
         self._films_save(found, replace=False)
+
+    def _film_alias_facts(self, title: str, year: str) -> dict[str, Any] | None:
+        """A release key may be in another language than either published film title."""
+        if not title or not year:
+            return None
+        with self.lock:
+            rows = [
+                row
+                for table in ("film_meta", "film_c411")
+                for row in self.db.execute(
+                    f"SELECT * FROM {table} WHERE (title=? COLLATE NOCASE AND year=?)"
+                    " OR (original_title=? COLLATE NOCASE AND year=?)",
+                    (title, year, title, year),
+                )
+            ]
+        identities = {(r["original_title"] or r["title"]).casefold() for r in rows}
+        if len(identities) == 1:
+            return dict(max(rows, key=lambda r: (bool(r["poster"]), bool(r["overview"]))))
+        return None
 
     def _undated_film_facts(self, title: str, size: int) -> dict[str, Any] | None:
         """Recover the year only when the exact title and file size identify one edition."""

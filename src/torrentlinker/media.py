@@ -24,6 +24,7 @@ from torrentlinker import media_artwork, media_tracks
 from torrentlinker.accounts import OWNER, OWNER_ACTOR, Actor, Permission
 from torrentlinker.domain import ContentKind
 from torrentlinker.film_names import VOLUME, volume_title
+from torrentlinker.library_series import SeriesAliases, library_name, name_key
 from torrentlinker.tracker_films import TrackerFilms
 from torrentlinker.tracker_series import TrackerSeries
 
@@ -264,6 +265,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         import_media(self.db)
         self.index_items()
         self._restore_indexed_library_facts()
+        self._restore_catalogue_aliases()
 
     # What a listing narrows by, read out of each item's body so SQLite can index it. The
     # value is computed on read (VIRTUAL), so nothing is stored twice and no write path has
@@ -613,6 +615,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 "SELECT * FROM media_items WHERE path=? OR substr(path, 1, ?)=? OR instr(body, ?)",
                 (str(old), len(str(old)) + 1, str(old) + "/", escaped),
             ).fetchall()
+        series_changes: dict[str, set[str]] = {}
         followed = 0
         for row in rows:
             body = _rebased(json.loads(row["body"]), old, new)
@@ -631,6 +634,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     if body.get("content_id") == identity(str(here)):
                         body["content_id"] = new_id
                     self._follow_episode(body, there)
+                    if body.get("series"):
+                        series_changes.setdefault(row["client"], set()).add(body["series"])
                     self._fill_indexed_library_facts(body, there, row["size"])
                     self.db.execute(
                         "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)",
@@ -647,6 +652,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     )
         if not any(Path(r["path"]) == old or Path(r["path"]).is_relative_to(old) for r in rows):
             followed += self._read_new(new)
+        for client, titles in series_changes.items():
+            self._resolve_series_folders(client, titles)
         return followed
 
     def _library_folder(self, client_id: str, path: Path) -> str | None:
@@ -722,6 +729,83 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         (json.dumps(body), row["client"], row["id"]),
                     )
 
+    def _restore_catalogue_aliases(self):
+        key = "migration-catalogue-aliases-v1"
+        with self.lock, self.db:
+            if self.db.execute("SELECT 1 FROM media_options WHERE key=?", (key,)).fetchone():
+                return
+            for (client,) in self.db.execute("SELECT DISTINCT client FROM media_items"):
+                self._resolve_series_folders(client)
+            films = self.db.execute(
+                "SELECT client,id,body FROM media_items WHERE c_kind='video'"
+                " AND coalesce(c_series,'')='' AND c_year!=''"
+            ).fetchall()
+            for row in films:
+                body = json.loads(row["body"])
+                if body.get("remote_artwork") or body.get("artwork"):
+                    continue
+                facts = self._film_alias_facts(body.get("title"), body["year"])
+                if facts and self._library_fill(body, facts):
+                    self.db.execute(
+                        "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                        (json.dumps(body), row["client"], row["id"]),
+                    )
+            self.db.execute("INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,))
+
+    def _resolve_series_folders(self, client, titles=None):
+        """Use all indexed episodes in each physical folder after a scan or move is committed."""
+        if titles is not None and not titles:
+            return
+        condition = "client=? AND c_kind='video' AND c_series!=''"
+        values = [client]
+        if titles is not None:
+            condition += " AND c_series IN (" + ",".join("?" for _ in titles) + ")"
+            values.extend(titles)
+        with self.lock, self.db:
+            groups = {}
+            for row in self.db.execute(
+                f"SELECT id,path,size,body FROM media_items WHERE {condition}", values
+            ):
+                path = Path(row["path"])
+                name = series_folder(path)
+                if name:
+                    groups.setdefault((path.parent.parent, name), []).append(row)
+            for (folder, name), rows in groups.items():
+                missing = []
+                pack_size = 0
+                complete = True
+                for row in rows:
+                    body = json.loads(row["body"])
+                    pack_size += row["size"]
+                    if body.get("incomplete") or body.get("missing"):
+                        complete = False
+                    if not (
+                        body.get("description")
+                        and body.get("genre")
+                        and (body.get("remote_artwork") or body.get("artwork"))
+                    ):
+                        missing.append((row["id"], body))
+                if not missing:
+                    continue
+                generation = self.series_revision()
+                if getattr(self, "_alias_generation", None) != generation:
+                    self._library_aliases = SeriesAliases(self.db)
+                    self._alias_generation = generation
+                year = re.search(r"\((\d{4})\)(?:\s*\[[^]]+\])*\s*$", folder.name)
+                facts = self._library_aliases.match(
+                    self.db, name, year[1] if year else "", pack_size if complete else 0
+                )
+                if facts is None:
+                    continue
+                for identifier, body in missing:
+                    if self._library_fill(body, {**dict(facts), "title": ""}):
+                        if name_key(name) != library_name(name):
+                            body["series_folder_alias"], body["series"] = name, facts["title"]
+                        self.db.execute(
+                            "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                            (json.dumps(body), client, identifier),
+                        )
+
     def _fill_indexed_library_facts(self, body, path=None, size=0):
         """Fill gaps from the local tracker index as soon as a video enters the library."""
         from torrentlinker.media_tracker import film_key
@@ -763,7 +847,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     keys.append(
                         film_key(title[: match.start(1)] + alias + title[match.end(1) :], year)
                     )
-                facts = self._film_facts(keys)
+                facts = self._film_facts(keys) or self._film_alias_facts(title, str(year))
                 if facts:
                     self._library_fill(body, facts)
             elif size and body.get("identity_source") == "filename":
@@ -855,6 +939,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             folder = self._library_folder(client_id, new)
             if folder is None:
                 continue
+            titles = set()
             for path in files:
                 extension = path.suffix.lower()
                 if extension not in VIDEO | AUDIO or path.is_symlink():
@@ -869,7 +954,10 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         (identity(str(path)), client_id, str(path), folder, stat.st_size,
                          stat.st_mtime_ns, time.time(), json.dumps(body)),
                     )  # fmt: skip
+                if body.get("series"):
+                    titles.add(body["series"])
                 added += 1
+            self._resolve_series_folders(client_id, titles)
         return added
 
     def scan(self, client_id, stop, progress):
@@ -1139,6 +1227,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             self.series_refresh(client_id, setup, stop)
             self.series_followed(client_id)
         self.library_facts(client_id)
+        self._resolve_series_folders(client_id)
         self.prefetch_posters(client_id, stop, progress)
         if stop.is_set():
             return {"cancelled": True}

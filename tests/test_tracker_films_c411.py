@@ -821,3 +821,20 @@ def test_animated_series_localized_folder_uses_premiere_year(films):
             assert body["remote_artwork"] == POSTER.format("example")
         else:
             assert "description" not in body
+
+
+def test_library_film_uses_the_original_title_and_year_without_merging_namesakes(films):
+    for name, original in [("Le passage", "Crossing"), ("Le passage", "Another Crossing")]:
+        films.db.execute(
+            "INSERT INTO film_c411(tkey,title,original_title,year,overview,poster)"
+            " VALUES (?,?,?,'2012','A synopsis',?)",
+            (film_key(original + " edition", "2012"), name, original, POSTER.format(original)),
+        )
+    for title, year, matched in [
+        ("Crossing", "2012", True),
+        ("Crossing", "2011", False),
+        ("Le passage", "2012", False),
+    ]:
+        body = dict(kind="video", title=title, year=year, identity_source="filename")
+        films._fill_indexed_library_facts(body)
+        assert bool(body.get("remote_artwork")) == matched
