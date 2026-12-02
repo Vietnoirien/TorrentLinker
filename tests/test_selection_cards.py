@@ -6,7 +6,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QDialog, QLabel, QPushButton
 
 from tests import test_catalogue_selection
-from tests.shell_support import shell_navigate
+from tests.shell_support import shell_navigate, wait_for_server
 from tests.test_tool_activity import narrative_run
 from torrentlinker.gui.chat_transcript import ChatTranscript, MessageText
 
@@ -232,7 +232,6 @@ def test_native_card_preview(qtbot, tmp_path):
 def test_browser_cards_open_modal_and_keep_exact_pagination(tmp_path, root_path, upload):
     import socket
     import threading
-    import time
     from urllib.parse import parse_qs, urlsplit
 
     import uvicorn
@@ -290,10 +289,7 @@ def test_browser_cards_open_modal_and_keep_exact_pagination(tmp_path, root_path,
     worker.start()
     calls, remote = [], []
     try:
-        for _ in range(100):
-            if server.started:
-                break
-            time.sleep(0.02)
+        wait_for_server(server, worker)
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             page = browser.new_page(viewport={"width": 1280, "height": 720}, color_scheme="dark")
@@ -344,7 +340,9 @@ def test_browser_cards_open_modal_and_keep_exact_pagination(tmp_path, root_path,
             )
             page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}{root_path}/")
             page.locator("#login-password").fill("test-password-long")
-            page.locator("#login-form button").click()
+            with page.expect_response(lambda r: r.url.endswith("/api/login")) as login:
+                page.locator("#login-form button").click()
+            assert login.value.ok
             expect(page.locator("#workspace")).to_be_visible()
             page.route("**/api/assistant/jobs*", lambda route: route.fulfill(json=[run]))
             shell_navigate(page, "assistant")

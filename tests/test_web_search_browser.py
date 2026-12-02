@@ -10,7 +10,7 @@ import time
 import httpx
 import pytest
 
-from tests.shell_support import shell_navigate
+from tests.shell_support import shell_navigate, wait_for_server
 from tests.test_web_jobs import Client
 from tests.test_web_search import HASHES, fake_net
 
@@ -32,11 +32,9 @@ def serve(tmp_path, roots=(), connector=None):
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.02)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    wait_for_server(server, thread)
     base = f"http://127.0.0.1:{port}"
     with httpx.Client(base_url=base, headers={"X-TorrentLinker": "1"}) as setup:
         assert setup.post("/api/login", json={"password": "test-password-long"}).status_code == 200

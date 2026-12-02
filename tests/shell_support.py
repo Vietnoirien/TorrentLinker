@@ -1,5 +1,18 @@
 """Operate the shared shell through its visible desktop or narrow controls."""
 
+import time
+
+
+def wait_for_server(server, worker):
+    deadline = time.monotonic() + 60
+    while not server.started:
+        if not worker.is_alive():
+            raise AssertionError("Fixture server exited during startup")
+        if time.monotonic() >= deadline:
+            server.should_exit = True
+            raise AssertionError("Fixture server did not start within 60 seconds")
+        time.sleep(0.02)
+
 
 def shell_navigate(page, view):
     page.locator("#workspace").wait_for(state="visible")

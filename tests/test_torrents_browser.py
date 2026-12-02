@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.shell_support import shell_close_drawer, shell_navigate, shell_open_navigation
+from tests.shell_support import (
+    shell_close_drawer,
+    shell_navigate,
+    shell_open_navigation,
+    wait_for_server,
+)
 
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
 
@@ -59,10 +64,7 @@ def test_sort_filters_columns_and_refresh_preserve_selection(tmp_path):
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.02)
+    wait_for_server(server, thread)
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
@@ -307,10 +309,7 @@ def test_tracker_preview_apply_and_dialog_cleanup(tmp_path):
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.02)
+    wait_for_server(server, thread)
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
@@ -405,10 +404,7 @@ def test_a_slow_list_neither_chains_refreshes_nor_closes_an_open_filter(tmp_path
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.02)
+    wait_for_server(server, thread)
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
@@ -485,10 +481,7 @@ def torrent_selection_panel(tmp_path):
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.02)
+    wait_for_server(server, thread)
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
