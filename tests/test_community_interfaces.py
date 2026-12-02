@@ -6,17 +6,21 @@ from fastapi.testclient import TestClient
 
 from tests.test_community import H, observation
 from tests.test_web_jobs import login
-from tests.test_web_profile import ORIGIN, OWNER, prepared
+from tests.test_web_profile import ORIGIN, OWNER, prepared, prepared_setup
 from torrentlinker.community import DEFAULTS
 from torrentlinker.gui.community_view import CommunityView
 
 
 def ready(tmp_path, monkeypatch):
     app, setup = prepared(tmp_path, monkeypatch)
+    return app, setup, observed_workspace(setup)
+
+
+def observed_workspace(setup):
     w = setup.profile_workspace()
     w.refresh(setup.settings.indexer.url, "fake-key")
     w.community.observe("42", observation())
-    return app, setup, w
+    return w
 
 
 def js(qtbot, view, script):
@@ -54,7 +58,7 @@ def test_native_approved_design_and_persistent_editor(qtbot, tmp_path, monkeypat
         return
     from PySide6.QtGui import QColor, QPalette
 
-    _, _, w = ready(tmp_path, monkeypatch)
+    w = observed_workspace(prepared_setup(tmp_path, monkeypatch))
     view = CommunityView(w, "en")
     palette = view.palette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#161d23"))

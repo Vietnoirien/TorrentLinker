@@ -214,13 +214,20 @@ def test_uncertain_handoff_stays_visible_and_is_not_retried(tmp_path, monkeypatc
     assert client.downloads == [candidate.infohash]
 
 
-def _exit_after_download_handoff(directory):
+def _exit_after_download_handoff(directory, data):
     import json
     import os
     from pathlib import Path
 
-    store, indexer, client, candidate, data, folder = setup_queue(directory)
-    enqueue(store.for_client("other"), indexer, candidate, folder)
+    store = Store(directory / "state.db")
+    indexer = Indexer(
+        "https://example.test/api",
+        "private-key",
+        http=httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=data))
+        ),
+    )
+    client = FakeQbit()
 
     def accept_then_exit(data, folder, tags):
         # Durable stand-in for a Torrent Client accepting the request before the
@@ -238,12 +245,16 @@ def test_process_exit_after_handoff_preserves_uncertainty_and_client_scope(tmp_p
     import json
     import multiprocessing
 
+    store, indexer, _, candidate, data, folder = setup_queue(tmp_path)
+    enqueue(store.for_client("other"), indexer, candidate, folder)
+    store._db.close()
     child = multiprocessing.get_context("spawn").Process(
-        target=_exit_after_download_handoff, args=(tmp_path,)
+        target=_exit_after_download_handoff, args=(tmp_path, data)
     )
     child.start()
     try:
-        child.join(10)
+        child.join(90)
+        assert not child.is_alive(), "The client handoff did not complete before the watchdog"
         assert child.exitcode == 0
         accepted = json.loads((tmp_path / "accepted.json").read_text())
         store = Store(tmp_path / "state.db")

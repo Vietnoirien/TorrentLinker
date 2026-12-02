@@ -15,7 +15,7 @@ OWNER = {"X-TorrentLinker": "1"}
 ORIGIN = "chrome-extension://" + "a" * 32
 
 
-def prepared(tmp_path, monkeypatch):
+def prepared_setup(tmp_path, monkeypatch):
     setup = Setup(tmp_path, (), ServerSecrets(tmp_path))
     setup.secrets.update({"indexer-api-key": "fake-key"})
     monkeypatch.setattr(
@@ -26,6 +26,11 @@ def prepared(tmp_path, monkeypatch):
             )
         ),
     )
+    return setup
+
+
+def prepared(tmp_path, monkeypatch):
+    setup = prepared_setup(tmp_path, monkeypatch)
     app = create_app(
         tmp_path, password="test-password-long", service_override=setup, monitor_verifications=False
     )
