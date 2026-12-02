@@ -631,7 +631,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     if body.get("content_id") == identity(str(here)):
                         body["content_id"] = new_id
                     self._follow_episode(body, there)
-                    self._fill_indexed_library_facts(body, there)
+                    self._fill_indexed_library_facts(body, there, row["size"])
                     self.db.execute(
                         "INSERT OR REPLACE INTO media_items VALUES (?,?,?,?,?,?,?,?)",
                         (new_id, row["client"], str(there), folder, row["size"],
@@ -702,27 +702,27 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
     def _restore_indexed_library_facts(self):
         """Apply the move-time lookup once to videos already present before this update."""
-        key = "migration-library-index-facts-v6"
+        key = "migration-library-index-facts-v7"
         with self.lock, self.db:
             if not self.db.execute(
                 "INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,)
             ).rowcount:
                 return
             rows = self.db.execute(
-                "SELECT client, id, path, body FROM media_items WHERE c_kind='video'"
+                "SELECT client, id, path, size, body FROM media_items WHERE c_kind='video'"
             ).fetchall()
             for row in rows:
                 body = json.loads(row["body"])
                 before = body.copy()
                 self._follow_episode(body, Path(row["path"]))
-                self._fill_indexed_library_facts(body, Path(row["path"]))
+                self._fill_indexed_library_facts(body, Path(row["path"]), row["size"])
                 if body != before:
                     self.db.execute(
                         "UPDATE media_items SET body=? WHERE client=? AND id=?",
                         (json.dumps(body), row["client"], row["id"]),
                     )
 
-    def _fill_indexed_library_facts(self, body, path=None):
+    def _fill_indexed_library_facts(self, body, path=None, size=0):
         """Fill gaps from the local tracker index as soon as a video enters the library."""
         from torrentlinker.media_tracker import film_key
 
@@ -766,6 +766,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 facts = self._film_facts(keys)
                 if facts:
                     self._library_fill(body, facts)
+            elif size and body.get("identity_source") == "filename":
+                facts = self._undated_film_facts(title, size)
+                if facts:
+                    self._library_fill(body, facts)
+                    body["year"] = str(facts["year"])
             return
         # An episode's release year need not be the series premiere year. Look up all
         # indexed years for the exact series name and leave remakes to release matching.
@@ -776,16 +781,20 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 " WHERE tkey >= ? AND tkey < ? ORDER BY fetched DESC",
                 (prefix, prefix + "\uffff"),
             ).fetchall()
-        if not rows and path and series_folder(path) == title:
+        year_match = None
+        if path and series_folder(path) == title:
+            year_match = re.search(r"\((\d{4})\)(?:\s*\[[^]]+\])*\s*$", path.parent.parent.name)
+            if year_match:
+                rows = [r for r in rows if r["year"] == year_match[1]]
+        if not rows and year_match:
             # Release folders and the French index can use different language variants
             # of the animated-series suffix. Require the complete title and premiere year.
-            year_match = re.search(r"\((\d{4})\)(?:\s*\[[^]]+\])*\s*$", path.parent.parent.name)
             name = self._plain(title)
             for suffix, translated in (
                 (" the animated series", " la serie animee"),
                 (" la serie animee", " the animated series"),
             ):
-                if year_match and name.endswith(suffix):
+                if name.endswith(suffix):
                     year = year_match[1]
                     alias = name.removesuffix(suffix) + translated
                     with self.lock:
@@ -820,7 +829,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     ]
                 if all(matches):
                     joined = matches[0] + matches[1]
-                    if len({(r["title"], r["year"]) for r in joined}) == 1:
+                    if len({(r["title"], r["year"]) for r in joined}) == 1 and (
+                        not year_match or joined[0]["year"] == year_match[1]
+                    ):
                         rows = joined
                         body["series_folder_alias"] = title
                         body["series"] = rows[0]["title"]
@@ -850,7 +861,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     continue
                 stat = path.stat()
                 body = self.inspect(path, extension, client_id, folder)
-                self._fill_indexed_library_facts(body, path)
+                self._fill_indexed_library_facts(body, path, stat.st_size)
                 body["missing"], body["incomplete"] = False, False
                 with self.lock, self.db:
                     self.db.execute(
@@ -1060,7 +1071,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                                 body["remote_artwork"] = source.get("image_url") or ""
                                 facts = source.get("facts") or {}
                                 body["year"] = str(facts.get("releaseDate") or body["year"])[:4]
-                        self._fill_indexed_library_facts(body, path)
+                        self._fill_indexed_library_facts(body, path, stat.st_size)
                         body["sidecar_signature"] = sidecar_signature
                         body["incomplete"] = partial_name or _unfinished_path(path, incomplete)
                         body["missing"] = False

@@ -644,6 +644,35 @@ def test_moved_series_uses_series_facts_and_preserves_episode_identity(films):
         )
     films._fill_indexed_library_facts(episode)
     assert "description" not in episode
+    from pathlib import Path
+
+    films._fill_indexed_library_facts(episode, Path("The Example (1989)/Season 01/Pilot.mkv"))
+    assert episode["description"] == "Une série."
+    assert episode["title"] == "Pilot"
+
+
+def test_undated_library_film_requires_unique_release_size_and_title(films):
+    for year, size in (("2008", 80), ("2016", 150)):
+        key = film_key("The Strangers", year)
+        films.db.execute(
+            "INSERT INTO film_release(tracker,infohash,title,tkey,size) VALUES(?,?,?,?,?)",
+            ("c411", year, "The Strangers", key, size),
+        )
+        films.db.execute(
+            "INSERT INTO film_c411(tkey,title,year,overview) VALUES(?,?,?,?)",
+            (key, "The Strangers", year, "Match " + year),
+        )
+    original = dict(kind="video", title="The Strangers", identity_source="filename")
+    for title, size in (("The Stranger", 150), ("The Strangers", 151)):
+        row = dict(original, title=title)
+        films._fill_indexed_library_facts(row, size=size)
+        assert "year" not in row
+    matched = original.copy()
+    films._fill_indexed_library_facts(matched, size=150)
+    assert (matched["year"], matched["description"]) == ("2016", "Match 2016")
+    films.db.execute("UPDATE film_release SET size=150 WHERE infohash='2008'")
+    films._fill_indexed_library_facts(original, size=150)
+    assert "year" not in original
 
 
 def test_moved_numbered_film_matches_its_volume_after_upgrade(films):
@@ -682,7 +711,7 @@ def test_moved_numbered_film_matches_its_volume_after_upgrade(films):
     # Upgrade an already-organized library, without a rescan or a tracker request.
     folder = films.setup("default").settings.library_folders[0].path
     with films.db:
-        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v6'")
+        films.db.execute("DELETE FROM media_options WHERE key='migration-library-index-facts-v7'")
         films.db.execute(
             "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
             (

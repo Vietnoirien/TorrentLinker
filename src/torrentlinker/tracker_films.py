@@ -509,7 +509,7 @@ class TrackerFilms(TrackerRows, AgeRatings):
 
         with self.lock:
             rows = self.db.execute(
-                "SELECT id, path, body FROM media_items WHERE client=?", (client_id,)
+                "SELECT id, path, size, body FROM media_items WHERE client=?", (client_id,)
             ).fetchall()
         updates, found = [], {}
         for row in rows:
@@ -517,7 +517,14 @@ class TrackerFilms(TrackerRows, AgeRatings):
             if body.get("kind") != "video" or body.get("series"):
                 continue
             title, year = (body.get("title") or "").strip(), str(body.get("year") or "")
-            if not title or not year:
+            if not title:
+                continue
+            if not year:
+                if body.get("identity_source") == "filename":
+                    facts = self._undated_film_facts(title, row["size"])
+                    if facts and self._library_fill(body, facts):
+                        body["year"] = str(facts["year"])
+                        updates.append((json.dumps(body), client_id, row["id"]))
                 continue
             tkeys = [film_key(t, year) for t in (title, body.get("original_title")) if t]
             bare = not body.get("description") or not (
@@ -547,6 +554,23 @@ class TrackerFilms(TrackerRows, AgeRatings):
                     "UPDATE media_items SET body=? WHERE client=? AND id=?", updates
                 )
         self._films_save(found, replace=False)
+
+    def _undated_film_facts(self, title: str, size: int) -> dict[str, Any] | None:
+        """Recover the year only when the exact title and file size identify one edition."""
+        if size <= 0:
+            return None
+        prefix = film_key(title, "")[:-3]
+        with self.lock:
+            keys = self.db.execute(
+                "SELECT DISTINCT tkey FROM film_release"
+                " WHERE tkey >= ? AND tkey < ? AND size=? LIMIT 2",
+                (prefix, prefix + "\uffff", size),
+            ).fetchall()
+            if len(keys) == 1:
+                facts = self._film_facts([keys[0][0]])
+                if facts and facts.get("year"):
+                    return facts
+        return None
 
     def _film_facts(self, tkeys: list[str]) -> dict[str, Any] | None:
         """The facts the index holds for a film key: TMDb's when it identified it, else c411's."""
