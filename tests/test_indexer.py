@@ -806,3 +806,43 @@ def test_rss_retains_nonvideo_structured_facts_without_inferring_from_names():
     </item></channel></rss>"""
     row = make_indexer(lambda request: httpx.Response(200, text=xml)).search(SearchQuery())[0]
     assert row.metadata == {"platform": "Linux", "license": "Freeware", "format": "DEB"}
+
+
+@pytest.mark.parametrize("secondary", [False, True], ids=["c411", "torznab"])
+def test_origin_timeout_does_not_repeat_for_each_reseed_item(secondary):
+    from torrentlinker.torznab import TorznabIndexer
+
+    clock = FakeClock()
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.host == "other.example":
+            return httpx.Response(200, content=b"d4:infodee")
+        return httpx.Response(522 if len(requests) == 1 else 200, text=SEARCH_XML)
+
+    if secondary:
+        indexer = TorznabIndexer(
+            "https://c411.example/api",
+            "secret",
+            clock=clock.time,
+            sleep=clock.sleep,
+            http=httpx.Client(transport=httpx.MockTransport(respond)),
+        )
+    else:
+        indexer = make_indexer(respond, clock, extra_keys=["secret"])
+
+    errors = []
+    with indexer.background():
+        for title in ["Film One", "Film Two", "Film Three"]:
+            with pytest.raises(httpx.HTTPError) as failed:
+                indexer.search(SearchQuery(q=title))
+            errors.append(str(failed.value))
+
+    assert len(requests) == 1
+    assert len(set(errors)) == 1
+    assert "522" in errors[0] and "https://" not in errors[0]
+    assert indexer.fetch_torrent(Candidate("other host", 1, "https://other.example/file"))
+    clock.sleep(60)
+    assert indexer.search(SearchQuery(q="Film Two"))
+    assert len(requests) == 3

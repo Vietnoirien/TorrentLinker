@@ -7,6 +7,8 @@ network, goes through it only when the user asks.
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -16,6 +18,32 @@ SCHEMES = ("http", "https", "socks5", "socks5h")
 
 _internet: str | None = None
 _torrent_client: str | None = None
+
+
+class TrackerTimeouts:
+    """A 522 is an origin outage. Other searches and keys cannot get around it."""
+
+    message = "The tracker did not respond (HTTP 522). Retry in one minute."
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._until: dict[tuple[str, str | None, int | None], float] = {}
+        self._lock = threading.Lock()
+
+    def check(self, url: str) -> None:
+        parts = urlsplit(url)
+        origin = (parts.scheme, parts.hostname, parts.port)
+        with self._lock:
+            if self._until.get(origin, 0) > self._clock():
+                raise httpx.ConnectTimeout(self.message)
+            self._until.pop(origin, None)
+
+    def observe(self, url: str, response: httpx.Response) -> None:
+        if response.status_code == 522:
+            parts = urlsplit(url)
+            with self._lock:
+                self._until[(parts.scheme, parts.hostname, parts.port)] = self._clock() + 60
+            raise httpx.HTTPStatusError(self.message, request=response.request, response=response)
 
 
 def proxy_url(address: str, username: str = "", password: str = "") -> str | None:

@@ -102,6 +102,11 @@ const api = async (action, body = {}) =>
   });
 let refreshing = false;
 let refreshRequest = 0;
+let lastRefreshError = "";
+function showRefreshError(message) {
+  if (message !== lastRefreshError) $("error").textContent = message;
+  lastRefreshError = message;
+}
 async function refresh(force = false) {
   if (!active || (refreshing && !force)) return;
   refreshing = true;
@@ -110,18 +115,18 @@ async function refresh(force = false) {
   try {
     const value = await api("state");
     if (g !== generation || request !== refreshRequest) return;
+    showRefreshError(value.error || "");
     if (JSON.stringify(snapshot) === JSON.stringify(value)) return;
     snapshot = value;
     const paths = new Set(snapshot.rows.map(r=>r.path));
     const previousSize = checked.size;
     checked = new Set([...checked].filter(path=>paths.has(path)));
     if (checked.size !== previousSize) await api("selection", {paths:[...checked]});
-    $("error").textContent = value.error || "";
     if (!snapshot.rows.some((r) => r.path === selected))
       selected = snapshot.rows[0]?.path || "";
     render();
   } catch (e) {
-    if (g === generation && request === refreshRequest) $("error").textContent = e.message;
+    if (g === generation && request === refreshRequest) showRefreshError(e.message);
   } finally { if (request === refreshRequest) refreshing = false; }
 }
 async function perform(action, body = {}) {
@@ -741,6 +746,7 @@ window.addEventListener("reseed-environment", (e) => {
   const openFolder = value.folder_dialog_request && value.folder_dialog_request !== environment.folder_dialog_request;
   if (value.clear || value.client !== environment.client) {
     generation++;
+    lastRefreshError = "";
     previewSequence++;
     browseForm = null;
     snapshot = { rows: [], setup: { folders: [] }, progress: {} };

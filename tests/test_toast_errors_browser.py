@@ -110,3 +110,54 @@ def test_buttons_are_busy_while_they_run_and_errors_stay_until_closed(tmp_path):
     finally:
         server.should_exit = True
         thread.join(5)
+
+
+def test_reseed_polls_do_not_reopen_dismissed_tracker_outage(tmp_path):
+    from playwright.sync_api import expect, sync_playwright
+
+    server, thread, base = serve(tmp_path)
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page(locale="fr-FR")
+            # Drive the same state snapshots the Qt bridge publishes during a batch.
+            page.route(
+                "**/reseed/transport.js*",
+                lambda route: route.fulfill(
+                    content_type="application/javascript",
+                    body="""
+                    window.reseedReady = () => {};
+                    window.outage = "The tracker did not respond (HTTP 522). Retry in one minute.";
+                    window.polls = 0;
+                    window.reseedTransport = Promise.resolve(async () => ({
+                      rows: [], setup: { folders: [] }, error: window.outage,
+                      progress: { done: ++window.polls }
+                    }));
+                    """,
+                ),
+            )
+            page.goto(base + "/static/reseed/view.html")
+            page.evaluate(
+                """window.dispatchEvent(new CustomEvent('reseed-environment', {
+                  detail: { active: true, client: 'fixture', language: 'fr' }
+                }))"""
+            )
+            alert = page.locator(".tl-toast.bad")
+            expect(alert).to_have_text(
+                "Le tracker ne répond pas (HTTP 522). Réessayez dans une minute.×"
+            )
+            alert.get_by_role("button", name="Fermer").click()
+            page.evaluate("refresh(true)")
+            expect(alert).to_have_count(0)
+            page.evaluate("async () => { window.outage = ''; await refresh(true); }")
+            page.evaluate(
+                """async () => {
+                  window.outage = 'The tracker did not respond (HTTP 522). Retry in one minute.';
+                  await refresh(true);
+                }"""
+            )
+            expect(alert).to_have_count(1)
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(5)

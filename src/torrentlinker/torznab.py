@@ -154,6 +154,7 @@ class TorznabIndexer:
         self._http = http or net.client(timeout=30, follow_redirects=True)
         self._sleep = sleep
         self.pacer = Pacer(clock, sleep)
+        self._timeouts = net.TrackerTimeouts(clock)
         self._caps_lock = threading.Lock()
         self._modes: dict[SearchMode, set[str]] | None = None
         self._thread = threading.local()
@@ -255,14 +256,16 @@ class TorznabIndexer:
         stop = getattr(self._thread, "stop", None)
         waits = 0
         while True:
+            self._timeouts.check(url)
             wait = self.pacer.next_in()
             if not background and wait > FOREGROUND_PATIENCE:
                 raise RateLimited(wait)
-            with self.pacer.turn(background, stop):
+            with self.pacer.turn(background, stop, lambda: self._timeouts.check(url)):
                 response = self._http.get(
                     url, params={**params, "apikey": self.api_key} if params is not None else None
                 )
                 self.pacer.observe(response.headers)
+                self._timeouts.observe(url, response)
             if response.status_code == 429:
                 wait = retry_after(response, self._fallback)
                 self.pacer.rest(wait)

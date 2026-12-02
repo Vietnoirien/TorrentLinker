@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
-from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -284,6 +283,7 @@ class Indexer:
         self.api_key = api_key  # the main key: profile, stored URLs, the first slot
         self._http = http or net.client(timeout=30, follow_redirects=True)
         self._clock = clock
+        self._timeouts = net.TrackerTimeouts(clock)
         self._sleep = sleep
         self._cache = cache
         self.extra_keys = tuple(extra_keys)
@@ -840,14 +840,22 @@ class Indexer:
                 continue
             lane = slot.queue(queue)
             url, params, headers = build(slot.key)
-            before_send = None
-            if queue == "api":
-                before_send = partial(self.account_budget.count_account_request, backfill=backfill)
+
+            def before_send(request_url: str = url) -> None:
+                if method == "GET":
+                    self._timeouts.check(request_url)
+                if queue == "api":
+                    self.account_budget.count_account_request(backfill=backfill)
+
+            if method == "GET":
+                self._timeouts.check(url)
             with lane.turn(background, stop, before_send):
                 last = self._http.request(method, url, params=params, headers=headers, json=json)
                 lane.observe(last.headers)
                 if queue == "api":
                     self.account_budget.observe(last.headers)
+                if method == "GET":
+                    self._timeouts.observe(url, last)
             if last.status_code == 429:
                 wait = _retry_after(last)
                 slot.resting[queue] = self._clock() + wait
