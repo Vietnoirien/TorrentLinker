@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from torrentlinker.profile import ProfileError
 from torrentlinker.updates import installed_version
 
 ROOT = Path(__file__).parent.resolve()
@@ -19,7 +20,7 @@ ISSUES = "https://github.com/Vietnoirien/TorrentLinker/issues/new"
 def unexpected(error: BaseException) -> bool:
     # Input validation, cancellation and network/filesystem errors already have recovery UI.
     return not isinstance(
-        error, (ValueError, OSError, httpx.HTTPError, KeyboardInterrupt, SystemExit)
+        error, (ValueError, OSError, httpx.HTTPError, ProfileError, KeyboardInterrupt, SystemExit)
     )
 
 

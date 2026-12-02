@@ -159,7 +159,8 @@ class ZenBand(ShellView):
                 "Enter your c411 key in Settings → Connections to see your Zen Balance."
             ),
             ProfileProblem.UNAUTHORIZED: self.tr(
-                "c411 refused the key: check it in Settings → Connections."
+                "The profile endpoint refused the primary API key (HTTP 401). "
+                "Check the saved key in Settings → Connections."
             ),
             ProfileProblem.MISSING_SCOPE: self.tr(
                 'Your c411 key cannot read your profile: create one with the "Profil '

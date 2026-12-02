@@ -3,6 +3,7 @@
 import json
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 from fastapi.testclient import TestClient
 
 from tests.test_web_jobs import login
@@ -10,6 +11,53 @@ from tests.test_web_plan_execution import prepared
 from torrentlinker import crash_reports
 from torrentlinker.web.app import create_app
 from torrentlinker.web.jobs import Jobs
+
+
+def test_desktop_profile_retries_report_status_and_recover_without_crash_dialog(
+    qtbot, tmp_path, monkeypatch
+):
+    from torrentlinker.gui.tasks import run_in_background
+    from torrentlinker.profile_workspace import ProfileWorkspace
+
+    responses = iter([401, 401, 403, 429, 503, 200])
+
+    def profile(request):
+        assert request.url.path == "/api/user/profile"
+        return httpx.Response(next(responses), json={"id": "42", "username": "demo"})
+
+    monkeypatch.setattr(
+        "torrentlinker.net.client",
+        lambda **kw: httpx.Client(transport=httpx.MockTransport(profile)),
+    )
+    reports = []
+    monkeypatch.setattr(
+        "torrentlinker.gui.crash_reports.offer_report", lambda error, **kw: reports.append(error)
+    )
+    workspace = ProfileWorkspace(tmp_path)
+    done, errors = [], []
+
+    def refresh():
+        return workspace.refresh("https://tracker.test/api/torznab", "K")
+
+    for count, reason in enumerate(
+        ["unauthorized", "unauthorized", "missing-scope", "rate-limited", "failed"], 1
+    ):
+        run_in_background(refresh, done.append, errors.append)
+        qtbot.waitUntil(lambda count=count: len(errors) == count)
+        assert workspace.state()["error"] == reason
+
+    run_in_background(refresh, done.append, errors.append)
+    qtbot.waitUntil(lambda: bool(done))
+    assert workspace.state()["api"]["username"] == "demo"
+    assert workspace.state()["error"] is None
+    assert not reports
+
+    def defect():
+        raise RuntimeError("unexpected worker defect")
+
+    run_in_background(defect, done.append, errors.append)
+    qtbot.waitUntil(lambda: len(reports) == 1)
+    assert reports == [errors[-1]]
 
 
 def test_trace_drops_private_messages_paths_names_hashes_and_source(monkeypatch):

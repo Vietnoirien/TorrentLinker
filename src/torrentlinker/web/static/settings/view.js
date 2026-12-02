@@ -453,7 +453,7 @@ function c411Tab(form) {
       value: structuredClone(data.indexer),
     });
     return [
-      `c411 ${say("answers", "répond")}`,
+      `c411 Torznab ${say("responded", "a répondu")}`,
       `${result.categories} ${say("categories", "catégories")}`,
       `${result.keys} ${say(result.keys === 1 ? "key" : "keys", result.keys === 1 ? "clé" : "clés")}`,
     ].join(" · ");

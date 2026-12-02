@@ -1123,8 +1123,8 @@ function showZenProfile(data) {
       "Ajoutez une clé API avec le droit profile:read dans Paramètres → Indexeur.",
     ),
     unauthorized: say(
-      "API key refused. Check Settings → Indexer and refresh.",
-      "Clé API refusée. Vérifiez Paramètres → Indexeur puis actualisez.",
+      "The profile endpoint refused the primary API key (HTTP 401). Check the saved key in Settings → Connections.",
+      "Le profil a refusé la clé API principale (HTTP 401). Vérifiez la clé enregistrée dans Paramètres → Connexions.",
     ),
     "missing-scope": say(
       "The API key needs profile:read access.",

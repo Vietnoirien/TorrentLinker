@@ -11160,8 +11160,8 @@ c411 refuse un upload dont l’uploader ne partage pas : ne le publiez pas avant
     </message>
     <message>
         <location filename="../gui/zen_view.py" line="1077"/>
-        <source>c411 refused the key: check it in Settings → Connections.</source>
-        <translation>c411 a refusé la clé : vérifiez-la dans Paramètres → Connexions.</translation>
+        <source>The profile endpoint refused the primary API key (HTTP 401). Check the saved key in Settings → Connections.</source>
+        <translation>Le profil a refusé la clé API principale (HTTP 401). Vérifiez la clé enregistrée dans Paramètres → Connexions.</translation>
     </message>
     <message>
         <location filename="../gui/zen_view.py" line="1080"/>
