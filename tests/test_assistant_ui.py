@@ -34,6 +34,19 @@ def provider(request):
     )
 
 
+def test_desktop_poll_after_assistant_shutdown(qtbot, tmp_path):
+    from torrentlinker.gui.assistant import AssistantTab
+
+    app = create_app(tmp_path, password="test-password-long")
+    with TestClient(app):
+        widget = AssistantTab(lambda: app.state.assistant)
+        qtbot.addWidget(widget)
+        widget.show()
+        widget.activate()
+    # A timer tick can reach the tab after the background server closes its database.
+    widget.refresh_run()
+
+
 def test_desktop_discussion_keeps_the_composer_available(qtbot, tmp_path, monkeypatch):
     from torrentlinker.gui.assistant import AssistantTab
 

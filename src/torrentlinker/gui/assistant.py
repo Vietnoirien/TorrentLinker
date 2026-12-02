@@ -652,6 +652,13 @@ class AssistantTab(QWidget):
     def refresh_run(self):
         if not self.service or not self.isVisible():
             return
+        # The background server closes its database under this same lock.
+        with self.service.lock:
+            if self.service.closed:
+                return
+            self._refresh_visible_run()
+
+    def _refresh_visible_run(self):
         self.conversation_data = self.service.conversations()
         self.conversations.set_rows(self.conversation_data, self.conversation_id)
         rows = self.service.history(self.conversation_id) if self.conversation_id else []
