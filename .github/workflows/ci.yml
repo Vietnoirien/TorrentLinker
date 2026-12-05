@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     runs-on: ubuntu-latest
     env:
       QT_AUDIO_BACKEND: pulseaudio
@@ -41,6 +42,7 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1280x900x24" timeout --kill-after=20s 50m python -m pytest -vv -o faulthandler_timeout=90
 
   windows-library:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Windows Library rescan regression
     runs-on: windows-latest
     timeout-minutes: 15
@@ -78,6 +80,7 @@ jobs:
           Get-ChildItem "$env:APPDATA\TorrentLinker" -Filter torrentlinker.log -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName }
 
   browser:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Browser workflow acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -102,6 +105,7 @@ jobs:
       - run: pytest -q tests/test_selection_cards.py tests/test_web_browser.py tests/test_request_details.py tests/test_assistant_ui.py tests/test_upload_restart.py tests/test_reseed_workspace_browser.py tests/test_web_library_browser.py tests/test_community_browser.py tests/test_upload_guided_browser.py tests/test_web_search_browser.py tests/test_feed_browser.py tests/test_torrents_browser.py tests/test_media_video_panel.py tests/test_web_media_browser.py tests/test_media_tracker_browser.py tests/test_media_chat_panel.py tests/test_documentation_browser.py tests/test_catalogue_browser.py tests/test_web_plan_browser.py tests/test_seeding_browser.py tests/test_settings_browser.py tests/test_achievement_browser.py tests/test_community_site_browser.py tests/test_polish_settings.py tests/test_folder_settings_ui.py tests/test_request_capacity_browser.py tests/test_files_confirmation_browser.py tests/test_organisation_help_browser.py tests/test_rebalance_browser.py
 
   qbittorrent:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Reseed against qBittorrent ${{ matrix.name }}
     runs-on: ubuntu-24.04
     env:
@@ -153,6 +157,7 @@ jobs:
         run: cat "$RUNNER_TEMP/qbt.log"
 
   docker-paths:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Path Mappings against qBittorrent in Docker
     runs-on: ubuntu-24.04
     env:
@@ -182,6 +187,7 @@ jobs:
         run: docker logs tl-qbt
 
   deluge:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Reseed and Path Mappings against Deluge ${{ matrix.version }} in Docker
     runs-on: ubuntu-24.04
     strategy:
@@ -228,6 +234,7 @@ jobs:
         run: docker logs tl-deluge; docker logs tl-deluge-paths
 
   transmission:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Reseed and Path Mappings against Transmission 4.1.3 in Docker
     runs-on: ubuntu-24.04
     env:
@@ -270,6 +277,7 @@ jobs:
         run: docker logs tl-transmission; docker logs tl-transmission-paths
 
   rtorrent:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Reseed and Plans against rTorrent 0.15 in Docker
     runs-on: ubuntu-24.04
     env:
@@ -297,6 +305,7 @@ jobs:
         run: docker logs tl-rtorrent
 
   seedbox-transfers:
+    if: ${{ github.actor_id == '148948293' && github.triggering_actor == 'Vietnoirien' }}
     name: Seedbox transfers on isolated SFTP and torrent clients
     runs-on: ubuntu-24.04
     env:
