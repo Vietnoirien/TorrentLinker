@@ -1839,3 +1839,87 @@ def test_compatible_quality_keeps_film_time_captions_and_clicks(tmp_path):
         server.should_exit = True
         thread.join(timeout=10)
         listener.close()
+
+
+def test_one_play_gesture_recovers_through_managed_stream_to_decoded_video(tmp_path, monkeypatch):
+    """The original and the copied picture fail. The same Play tap starts H.264 with sound."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.test_media_conversion import video
+    from tests.test_media_tracker_browser import serve
+    from torrentlinker import media_hardware
+    from torrentlinker.media_hardware import VideoDevice
+
+    device = VideoDevice("fixture", "Fixture GPU", "vaapi", "/unavailable")
+    monkeypatch.setattr(media_hardware, "video_devices", lambda: (device,))
+    server, thread, base = serve(tmp_path, "en")
+    try:
+        folder = tmp_path / "media" / "Oppenheimer"
+        (folder / "Oppenheimer.2023.mp4").unlink()
+        video(folder / "Oppenheimer.2023.mkv", seconds=12)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--autoplay-policy=user-gesture-required"])
+            page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
+            page.add_init_script("""
+                window.ManagedMediaSource = window.MediaSource;
+                window.MediaSource = undefined;
+                const canPlay = HTMLMediaElement.prototype.canPlayType;
+                HTMLMediaElement.prototype.canPlayType = function(mime) {
+                    return mime === "video/x-matroska" ? "probably" : canPlay.call(this, mime);
+                };
+            """)
+            attempted = []
+
+            def stream(route):
+                quality = parse_qs(urlsplit(route.request.url).query).get("quality", ["original"])[
+                    0
+                ]
+                attempted.append(quality)
+                if quality in {"original", "sound"}:
+                    route.fulfill(content_type="video/mp4", body=b"invalid video")
+                elif attempted.count("source") == 1:
+                    route.fulfill(status=429, headers={"Retry-After": "1"}, body="{}")
+                else:
+                    route.continue_()
+
+            page.route(re.compile(r"/api/media/items/[^/]+/(playback/)?stream\?"), stream)
+            page.goto(base)
+            page.locator("#login-password").fill("test-password-long")
+            page.locator("#login-form button.primary").click()
+            shell_navigate(page, "media")
+            checkbox = media_option(page, "#media-processors input")
+            expect(checkbox).not_to_be_checked()
+            with page.expect_response(
+                lambda r: "/api/media/video-processing" in r.url and r.request.method == "POST"
+            ) as saved:
+                checkbox.check()
+            assert saved.value.ok
+            with page.expect_response(
+                lambda r: "/api/media/video-processing" in r.url and r.request.method == "POST"
+            ):
+                checkbox.uncheck()
+            media_option(page, "#media-refresh").click()
+            media_locator(page, "#media-library-options > summary").click()
+            play = media_locator(page, ".media-feature-actions .media-primary")
+            expect(play).to_be_enabled(timeout=25000)
+            play.tap()
+            player = page.locator("#media-video")
+            expect(player).to_have_js_property("videoWidth", 320, timeout=30000)
+            expect(player).to_have_js_property("paused", False)
+            deadline = time.monotonic() + 15
+            while player.evaluate("v => v.currentTime") <= 0.25:
+                assert time.monotonic() < deadline, "Decoded video did not advance"
+                page.wait_for_timeout(100)
+            assert player.evaluate(
+                "v => v.disableRemotePlayback && v.currentSrc.startsWith('blob:')"
+            )
+            assert list(dict.fromkeys(attempted)) == ["original", "sound", "source"]
+            assert attempted.count("source") == 2  # Queued playback resumed without another tap.
+            expect(page.locator("#media-stream-wait")).to_be_hidden()
+            expect(page.locator("#media-codec-error")).to_be_hidden()
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)

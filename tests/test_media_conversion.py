@@ -148,9 +148,28 @@ def test_http_conversion_capacity_cancellation_and_disconnect(tmp_path, monkeypa
                     assert two.status_code == 200
                     blocked = client.get(endpoint + "/stream?quality=360&playback_id=player-three")
                     assert blocked.status_code == 409
-                    assert client.delete(endpoint + "/player-one").status_code == 200
+                    queued = client.get(
+                        endpoint + "/stream?quality=360&playback_id=player-three&wait=poll"
+                    )
+                    assert queued.status_code == 429 and queued.headers["retry-after"] == "1"
+                    # Copying the picture for another viewer needs only the independent audio slot.
                     with client.stream(
-                        "GET", endpoint + "/stream?quality=360&playback_id=player-three"
+                        "GET", endpoint + "/stream?quality=sound&playback_id=audio-only"
+                    ) as audio:
+                        assert (
+                            audio.status_code == 200
+                            and audio.headers["x-video-processor"] == "sound"
+                        )
+                    assert client.delete(endpoint + "/player-one").status_code == 200
+                    # The earlier waiter gets the freed slot before a new arrival.
+                    assert (
+                        client.get(
+                            endpoint + "/stream?quality=360&playback_id=late-arrival"
+                        ).status_code
+                        == 409
+                    )
+                    with client.stream(
+                        "GET", endpoint + "/stream?quality=360&playback_id=player-three&wait=poll"
                     ) as replacement:
                         assert replacement.status_code == 200
                         assert b"ftyp" in next(replacement.iter_bytes())[:64]
@@ -240,3 +259,104 @@ def test_the_container_and_bit_depth_are_named_as_a_device_asks_for_them():
     assert _bit_depth({"pix_fmt": "yuv420p"}) == 8
     assert _bit_depth({"pix_fmt": "p010le"}) == 10
     assert _bit_depth({"bits_per_raw_sample": "10"}) == 10
+
+
+def test_owner_gpu_preferences_and_failed_device_falls_back_before_streaming(tmp_path, monkeypatch):
+    from torrentlinker import media_hardware
+    from torrentlinker.media_hardware import VideoDevice
+
+    device = VideoDevice("fixture", "Fixture Radeon", "vaapi", "/unavailable")
+    monkeypatch.setattr(media_hardware, "video_devices", lambda: (device,))
+    tried = []
+
+    def unavailable(self, width, height):
+        tried.append((width, height))
+        return ["-invalid_fixture_option"], "null", ["-c:v", "libx264"]
+
+    monkeypatch.setattr(VideoDevice, "acceleration", unavailable)
+    app, root = media_app(tmp_path)
+    video(root / "Example.2024.mkv")
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        settings = "/api/media/video-processing"
+        assert not browser.get(settings).json()["devices"][0]["enabled"]
+        assert browser.post(settings, json={"enabled": ["unconfigured"]}).status_code == 422
+        row = browser.get("/api/media?kind=video").json()["rows"][0]
+        stream = (
+            f"/api/media/items/{row['id']}/playback/stream?quality=360&playback_id=fixture-clip"
+        )
+        assert browser.get(stream).headers["x-video-processor"] == "cpu"
+        assert not tried
+        assert browser.post(settings, json={"enabled": ["fixture"]}).json()["devices"][0]["enabled"]
+        for _ in range(2):
+            response = browser.get(stream)
+            assert response.headers["x-video-processor"] == "cpu"
+            assert b"moof" in response.content
+        assert tried == [(320, 180)]
+        assert browser.post(settings, json={"enabled": []}).status_code == 200
+        assert not app.state.agent_service.media.video_devices()
+
+
+def test_load_distribution_queue_and_cancel_use_separate_resources(tmp_path, monkeypatch):
+    from torrentlinker.media_conversion import ConversionBusy, Conversions, PlaybackChoice, inspect
+    from torrentlinker.media_hardware import VideoDevice
+
+    path = tmp_path / "fixture.mkv"
+    video(path)
+    facts = inspect(path)
+    gpus = [VideoDevice(tag, tag, "vaapi", tag) for tag in ("first", "second")]
+    # Use real FFmpeg pipes but substitute software for the two synthetic devices.
+    monkeypatch.setattr(
+        VideoDevice, "acceleration", lambda *_: ([], "format=yuv420p", ["-c:v", "libx264"])
+    )
+    pool = Conversions(devices=lambda: gpus)
+    choice = PlaybackChoice("360")
+
+    def start(key, quality=choice, **kw):
+        return pool.open((key,), path, quality, facts, **kw)
+
+    try:
+        for i in range(6):
+            start(str(i))
+        assert list(pool.assigned.values()) == ["first", "second", "first", "second", "cpu", "cpu"]
+        assert start("audio", PlaybackChoice("sound")).backend == "sound"
+        for key in ("waiting", "cancelled", "later"):
+            with pytest.raises(ConversionBusy):
+                start(key, queue=True)
+        pool.cancel(("cancelled",))
+        pool.cancel(("1",))
+        with pytest.raises(ConversionBusy):
+            start("later", queue=True)
+        assert start("waiting", queue=True).backend == "vaapi"
+        assert pool.assigned[("waiting",)] == "second"
+        pool.cancel(("5",))
+        assert start("later", queue=True).backend == "cpu"
+        assert not pool.waiting
+    finally:
+        pool.close()
+    assert not pool.jobs and not pool.assigned
+
+
+def test_hardware_respects_quality_limit_aspect_and_original_size(monkeypatch):
+    from torrentlinker.media_conversion import PlaybackChoice
+    from torrentlinker.media_hardware import VideoDevice
+
+    monkeypatch.setattr(shutil, "which", lambda name: name)
+    for device, encoder in [
+        (VideoDevice("gpu", "NVIDIA", "cuda", "0"), "h264_nvenc"),
+        (VideoDevice("gpu", "AMD", "vaapi", "/dev/dri/renderD128"), "h264_vaapi"),
+        (VideoDevice("amf", "AMD", "amf"), "h264_amf"),
+        (VideoDevice("mac", "VideoToolbox", "videotoolbox"), "h264_videotoolbox"),
+    ]:
+        for facts, quality, height, size in [
+            (source_facts(1920, 800), "source", 720, "w=1728:h=720"),
+            (source_facts(720, 1280), "720", None, "w=404:h=720"),
+            (source_facts(320, 180), "1080", None, "w=320:h=180"),
+        ]:
+            cmd = PlaybackChoice(quality, limit=height).command(Path("input.mkv"), facts, device)
+            assert cmd[cmd.index("-c:v") + 1] == encoder
+            assert size in cmd[cmd.index("-vf") + 1]
+        hdr = PlaybackChoice("720").command(Path("hdr.mkv"), source_facts() | {"hdr": True}, device)
+        assert hdr[hdr.index("-c:v") + 1] == "libx264"
+        assert "tonemap" in hdr[hdr.index("-vf") + 1]

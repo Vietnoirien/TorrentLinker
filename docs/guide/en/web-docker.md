@@ -44,7 +44,7 @@ To keep the browser companion updating itself, mount a host folder and set `TL_C
 
 ## GPU access for streaming
 
-Choose the instructions for the machine **running the container**. A viewer on Windows, Mac or iPhone can use the web player without changing Docker. The current TorrentLinker release converts video on the CPU. The checks below establish whether the container can see a GPU for hardware testing.
+Choose the instructions for the machine **running the container**. A viewer on Windows, Mac or iPhone can use the web player without changing Docker. CPU conversion is the default. After exposing a card, the owner can enable it under **Media → Options → Video processing**. The checks below establish whether the container sees it.
 
 **Windows with an NVIDIA card.** Use Docker Desktop in Linux container mode with the WSL 2 backend, a current NVIDIA Windows driver and an up-to-date WSL kernel (`wsl --update`). Run `nvidia-smi -L` on the host to identify the card. This example grants the service access to NVIDIA GPU 0. Substitute the index of the card you want to dedicate to streaming. Merge these keys into your existing service and keep its existing environment entries. [Docker Desktop GPU prerequisites](https://docs.docker.com/desktop/features/gpu/) · [Docker Compose GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/)
 
@@ -69,6 +69,8 @@ In the Compose directory, run `docker compose config --quiet`. When playback and
 **Mac with Docker Desktop.** Keep CPU conversion for the Linux container. Docker Desktop on macOS does not expose Apple's VideoToolbox to this image. On Apple silicon or Intel, use the [native Mac instructions](media.md#video-hardware-on-windows-and-macos) to check the Mac's hardware video encoder. [Docker Desktop GPU support](https://docs.docker.com/desktop/features/gpu/) · [Apple VideoToolbox](https://developer.apple.com/documentation/videotoolbox)
 
 **Linux with NVIDIA CDI.** If `nvidia-ctk cdi list` shows `nvidia.com/gpu=0`, you can select that card with `devices: ["nvidia.com/gpu=0"]` directly under the service. Keep the driver capabilities shown above and omit the reservation when using CDI. This mapping passed a hardware decode and encode test on a Linux RTX 5070. [NVIDIA CDI guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html)
+
+**Linux with AMD Radeon.** Use an image with FFmpeg, VA-API and the Radeon Mesa video driver. On the host, list `/dev/dri/by-path/*-render` to identify the card by PCI address. Map its render node under `devices` (for example `/dev/dri/renderD128:/dev/dri/renderD128`). Grant the app user the numeric group of that node via `group_add`; the direct non-root user mode described below preserves supplementary groups. Confirm the node is readable and writable as the app user, then select that card in Media. Leave GPUs used by other services unchecked. Linux AMD video encoding still needs verification on a physical card with this version.
 
 ## Container user and permissions
 

@@ -299,7 +299,7 @@ html[data-theme="light"] .media-view #media-player-shell { box-shadow: 0 8px 30p
 #player-details-frame[hidden] { display: none; }
 /* Horizon shows the film's details on the picture itself, in its bar and pause screen. */
 .media-view:has(#view-media[data-layout="horizon"]) #player-details-frame { display: none; }
-#media-player-shell[data-kind="video"] > #media-preview-state, #media-player-shell[data-kind="video"] > #media-codec-error, #media-player-shell[data-kind="video"] > #media-track-request-error { order: 3; margin: 6px 14px 12px; }
+#media-player-shell[data-kind="video"] > #media-stream-wait, #media-player-shell[data-kind="video"] > #media-preview-state, #media-player-shell[data-kind="video"] > #media-codec-error, #media-player-shell[data-kind="video"] > #media-track-request-error { order: 3; margin: 6px 14px 12px; }
 .media-view #media-player-shell[data-kind="video"] #media-video { border-radius: 10px 10px 0 0; object-fit: contain; max-height: 260px; }
 .media-view #media-player-shell[data-kind="video"].media-player-expanded { width: min(900px,calc(100vw - 260px)); }
 .media-view #media-player-shell[data-kind="video"].media-player-expanded #media-video { max-height: 65dvh; }

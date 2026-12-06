@@ -28,6 +28,10 @@ class MediaClient(BaseModel):
     client_id: str = ""
 
 
+class VideoProcessing(MediaClient):
+    enabled: list[str] = Field(max_length=32)
+
+
 class FinRuleBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     use_time: bool = True
@@ -104,7 +108,18 @@ def media_routes(app, agent, assistant):
     from torrentlinker.media_conversion import Conversions
 
     media = agent.media
-    conversions = app.state.media_conversions = Conversions()
+    conversions = app.state.media_conversions = Conversions(devices=media.video_devices)
+
+    @app.get("/api/media/video-processing")
+    def video_processing():
+        return media.video_processing()
+
+    @app.post("/api/media/video-processing")
+    def set_video_processing(body: VideoProcessing):
+        try:
+            return media.video_processing(body.enabled)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
 
     def client(value):
         return value or agent.setup.settings.default_client_id
@@ -633,10 +648,10 @@ def media_routes(app, agent, assistant):
     @app.get("/api/media/items/{identifier}/playback")
     @needs(*WATCH)
     def playback_info(identifier: str, request: Request, client_id: str = ""):
-        from torrentlinker.media_conversion import inspect, within
+        from torrentlinker.media_conversion import playback_facts, within
 
         chosen = item(request, client_id, identifier)
-        return within(inspect(media.resolve(chosen, identifier)), limit(request))
+        return within(playback_facts(media.resolve(chosen, identifier)), limit(request))
 
     @app.get("/api/media/items/{identifier}/playback/stream")
     @needs(*WATCH)
@@ -648,23 +663,46 @@ def media_routes(app, agent, assistant):
         start: float = Query(0, ge=0, le=86400),
         audio: int = Query(0, ge=0, le=99),
         playback_id: str = Query(..., pattern=r"^[a-zA-Z0-9_-]{8,80}$"),
+        wait: Literal["poll", "hold"] | None = None,
     ):
         import asyncio
 
-        from torrentlinker.media_conversion import PlaybackChoice, inspect
+        from torrentlinker.media_conversion import ConversionBusy, PlaybackChoice, playback_facts
 
         chosen = item(request, client_id, identifier)
         cap = limit(request)
         if cap is not None and quality not in ("source", "sound") and int(quality) > cap:
             raise too_tall()
         path = await asyncio.to_thread(media.resolve, chosen, identifier)
-        facts = await asyncio.to_thread(inspect, path)
+        facts = await asyncio.to_thread(playback_facts, path)
         found = actor(request)
         key = (found.account, found.viewer, chosen, identifier, playback_id)
-        try:
-            job = conversions.open(key, path, PlaybackChoice(quality, start, audio, cap), facts)
-        except ValueError as error:
-            raise HTTPException(409, str(error)) from None
+        choice = PlaybackChoice(quality, start, audio, cap)
+        renew = asyncio.get_running_loop().time() + 15
+        while True:
+            try:
+                job = await asyncio.to_thread(
+                    conversions.open, key, path, choice, facts, queue=bool(wait)
+                )
+                break
+            except ConversionBusy as error:
+                if not wait:
+                    raise HTTPException(409, str(error)) from None
+                if wait == "poll":
+                    raise HTTPException(429, str(error), headers={"Retry-After": "1"}) from None
+                if await request.is_disconnected():
+                    conversions.cancel(key)
+                    return Response(status_code=204)
+                if asyncio.get_running_loop().time() >= renew:
+                    # Reauthorize waiting native media elements and keep reverse
+                    # proxies from timing out before a conversion slot opens.
+                    return Response(
+                        status_code=307,
+                        headers={"Location": "?" + request.url.query, "Cache-Control": "no-store"},
+                    )
+                await asyncio.sleep(0.5)
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from None
 
         async def content():
             try:
@@ -674,7 +712,9 @@ def media_routes(app, agent, assistant):
                 job.close()
 
         return StreamingResponse(
-            content(), media_type="video/mp4", headers={"Cache-Control": "no-store"}
+            content(),
+            media_type="video/mp4",
+            headers={"Cache-Control": "no-store", "X-Video-Processor": job.backend},
         )
 
     @app.delete("/api/media/items/{identifier}/playback/{playback_id}")

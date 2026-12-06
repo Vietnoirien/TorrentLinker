@@ -1,6 +1,14 @@
 "use strict";
 const mediaExternalURL=id=>new URL(`../../api/media/items/${encodeURIComponent(id)}/stream?${mediaQuery({})}`,location.href).href;
-const mediaStart=async(ids,index=0)=>host("play",{media_ids:await ids,index});
+async function mediaStart(ids,index=0) {
+  // Give the persistent web player the original Play gesture before crossing
+  // the message bridge and awaiting playback facts. Its source is assigned by the host.
+  if (environment.mode === "web" && navigator.userActivation?.isActive) {
+    const player = window.parent.document.getElementById(media.kind === "music" ? "media-audio" : "media-video");
+    if (player && !player.hasAttribute("src")) player.play().catch(() => {});
+  }
+  return host("play",{media_ids:await ids,index});
+}
 const mediaPreview=id=>host("preview",{media_id:id});
 const mediaToggleChat=async()=>{await mediaSelectionChanged(media.selected);return host("chat",{selected_ids:media.selected?[media.selected.id]:[]})};
 function mediaSelectionChanged(row){
@@ -48,6 +56,33 @@ $("media-client").onchange=()=>guard(()=>host("client",{client_id:$("media-clien
 $("media-center-mode").title=say("Media Center mode","Mode Media Center");
 $("media-layout-switch").onchange=event=>mediaSetLayout(event.target.value);
 $("media-horizon-switch").onchange=event=>mediaSetHorizon(event.target.value);
+$("media-library-options").addEventListener("toggle", () => {
+  if (!$("media-library-options").open || !state.setup.owner) return;
+  guard(async () => {
+    const {devices} = await api("media/video-processing");
+    if (!state.setup.owner) return;
+    const root = $("media-processor-list");
+    root.replaceChildren();
+    if (!devices.length) root.textContent = say("CPU only · No accessible GPU", "Processeur seul · Aucune carte accessible");
+    for (const device of devices) {
+      const label = element("label"), box = element("input");
+      box.type = "checkbox"; box.value = device.id; box.checked = device.enabled;
+      box.onchange = () => guard(async () => {
+        const panel = $("media-processors");
+        panel.disabled = true;
+        try {
+          const enabled = Array.from(root.querySelectorAll("input:checked"), input => input.value);
+          await api("media/video-processing", {enabled});
+        } catch (error) {
+          box.checked = !box.checked;
+          throw error;
+        } finally { panel.disabled = false; }
+      });
+      label.append(box, document.createTextNode(device.name)); root.append(label);
+    }
+    $("media-processors").hidden = false;
+  });
+});
 for(const node of document.querySelectorAll("[data-view=setup]"))node.onclick=()=>guard(navigate);
 for(const node of document.querySelectorAll("[data-media-view]"))node.onclick=()=>guard(async()=>{
   media.gridMode=false;media.films=null;media.ratingsPage=false;media.animeFilters={};

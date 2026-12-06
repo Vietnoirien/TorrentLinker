@@ -271,7 +271,7 @@ def test_a_limited_member_cannot_play_above_their_quality(server, monkeypatch):
     monkeypatch.setattr(
         "torrentlinker.media_conversion.inspect", lambda path: facts(current["height"])
     )
-    conversion._height.cache_clear()
+    conversion._playback_facts.cache_clear()
     item = f"/api/media/items/{ids['Vice Versa']}"
     sign_in(browser, "lea")
     # Only what the limit allows is offered, the original file included only when it fits.
@@ -283,12 +283,12 @@ def test_a_limited_member_cannot_play_above_their_quality(server, monkeypatch):
     )
     assert browser.post(f"{item}/preview", json={}).status_code == 403
     current["height"] = 720
-    conversion._height.cache_clear()  # the height of a file is remembered between requests
+    conversion._playback_facts.cache_clear()  # the height of a file is remembered between requests
     assert browser.get(f"{item}/playback").json()["qualities"] == ["original", "360", "480", "720"]
     assert browser.get(f"{item}/stream", headers={"Range": "bytes=0-3"}).status_code == 206
     # Without FFmpeg a limit cannot be checked, so the original stays closed.
     monkeypatch.setattr("torrentlinker.media_conversion.inspect", lambda path: facts(0, False))
-    conversion._height.cache_clear()
+    conversion._playback_facts.cache_clear()
     assert browser.get(f"{item}/playback").json()["qualities"] == []
     assert browser.get(f"{item}/stream", headers={"Range": "bytes=0-3"}).status_code == 403
     # No limit, and the Owner: everything as before.

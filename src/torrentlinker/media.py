@@ -3206,6 +3206,40 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 del self.previews[preview_id]
         return {"ok": True}
 
+    def _video_device_ids(self) -> list[str]:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT body FROM media_options WHERE key='playback-gpus'"
+            ).fetchone()
+        return json.loads(row[0]) if row else []
+
+    def video_devices(self):
+        from torrentlinker.media_hardware import video_devices
+
+        enabled = self._video_device_ids()
+        return (
+            tuple(device for device in video_devices() if device.id in enabled) if enabled else ()
+        )
+
+    def video_processing(self, enabled: list[str] | None = None) -> dict:
+        from torrentlinker.media_hardware import video_devices
+
+        devices = video_devices()
+        if enabled is not None:
+            if not isinstance(enabled, list) or not all(isinstance(s, str) for s in enabled):
+                raise ValueError("Invalid video devices.")
+            if set(enabled) - {device.id for device in devices}:
+                raise ValueError("This video device is unavailable on the playback server.")
+            with self.lock, self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO media_options VALUES ('playback-gpus',?)",
+                    (json.dumps(sorted(set(enabled))),),
+                )
+        selected = self._video_device_ids()
+        return {
+            "devices": [{"id": d.id, "name": d.name, "enabled": d.id in selected} for d in devices]
+        }
+
     def close(self):
         """Release application-owned state after workers and players have stopped."""
         with self.lock:

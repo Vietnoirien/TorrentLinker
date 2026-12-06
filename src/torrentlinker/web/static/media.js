@@ -226,6 +226,7 @@ async function mediaLoad(id, position = null, paused = false, preview = null, re
   $("media-player-shell").dataset.kind = row.kind; mediaMusicBar();
   mediaPlayerComposition(row.kind);
   const player = $(row.kind === "music" ? "media-audio" : "media-video");
+  player.dataset.playRequested = String(!paused);
   $("media-audio").hidden = row.kind !== "music"; $("media-video").hidden = row.kind === "music";
   player.volume = old.volume; player.dataset.mediaId = id; player.dataset.sourceToken = request.sourceToken || mediaNewSourceToken(); media.trackResult = null;
   $("media-track-request-error")?.remove();
@@ -268,6 +269,7 @@ async function mediaLoad(id, position = null, paused = false, preview = null, re
 }
 async function mediaTryPlay(player = mediaPlayer()) {
   const source = player.dataset.sourceToken;
+  player.dataset.playRequested = "true";
   try { await player.play(); return true; }
   catch (error) {
     // A refusal from a source already replaced is that source's: the new one reports its own,
@@ -275,17 +277,18 @@ async function mediaTryPlay(player = mediaPlayer()) {
     if (player.dataset.sourceToken !== source) return false;
     if (error.name === "NotAllowedError") mediaStatus("Press Play in the player to continue playback."); else if (error.name !== "AbortError") mediaCodecError(); return false; }
 }
-function mediaCodecError() {
+function mediaCodecError(event) {
   // A source that cannot play gives way to the best compatible quality below it, unasked.
   // While a switch is under way, it reports its own failure.
-  if (mediaSwitching) return;
+  const active = mediaPlayer();
+  if (mediaSwitching || !active.dataset.mediaId || (event && (event.target !== active || !active.error || active.error.code === 1))) return;
   if (!media.preview) {
     const player = mediaPlayer(), facts = mediaPlaybackFacts.get(player.dataset.mediaId);
     // A file this device could not read or decode is converted at once next time; a network
     // failure teaches nothing.
     if (!player.error || player.error.code >= 3) mediaDecodeLearn(facts, mediaQuality, false);
     const next = mediaQualityFallback(facts, mediaQuality, false);
-    if (next) { mediaChangeQuality({quality:next}).catch(() => mediaCodecShow()); return; }
+    if (next) { mediaChangeQuality({quality:next}, true).catch(() => mediaCodecShow()); return; }
   }
   mediaCodecShow();
 }
@@ -354,7 +357,7 @@ async function mediaCommands(commands) {
       }
     }
     if (command.action === "select_track") mediaSelectTrack(command);
-    if (command.action === "pause") player.pause();
+    if (command.action === "pause") {player.dataset.playRequested = "false"; player.pause();}
     if (command.action === "seek") { const seek = () => { guard(() => mediaSeek(Math.max(0, command.position || 0))); }; if (player.readyState) seek(); else player.addEventListener("loadedmetadata", seek, {once: true}); }
     if (command.action === "volume") for (const output of [$("media-video"), $("media-audio")]) output.volume = Math.min(1, Math.max(0, command.volume));
     if (command.action === "queue") {

@@ -11,9 +11,9 @@ from torrentlinker.media_conversion import Conversions, PlaybackChoice
 
 
 class NativeStream:
-    def __init__(self):
+    def __init__(self, devices=tuple):
         self.lock = threading.RLock()
-        self.conversions = Conversions(maximum=1)
+        self.conversions = Conversions(maximum=1, devices=devices)
         self.token = secrets.token_urlsafe(32)
         self.selection: tuple[Path, PlaybackChoice, dict] | None = None
         owner = self

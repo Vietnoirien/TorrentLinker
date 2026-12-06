@@ -44,7 +44,7 @@ Pour que l'extension navigateur se mette à jour seule, montez un dossier de l'h
 
 ## Accès au GPU pour la lecture
 
-Suivez les instructions pour la machine **qui héberge le conteneur**. Le spectateur sur Windows, Mac ou iPhone peut utiliser le lecteur web sans toucher à Docker. La version actuelle de TorrentLinker convertit la vidéo sur le processeur. Les vérifications ci-dessous servent à savoir si le conteneur voit une carte pour les essais d'accélération matérielle.
+Suivez les instructions pour la machine **qui héberge le conteneur**. Le spectateur sur Windows, Mac ou iPhone peut utiliser le lecteur web sans toucher à Docker. Par défaut, le processeur convertit la vidéo. Après avoir donné accès à une carte, le propriétaire peut la cocher dans **Médias → Options → Conversion vidéo**. Les vérifications ci-dessous permettent de savoir si le conteneur la voit.
 
 **Windows avec une carte NVIDIA.** Utilisez Docker Desktop en mode conteneurs Linux avec le moteur WSL 2, un pilote NVIDIA Windows récent et un noyau WSL à jour (`wsl --update`). Sur l'hôte, `nvidia-smi -L` affiche les cartes. L'exemple donne au service accès à la carte NVIDIA numéro 0. Adaptez ce numéro à la carte que vous souhaitez utiliser. Fusionnez ces clés avec le service existant en conservant ses variables d'environnement. [Prérequis de Docker Desktop](https://docs.docker.com/desktop/features/gpu/) · [Réservation d'un GPU dans Compose](https://docs.docker.com/compose/how-tos/gpu-support/)
 
@@ -69,6 +69,8 @@ Dans le dossier du fichier Compose, lancez `docker compose config --quiet`. Quan
 **Mac avec Docker Desktop.** Conservez la conversion sur le processeur dans le conteneur Linux. Docker Desktop sous macOS ne donne pas accès à VideoToolbox dans cette image. Sur Mac Intel ou Apple silicon, suivez le [guide de l'application Mac native](media.md#carte-graphique-sous-windows-et-macos) pour tester l'encodeur matériel. [Prise en charge du GPU par Docker Desktop](https://docs.docker.com/desktop/features/gpu/) · [VideoToolbox d'Apple](https://developer.apple.com/documentation/videotoolbox)
 
 **Linux avec NVIDIA CDI.** Si `nvidia-ctk cdi list` affiche `nvidia.com/gpu=0`, vous pouvez sélectionner cette carte avec `devices: ["nvidia.com/gpu=0"]` directement sous le service. Conservez les capacités du pilote indiquées ci-dessus et omettez la réservation avec cette méthode. Ce réglage a permis de décoder et d'encoder une vidéo sur une RTX 5070 sous Linux. [Guide CDI de NVIDIA](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html)
+
+**Linux avec une carte AMD Radeon.** Utilisez une image avec FFmpeg, VA-API et le pilote vidéo Mesa pour Radeon. Sur l’hôte, listez `/dev/dri/by-path/*-render` pour identifier la carte par son adresse PCI. Ajoutez son périphérique de rendu à `devices` (par exemple `/dev/dri/renderD128:/dev/dri/renderD128`). Ajoutez le groupe numérique du périphérique à `group_add`. Le mode utilisateur non-root direct décrit ci-dessous conserve les groupes supplémentaires. Vérifiez que l’utilisateur de l’application peut lire et écrire sur le périphérique, puis cochez la carte dans Médias. Laissez décochées celles réservées à d’autres services. L’encodage vidéo AMD sous Linux reste à vérifier sur une carte physique avec cette version.
 
 ## Utilisateur du conteneur et permissions
 

@@ -1948,7 +1948,7 @@ class MediaTab(QWidget):
             self.playback_offset = 0.0
         else:
             if self.native_stream is None:
-                self.native_stream = NativeStream()
+                self.native_stream = NativeStream(devices=self.library.video_devices)
                 self.destroyed.connect(self.native_stream.close)
             source = QUrl(
                 self.native_stream.open(

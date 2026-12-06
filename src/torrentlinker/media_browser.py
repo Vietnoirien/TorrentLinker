@@ -124,6 +124,8 @@ class MediaBrowserService:
             or self.agent.setup.settings.default_client_id
         )
         media = self.agent.media
+        if parts == ["media", "video-processing"] and method in ("GET", "POST"):
+            return media.video_processing(body["enabled"] if method == "POST" else None)
         if parts[0] == "prerolls":
             from torrentlinker.preroll_workspace import PrerollWorkspace
 

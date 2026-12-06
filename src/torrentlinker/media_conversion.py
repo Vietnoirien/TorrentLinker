@@ -10,14 +10,18 @@ import functools
 import io
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import threading
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from torrentlinker.media_hardware import VideoDevice
 from torrentlinker.media_tracks import language
 
 SOURCE = "source"
@@ -78,6 +82,8 @@ def inspect(path: Path) -> dict[str, Any]:
             "qualities": ["original", *PRESETS],
             "audio": audio,
             "duration": duration,
+            "rotated": any(entry.get("rotation") for entry in video.get("side_data_list", ()))
+            or str(video.get("tags", {}).get("rotate", "0")) not in ("0", "0.0", ""),
             "width": int(video.get("width", 0)),
             "height": int(video.get("height", 0)),
             "hdr": video.get("color_transfer") in {"smpte2084", "arib-std-b67"},
@@ -88,6 +94,18 @@ def inspect(path: Path) -> dict[str, Any]:
         }
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, StopIteration):
         raise ValueError("Cannot inspect this video for compatible playback.") from None
+
+
+@functools.lru_cache(maxsize=256)
+def _playback_facts(path: Path, dev: int, ino: int, modified: int, changed: int, size: int):
+    return inspect(path)
+
+
+def playback_facts(path: Path):
+    stat = path.stat()
+    return _playback_facts(
+        path, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+    )
 
 
 def _bit_depth(video: dict[str, Any]) -> int:
@@ -110,22 +128,13 @@ def _container(format_name: str, path: Path) -> str:
     return names[0]
 
 
-@functools.lru_cache(maxsize=512)
-def _height(path: str, modified: int, size: int) -> int | None:
+def original_height(path: Path) -> int | None:
+    """The file's own height; None when FFmpeg cannot establish the limit."""
     try:
-        facts = inspect(Path(path))
-    except ValueError:
+        facts = playback_facts(path)
+    except (OSError, ValueError):
         return None
     return int(facts["height"]) if facts.get("available") and facts.get("height") else None
-
-
-def original_height(path: Path) -> int | None:
-    """The file's own height; None when it cannot be told (no FFmpeg, unreadable file)."""
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return _height(str(path), stat.st_mtime_ns, stat.st_size)
 
 
 def within(facts: dict[str, Any], limit: int | None) -> dict[str, Any]:
@@ -148,7 +157,9 @@ class PlaybackChoice:
     audio: int = 0
     limit: int | None = None  # a Member's tallest playback, in pixels of height
 
-    def command(self, path: Path, facts: dict[str, Any]) -> list[str]:
+    def command(
+        self, path: Path, facts: dict[str, Any], device: VideoDevice | None = None
+    ) -> list[str]:
         if (
             (self.quality not in PRESETS and self.quality not in (SOURCE, SOUND))
             or not math.isfinite(self.start)
@@ -175,6 +186,16 @@ class PlaybackChoice:
                 ",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
                 "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
             )
+        decode: list[str] = []
+        encoder = ["-c:v", "libx264", "-preset", "veryfast"]
+        filters += ",format=yuv420p"
+        if device and not facts.get("hdr"):
+            original_w, original_h = int(facts["width"]), int(facts["height"])
+            max_w, max_h = PRESETS.get(self.quality, (original_w, original_h, 0, 0))[:2]
+            ratio = min(1.0, max_w / original_w, min(max_h, self.limit or max_h) / original_h)
+            width = max(2, int(original_w * ratio / 2) * 2)
+            height = max(2, int(original_h * ratio / 2) * 2)
+            decode, filters, encoder = device.acceleration(width, height)
         return [
             executable,
             "-hide_banner",
@@ -187,6 +208,7 @@ class PlaybackChoice:
             "file,pipe",
             "-ss",
             str(self.start),
+            *decode,
             "-i",
             str(path),
             "-map",
@@ -198,11 +220,8 @@ class PlaybackChoice:
             "-filter_threads",
             "2",
             "-vf",
-            filters + ",format=yuv420p",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
+            filters,
+            *encoder,
             "-b:v",
             f"{video}k",
             "-maxrate",
@@ -223,8 +242,11 @@ class PlaybackChoice:
             "2",
             "-b:a",
             f"{audio}k",
+            *(["-frag_duration", "500000"] if decode else []),
             "-movflags",
-            "+frag_keyframe+empty_moov+default_base_moof",
+            "+frag_keyframe+delay_moov+default_base_moof"
+            if decode
+            else "+frag_keyframe+empty_moov+default_base_moof",
             "-f",
             "mp4",
             "pipe:1",
@@ -285,10 +307,12 @@ class PlaybackChoice:
 
 
 class Conversion:
-    def __init__(self, process: subprocess.Popen, seconds: float, release):
+    def __init__(self, process: subprocess.Popen, seconds: float, release, backend: str):
+        self.backend = backend
         self.process, self.release = process, release
         self.lock = threading.Lock()
         self.closed = False
+        self.first = b""
         # Allows pauses; still reaps an abandoned/blocked decoder without user action.
         self.timer = threading.Timer(min(86400, max(600, seconds * 2 + 300)), self.close)
         self.timer.daemon = True
@@ -297,6 +321,9 @@ class Conversion:
     def read(self) -> bytes:
         if self.closed:
             return b""
+        if self.first:
+            data, self.first = self.first, b""
+            return data
         try:
             assert self.process.stdout is not None
             assert isinstance(self.process.stdout, io.BufferedReader)
@@ -327,38 +354,147 @@ class Conversion:
             self.release()
 
 
-class Conversions:
-    """At most two encoders per app instance, shared by all Members/Viewers."""
+class ConversionBusy(ValueError):
+    """A conversion cannot start until a slot is released."""
 
-    def __init__(self, maximum: int = 2):
+
+class Conversions:
+    """Independent budgets for CPU video, approved GPUs and copied-picture streams."""
+
+    def __init__(
+        self, maximum: int | None = None, devices: Callable[[], Sequence[VideoDevice]] = tuple
+    ):
         self.maximum = maximum
+        self.devices = devices
         self.lock = threading.RLock()
         self.jobs: dict[tuple[str, ...], Conversion] = {}
+        self.starting: dict[tuple[str, ...], threading.Event] = {}
+        self.assigned: dict[tuple[str, ...], str] = {}
+        self.waiting: dict[tuple[str, ...], tuple[list[str], float]] = {}
+        self.failed_until: dict[tuple[str, str, int], float] = {}
 
     def open(
-        self, key: tuple[str, ...], path: Path, choice: PlaybackChoice, facts: dict[str, Any]
+        self,
+        key: tuple[str, ...],
+        path: Path,
+        choice: PlaybackChoice,
+        facts: dict[str, Any],
+        *,
+        queue: bool = False,
     ) -> Conversion:
-        command = choice.command(path, facts)
         with self.lock:
-            if key in self.jobs or len(self.jobs) >= self.maximum:
-                raise ValueError("Compatible playback is busy. Stop another conversion and retry.")
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            job = Conversion(process, facts["duration"] - choice.start, lambda: self._release(key))
-            self.jobs[key] = job
-            return job
+            if key in self.jobs or key in self.starting:
+                raise ValueError("This playback is already active.")
+            cancelled = self.starting[key] = threading.Event()
+        try:
+            return self._start(key, path, choice, facts, queue, cancelled)
+        finally:
+            with self.lock:
+                self.starting.pop(key, None)
+
+    def _start(
+        self,
+        key: tuple[str, ...],
+        path: Path,
+        choice: PlaybackChoice,
+        facts: dict[str, Any],
+        queue: bool,
+        cancelled: threading.Event,
+    ) -> Conversion:
+        software = choice.command(path, facts)
+        sound = choice.quality == SOUND
+        eligible = (
+            not sound
+            and not facts.get("hdr")
+            and not facts.get("rotated")
+            and facts.get("width")
+            and facts.get("height")
+        )
+        devices = self.devices() if eligible else ()
+        codec = str(facts.get("video_codec", "")), int(facts.get("bit_depth") or 8)
+        tried: set[str] = set()
+        while True:
+            with self.lock:
+                if cancelled.is_set():
+                    raise ValueError("Playback cancelled.")
+                now = time.monotonic()
+                self.waiting = {k: v for k, v in self.waiting.items() if v[1] > now}
+                self.failed_until = {k: v for k, v in self.failed_until.items() if v > now}
+                candidates = [
+                    d
+                    for d in devices
+                    if d.id not in tried and (d.id, *codec) not in self.failed_until
+                ]
+                loads = list(self.assigned.values())
+                budget = {"cpu": 2, "sound": 1, **{d.id: 2 for d in devices}}
+                # Hold an eligible slot for each earlier waiter. An HDR film on
+                # the CPU cannot hold up an audio copy or a free hardware card.
+                lanes = [d.id for d in sorted(candidates, key=lambda d: loads.count(d.id))]
+                lanes.append("sound" if sound else "cpu")
+                for previous, (options, _) in self.waiting.items():
+                    if previous == key:
+                        break
+                    reserved = next((p for p in options if loads.count(p) < budget.get(p, 0)), None)
+                    if reserved:
+                        loads.append(reserved)
+                lane = next((p for p in lanes if loads.count(p) < budget[p]), None)
+                if lane is None or (self.maximum is not None and len(loads) >= self.maximum):
+                    if queue and (key in self.waiting or len(self.waiting) < 32):
+                        self.waiting[key] = (lanes, now + 10)
+                    raise ConversionBusy("Waiting for a compatible playback slot.")
+                self.waiting.pop(key, None)
+                device = next((d for d in candidates if d.id == lane), None)
+                command = choice.command(path, facts, device) if device else software
+                env = None
+                if device and device.backend == "cuda" and device.id.startswith("GPU-"):
+                    env = {**os.environ, "CUDA_VISIBLE_DEVICES": device.id}
+                process = subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
+                )
+                job = Conversion(
+                    process,
+                    facts["duration"] - choice.start,
+                    lambda: self._release(key),
+                    device.backend if device else lane,
+                )
+                self.jobs[key] = job
+                self.assigned[key] = lane
+            if device is None:
+                return job
+            try:
+                # delay_moov makes the muxer wait for encoded packets. Never send
+                # a hardware initialization segment and then splice in a CPU stream.
+                job.first = job.read()
+                if not job.first:
+                    raise ValueError("Hardware encoder produced no video.")
+                return job
+            except (OSError, ValueError):
+                with self.lock:
+                    if job.closed:
+                        raise ValueError("Playback cancelled.") from None
+                    tried.add(device.id)
+                    self.failed_until[device.id, *codec] = time.monotonic() + 60
+                job.close()
 
     def _release(self, key: tuple[str, ...]) -> None:
         with self.lock:
             self.jobs.pop(key, None)
+            self.assigned.pop(key, None)
 
     def cancel(self, key: tuple[str, ...]) -> None:
         with self.lock:
+            self.waiting.pop(key, None)
+            if key in self.starting:
+                self.starting[key].set()
             job = self.jobs.get(key)
         if job:
             job.close()
 
     def close(self) -> None:
         with self.lock:
+            self.waiting.clear()
+            for cancelled in self.starting.values():
+                cancelled.set()
             jobs = list(self.jobs.values())
         for job in jobs:
             job.close()

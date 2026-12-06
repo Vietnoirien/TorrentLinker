@@ -173,7 +173,7 @@ async function mediaPlayerControl(body) {
     player.defaultPlaybackRate=values.rate;player.playbackRate=values.rate;
   } else if (action === "toggle") {
     if (player.paused) await mediaTryPlay(player);
-    else player.pause();
+    else {player.dataset.playRequested = "false"; player.pause();}
   } else if (action === "seek") await mediaSeek(numeric("position"));
   else if (action === "volume")
     for (const output of [$("media-video"), $("media-audio")])

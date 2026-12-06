@@ -14,7 +14,7 @@ function mediaQualityRemember(quality) {
 // What this device decodes, probed once per browser version, and what playing taught it since:
 // a probe can say yes to what the device then fails to show (HEVC without the hardware, Matroska
 // "maybe"), so a failure is remembered for files made the same way.
-const mediaDecodeKey = "torrentlinker.decode", mediaDecodeVersion = 1;
+const mediaDecodeKey = "torrentlinker.decode", mediaDecodeVersion = 2;
 const mediaDecodeForget = 30 * 86400 * 1000; // a failure is tried again after a month
 const mediaDecodeTypes = {
   video: {
@@ -128,9 +128,11 @@ function mediaStreamType(facts, quality) {
   if (quality === "sound" && facts?.video_codec === "hevc") return `video/mp4; codecs="hvc1.${(facts.bit_depth || 8) > 8 ? "2.4" : "1.6"}.L150.90,mp4a.40.2"`;
   return `video/mp4; codecs="avc1.${(facts?.height || 0) > 1080 ? "640033" : "640028"},mp4a.40.2"`;
 }
-function mediaStreamReads(type) {
-  return typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(type);
+function mediaStreamSource(type) {
+  return [globalThis.MediaSource, globalThis.ManagedMediaSource]
+    .find(source => source?.isTypeSupported(type));
 }
+function mediaStreamReads(type) { return Boolean(mediaStreamSource(type)); }
 // The best transcoded quality strictly below `than`: below the film's own height for "source",
 // below everything for the original.
 // What to try when the current source cannot play: nothing while a switch is under way (it reports
@@ -160,17 +162,20 @@ async function mediaStreamStop(player) {
   const stream = mediaStreams.get(player);
   if (!stream) return;
   mediaStreams.delete(player); stream.abort.abort();
+  $("media-stream-wait").hidden = true;
   if (stream.objectURL) URL.revokeObjectURL(stream.objectURL);
+  if (stream.remotePlayback !== undefined) player.disableRemotePlayback = stream.remotePlayback;
   await api(stream.cancel, undefined, "DELETE").catch(() => {});
 }
 function mediaStreamError(player, stream, error) {
   if (stream.abort.signal.aborted || mediaStreams.get(player) !== stream) return;
   stream.abort.abort();
+  $("media-stream-wait").hidden = true;
   api(stream.cancel, undefined, "DELETE").catch(() => {});
   // An original whose stream fails is retried converted at its own resolution; a conversion that
   // fails is shown.
   const lower = mediaQualityFallback(mediaPlaybackFacts.get(player.dataset.mediaId), mediaQuality, mediaSwitching);
-  if (lower) { mediaChangeQuality({quality:lower}).catch(() => mediaCodecShow(error.message)); return; }
+  if (lower) { mediaChangeQuality({quality:lower}, true).catch(() => mediaCodecShow(error.message)); return; }
   $("media-codec-message").textContent = error.message || say("Compatible playback failed.", "La lecture compatible a échoué.");
   $("media-codec-error").hidden = false;
   mediaPlayerEnvironment();
@@ -193,20 +198,43 @@ function mediaStreamLoad(player, id, start) {
   mediaStreams.set(player,stream);
   player.dataset.streamOffset=String(start); player.dataset.streamQuality=mediaQuality;
   const mime=mediaStreamType(mediaPlaybackFacts.get(id), mediaQuality);
-  if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {
-    player.src=url; player.load(); return;
+  const Source = mediaStreamSource(mime);
+  if (!Source) {
+    player.src=url+"&wait=hold"; player.load(); return;
   }
-  const source=new MediaSource(), signal=stream.abort.signal;
+  const managed = Source === globalThis.ManagedMediaSource;
+  if (managed) {
+    // WebKit exposes a local managed stream only when an AirPlay alternative is
+    // supplied or remote playback is disabled on this element.
+    stream.remotePlayback = player.disableRemotePlayback;
+    player.disableRemotePlayback = true;
+  }
+  const source=new Source(), signal=stream.abort.signal;
   const opened=mediaWait(source,"sourceopen",signal);
   stream.objectURL=URL.createObjectURL(source); player.src=stream.objectURL; player.load();
   (async()=>{
     await opened;
     const buffer=source.addSourceBuffer(mime);
-    const response=await fetch(url,{signal});
+    let response;
+    do {
+      response = await fetch(url+"&wait=poll", {signal});
+      if (response.status === 429) {
+        const status = $("media-stream-wait");
+        if (status.hidden && !signal.aborted) {
+          status.textContent = say("Waiting for the server to start this video…", "En attente d’une place sur le serveur de lecture…");
+          status.hidden = false;
+        }
+        await response.body?.cancel();
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    } while (response.status === 429 && !signal.aborted);
+    if (signal.aborted) return;
+    $("media-stream-wait").hidden = true;
     if(!response.ok){let detail;try{detail=(await response.json()).detail;}catch{}throw Error(detail||`Playback failed (${response.status}).`);}
     const reader=response.body.getReader();
     try {
       while(!signal.aborted){
+        if (managed && source.streaming === false) await mediaWait(source, "startstreaming", signal);
         while(buffer.buffered.length && buffer.buffered.end(buffer.buffered.length-1)-player.currentTime>120)await mediaWait(player,"timeupdate",signal);
         if(player.currentTime>60 && buffer.buffered.length && buffer.buffered.start(0)<player.currentTime-60){const removed=mediaWait(buffer,"updateend",signal);buffer.remove(0,player.currentTime-30);await removed;}
         const {done,value}=await reader.read();if(done)break;
@@ -217,13 +245,14 @@ function mediaStreamLoad(player, id, start) {
     } finally {await reader.cancel().catch(()=>{});}
   })().catch(error=>mediaStreamError(player,stream,error));
 }
-async function mediaChangeQuality(values={}) {
+async function mediaChangeQuality(values={}, recovering=false) {
   if(mediaSwitching)throw Error(say("Playback is changing. Please wait.","Le lecteur change de source. Patientez."));
   const player=mediaPlayer(), id=player.dataset.mediaId, facts=mediaPlaybackFacts.get(id);
   const quality=values.quality ?? mediaQuality;
   if(!id || media.preview || !(quality==="original"?(facts?.qualities||["original"]).includes(quality):mediaQualityConverted(facts,quality)))throw Error(say("Quality unavailable.","Qualité indisponible."));
   if(values.audio!==undefined && !facts.audio.some(track=>track.id===values.audio))throw Error("Audio track unavailable.");
-  const paused=player.paused, rate=player.playbackRate, source=player.dataset.sourceToken;
+  const resume = recovering ? player.dataset.playRequested === "true" : !player.paused;
+  const rate=player.playbackRate, source=player.dataset.sourceToken;
   const start=Math.max(0, Math.min((facts?.duration || mediaFilmDuration(player))-0.1,values.position ?? mediaFilmPosition(player)));
   mediaSwitching=true;
   try {
@@ -238,9 +267,11 @@ async function mediaChangeQuality(values={}) {
     else mediaStreamLoad(player,id,start);
     mediaPositionCaptions();
     player.defaultPlaybackRate=rate;player.playbackRate=rate;
-    if(!paused)await mediaTryPlay(player);
-    mediaPlayerEnvironment();
   } finally {mediaSwitching=false;}
+  // The replacement can itself fail (e.g. copied HEVC). Let its error advance
+  // to H.264 even while the promise returned by play() is pending.
+  if(resume)await mediaTryPlay(player);
+  mediaPlayerEnvironment();
 }
 async function mediaSeek(position) {
   const player=mediaPlayer();
