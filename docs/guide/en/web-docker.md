@@ -42,6 +42,34 @@ Open `http://localhost:8787` and sign in. The default port binding is host-only.
 
 To keep the browser companion updating itself, mount a host folder and set `TL_COMPANION_DIR`, `TL_PUBLIC_URL` and optionally `TL_COMPANION_HOST_DIR`: see [Automatic updates](companion.md#automatic-updates).
 
+## GPU access for streaming
+
+Choose the instructions for the machine **running the container**. A viewer on Windows, Mac or iPhone can use the web player without changing Docker. The current TorrentLinker release converts video on the CPU. The checks below establish whether the container can see a GPU for hardware testing.
+
+**Windows with an NVIDIA card.** Use Docker Desktop in Linux container mode with the WSL 2 backend, a current NVIDIA Windows driver and an up-to-date WSL kernel (`wsl --update`). Run `nvidia-smi -L` on the host to identify the card. This example grants the service access to NVIDIA GPU 0. Substitute the index of the card you want to dedicate to streaming. Merge these keys into your existing service and keep its existing environment entries. [Docker Desktop GPU prerequisites](https://docs.docker.com/desktop/features/gpu/) · [Docker Compose GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/)
+
+```yaml
+services:
+  torrentlinker:
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+```
+
+In the Compose directory, run `docker compose config --quiet`. When playback and file operations are idle, apply the change with `docker compose up -d --no-deps --no-build --pull never torrentlinker`. Then run `docker compose exec -T torrentlinker nvidia-smi -L`. The output should name your selected card. If the host sees it but the container does not, check the WSL backend and driver before changing any player settings.
+
+**Windows with AMD Radeon.** Docker Desktop documents its WSL 2 GPU setup for NVIDIA. With the standard TorrentLinker image, use CPU conversion or check the Radeon through the [native Windows app](media.md#video-hardware-on-windows-and-macos). A Linux Radeon device mapping such as `/dev/dri/renderD128` alone does not set up a Windows container host. [Docker Desktop GPU support](https://docs.docker.com/desktop/features/gpu/)
+
+**Mac with Docker Desktop.** Keep CPU conversion for the Linux container. Docker Desktop on macOS does not expose Apple's VideoToolbox to this image. On Apple silicon or Intel, use the [native Mac instructions](media.md#video-hardware-on-windows-and-macos) to check the Mac's hardware video encoder. [Docker Desktop GPU support](https://docs.docker.com/desktop/features/gpu/) · [Apple VideoToolbox](https://developer.apple.com/documentation/videotoolbox)
+
+**Linux with NVIDIA CDI.** If `nvidia-ctk cdi list` shows `nvidia.com/gpu=0`, you can select that card with `devices: ["nvidia.com/gpu=0"]` directly under the service. Keep the driver capabilities shown above and omit the reservation when using CDI. This mapping passed a hardware decode and encode test on a Linux RTX 5070. [NVIDIA CDI guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html)
+
 ## Container user and permissions
 
 The image still starts as UID/GID 1000 by default. Existing deployments with `cap_drop: [ALL]` need no change. `TL_UID` and `TL_GID` remain build-time options.

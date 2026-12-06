@@ -35,6 +35,29 @@ Configurez une connexion à un modèle dans les paramètres d'Assistant avant d'
 Pour un **torrent qBittorrent à un seul fichier, en téléchargement séquentiel**, ouvrez ses détails et choisissez l'aperçu de la portion téléchargée. Sur desktop, il lit le fichier pendant son téléchargement, comme l'aperçu de qBittorrent : seuls les morceaux vérifiés sont lus, et quand la lecture rattrape le téléchargement, elle attend les morceaux suivants puis reprend. Dans le lecteur web, la portion reste fixe jusqu'à l'actualisation de l'aperçu. Les films et séries envoyés par TorrentLinker se téléchargent dans l'ordre, premiers et derniers morceaux d'abord. Décochez **Paramètres → Dossiers de téléchargement → Télécharger films et séries dans l’ordre** pour l'éviter. Les autres clients torrent et les torrents à plusieurs fichiers ne disposent pas encore d'un calcul de position suffisamment sûr. Les fichiers portant le suffixe qBittorrent `.!qB` sont inclus. Un format qui exige la fin manquante du fichier peut rester illisible tant que le téléchargement n'a pas avancé. L'aperçu ne transcode pas et ne lit aucun morceau manquant.
 
 
+## Carte graphique sous Windows et macOS
+
+Seul l'ordinateur qui exécute TorrentLinker a besoin de FFmpeg pour la lecture compatible. Le spectateur n'a rien à configurer sur son téléphone ou dans son navigateur. Dans la version actuelle, le serveur utilise le processeur pour convertir l'image en H.264. En qualité **Original**, c'est le lecteur du spectateur qui décode le fichier. Les paramètres du serveur ne proposent pas encore de choix de carte graphique.
+
+**Application Windows.** Dans PowerShell, exécutez `ffmpeg -version` et `ffprobe -version`. Si une commande est introuvable, installez une version Windows de FFmpeg qui contient les deux programmes, ajoutez son dossier `bin` à votre variable utilisateur `PATH`, puis rouvrez PowerShell et TorrentLinker. L'application native accède au pilote graphique de Windows. [Télécharger FFmpeg](https://ffmpeg.org/download.html)
+
+Pour vérifier l'encodeur, lancez uniquement la commande correspondant à votre carte, lorsqu'elle est libre. Le test génère une seconde de vidéo sans écrire de fichier. Un code de sortie de zéro (`$LASTEXITCODE` dans PowerShell) confirme que ce FFmpeg peut encoder en H.264 avec ce pilote. Le décodage du film et le choix d'encodeur de TorrentLinker se vérifient séparément. [Guide FFmpeg de NVIDIA](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/index.html) · [Guide FFmpeg d'AMD](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/wiki/FFmpeg-and-AMF-HW-Acceleration)
+
+```powershell
+# NVIDIA GeForce
+ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=24 -t 1 -c:v h264_nvenc -f null -
+# AMD Radeon
+ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=24 -t 1 -c:v h264_amf -f null -
+```
+
+**Application Mac.** Sur les Mac Intel et Apple silicon, macOS fournit l'interface vidéo VideoToolbox. Dans Terminal, vérifiez `ffmpeg -version` et `ffprobe -version`. Avec une version de FFmpeg qui inclut VideoToolbox, la commande suivante vérifie l'encodage matériel H.264 du Mac. L'option `-allow_sw 0` désactive le repli logiciel pendant ce test. Si le test échoue, la lecture compatible peut toujours utiliser le processeur. [VideoToolbox d'Apple](https://developer.apple.com/documentation/videotoolbox) · [Télécharger FFmpeg](https://ffmpeg.org/download.html)
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=24 -t 1 -c:v h264_videotoolbox -allow_sw 0 -f null -
+```
+
+Si le serveur tourne dans un conteneur, suivez le [guide GPU de Docker Desktop](web-docker.md#accès-au-gpu-pour-la-lecture).
+
 ## Films sur le tracker
 
 Les vues Accueil et Films ajoutent une rangée de films seulement, **Sur le tracker**, juste après vos ajouts récents ; le propriétaire a aussi **Meilleures versions sur le tracker**. **Sur le tracker** liste tous les films que les trackers partagent (c411 et tr4ker), une affiche par film avec ses releases regroupées, d'après le Catalogue : **Tout voir** ouvre sa page de rangées, **Nouveautés sur le tracker**, **Les plus partagés**, puis une rangée par genre. Une grille montre toujours un seul genre : **Tout voir** sur une rangée de genre l'ouvre, la petite ligne **Sur le tracker · Genre** change de genre, **Affiner avec…** garde les films de deux genres, et le tri propose nouveautés, plus partagés, année et titre. La grille se charge depuis le serveur en défilant, avec **Afficher la suite** en secours ; la recherche porte sur le titre français, le titre original et les noms de release. Un film sans correspondance TMDb s'affiche pour l'instant sur une affiche simple avec son titre ; une tâche de fond identifie chaque film une fois (affiche, synopsis, genres, durée et classification d'âge), puis seulement les nouvelles entrées du Catalogue. Pour le propriétaire, les films déjà dans la bibliothèque portent le badge **Dans la bibliothèque** ; les films que la tâche ne sait pas identifier, ou dont la release n'indique pas l'année, restent chez le propriétaire (**Non identifié**).

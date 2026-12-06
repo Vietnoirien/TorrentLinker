@@ -28,6 +28,29 @@ Desktop uses native playback. **Original** uses the original file and depends on
 
 The frosted settings menu also contains audio, subtitles, playback speed, repeat and the queue. The grey timeline shows media actually buffered by the player. Lower qualities reduce mobile data use; their hourly estimates are approximate. Conversion uses CPU on the host, keeps the original intact and writes no converted movie to disk. The Web server permits two concurrent conversions, and stopping playback or disconnecting releases its encoder. The native player uses one private loopback stream. Full films are supported; the five-minute limit was only for the prototype.
 
+## Video hardware on Windows and macOS
+
+Only the computer running TorrentLinker needs FFmpeg for compatible playback. If you watch from a phone, a browser or another computer, there is nothing to configure on that device. The current version uses the server CPU when it converts the picture to H.264. Playing the original file uses the viewer's player. There is currently no server GPU selector in Settings.
+
+**Windows desktop app.** In PowerShell, run `ffmpeg -version` and `ffprobe -version`. If either command is missing, install a Windows FFmpeg build that includes both programs, add its `bin` folder to your user `PATH`, then reopen PowerShell and TorrentLinker. A native installation uses the Windows graphics driver directly. [FFmpeg downloads](https://ffmpeg.org/download.html)
+
+To check the encoder separately, use the command for your card while it is idle. Each test generates one second of video and writes no file. An exit code of zero (`$LASTEXITCODE` in PowerShell) verifies that this FFmpeg can encode H.264 through that driver. Movie decoding and TorrentLinker's choice of encoder are separate checks. [NVIDIA FFmpeg guide](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/ffmpeg-with-nvidia-gpu/index.html) · [AMD FFmpeg guide](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/wiki/FFmpeg-and-AMF-HW-Acceleration)
+
+```powershell
+# NVIDIA GeForce
+ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=24 -t 1 -c:v h264_nvenc -f null -
+# AMD Radeon
+ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=24 -t 1 -c:v h264_amf -f null -
+```
+
+**Mac desktop app.** On Intel and Apple silicon Macs, the native video interface is VideoToolbox. In Terminal, check `ffmpeg -version` and `ffprobe -version`. With a VideoToolbox-enabled build, the following command checks hardware H.264 encoding on this Mac. The `-allow_sw 0` option disables software fallback during this test. If the check fails, compatible playback can still use the CPU. [Apple VideoToolbox](https://developer.apple.com/documentation/videotoolbox) · [FFmpeg downloads](https://ffmpeg.org/download.html)
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=24 -t 1 -c:v h264_videotoolbox -allow_sw 0 -f null -
+```
+
+Running the server in a container? Follow the [Docker Desktop GPU instructions](web-docker.md#gpu-access-for-streaming).
+
 ## Browse and control the library
 
 **Options → Anime** gathers anime apart from Films and Series: recently added, the series, their OAVs as cards of their own, the films and the main genres. Home still shows everything. A video is anime when its c411 description says Japanese animation; without one, when it sits in a folder named Anime or Manga. Episode names like `Session 01`, `e01` or `OAV 2` are understood, and each OAV opens on its own episodes.
@@ -48,7 +71,7 @@ Video offers recent additions, continue watching, films and series. Select a car
 
 Music has visible **Albums**, **Artists** and **Tracks** tabs, square album covers, and track rows with available artist, album and duration metadata. Queue and playlist controls remain directly accessible. Add tracks to the playback queue, use shuffle or repeat, and save a named playlist. Albums in different folders remain separate editions even if their tags match. Music playlists and playback queues are separate from the Download Queue. The player stays alive while you browse other views or open chat.
 
-The desktop player uses the codecs available to QtMultimedia. Its audio and subtitle selectors show available languages and track titles. Track choices survive seeking and fullscreen, and reset when another file starts. The web player uses the browser's codecs and track support. Some browsers play a file's video without its audio, and may not expose embedded audio or subtitle tracks. Use the external-player link when sound, subtitles or track switching are unavailable. Browser compatibility notes remain visible during video playback; a detected playback failure also shows an error. TorrentLinker does not transcode. Normal playback requires a complete file. Missing files and unavailable mounts cannot play; unfinished downloads may qualify for the explicit preview described below. A web browser can only play files accessible to the existing TorrentLinker server through its configured storage roots. Media adds no outside-network access service.
+The desktop player uses the codecs available to QtMultimedia. Its audio and subtitle selectors show available languages and track titles. Track choices survive seeking and fullscreen, and reset when another file starts. The web player uses the browser's codecs and track support. Some browsers play a file's video without its audio, and may not expose embedded audio or subtitle tracks. Use the external-player link when sound, subtitles or track switching are unavailable. Browser compatibility notes remain visible during video playback; a detected playback failure also shows an error. Normal playback requires a complete file. Missing files and unavailable mounts cannot play; unfinished downloads may qualify for the explicit preview described below. A web browser can only play files accessible to the existing TorrentLinker server through its configured storage roots. Media adds no outside-network access service.
 
 **Chat** opens Assistant beside the player and creates or reuses a discussion in the **Media** folder. It receives the current browsing context or the current video and position, or track and queue. It avoids spoilers beyond the current video position by default. A newly created Media discussion has permission to control its attached player and save playlists or watched status. Existing discussions retain their permission settings; enable **Media playback, queues and playlists** with execute mode to allow these actions. Assistant can control playback, seeking, volume, queues, audio tracks and subtitles. For example: “Play this film in English with full French subtitles”, then “Switch to French VFF and turn subtitles off”. Starting with track preferences prepares the film paused and resumes only after the player confirms the requested choices. If several tracks match, specify the track label; a missing or unsupported track leaves the film paused with an explanation. During playback, track changes use the current player’s actual inventory and do not restart the film. The same tools are available through MCP. Browser track control remains limited to tracks its player exposes. Chat always controls the player instance attached to that discussion. Another browser tab or desktop window keeps its own player session.
 
