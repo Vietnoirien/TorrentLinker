@@ -32,7 +32,11 @@ LIBRARY_HELD = 60.0  # seconds the library's film keys are kept
 MAX_CANDIDATES = 40
 DEFAULTS = {
     "auto": False, "daily_gb": 50, "daily_torrents": 10, "reserve_gb": 10, "keep_library": False,
+    "retry": False,
 }  # fmt: skip
+STALL_HOURS = 72  # a sent release whose progress has not moved this long has failed (#251)
+FAILED_STATES = {"error", "missingFiles"}  # the client's own verdict: its check or its disk failed
+DOWNLOADING_STATES = ("downloading", "stalledDL", "metaDL", "forcedDL", "queuedDL")
 GB = 1024**3
 FILM_CATEGORY = 2000
 
@@ -71,7 +75,7 @@ class Follows:
                     created REAL, last_search REAL DEFAULT 0, next_search REAL DEFAULT 0,
                     first_found REAL DEFAULT 0, candidates TEXT DEFAULT '[]',
                     found TEXT DEFAULT '', sent TEXT DEFAULT '', note TEXT DEFAULT '',
-                    detail TEXT DEFAULT '');
+                    detail TEXT DEFAULT '', retry INTEGER DEFAULT 0, watch TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS follow_rejected (
                     follow TEXT, infohash TEXT, PRIMARY KEY(follow, infohash));
                 CREATE TABLE IF NOT EXISTS follow_setting (key TEXT PRIMARY KEY, value TEXT);
@@ -80,6 +84,10 @@ class Follows:
                 CREATE TABLE IF NOT EXISTS follow_poster (path TEXT PRIMARY KEY, asset TEXT);
                 """
             )
+            have = {r[1] for r in self.db.execute("PRAGMA table_info(follow)")}
+            for column, ddl in (("retry", "INTEGER DEFAULT 0"), ("watch", "TEXT DEFAULT ''")):
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE follow ADD COLUMN {column} {ddl}")
 
     # -- Settings ---------------------------------------------------------------------------
 
@@ -93,7 +101,7 @@ class Follows:
 
     def set_settings(self, body: dict[str, Any]) -> dict[str, Any]:
         wanted = {k: body[k] for k in DEFAULTS if k in body}
-        for key in ("auto", "keep_library"):
+        for key in ("auto", "keep_library", "retry"):
             if key in wanted:
                 wanted[key] = bool(wanted[key])
         for key in ("daily_gb", "daily_torrents", "reserve_gb"):
@@ -196,6 +204,7 @@ class Follows:
                 json.loads(found[key]) if found[key] else ([] if key == "candidates" else None)
             )
         found["auto"] = bool(found["auto"])
+        found["retry"] = bool(found["retry"])
         return found
 
     def _rows(self) -> list[dict[str, Any]]:
@@ -244,6 +253,7 @@ class Follows:
             "delay": row["delay"],
             "profile": row["profile"],
             "auto": row["auto"],
+            "retry": row["retry"],
             "last_search": row["last_search"] or None,
             "next_search": row["next_search"] or None,
             "found": found,
@@ -437,6 +447,8 @@ class Follows:
             out["profile"] = profile
         if "auto" in body:
             out["auto"] = int(bool(body["auto"]))
+        if "retry" in body:
+            out["retry"] = int(bool(body["retry"]))
         return out
 
     def create(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -454,6 +466,7 @@ class Follows:
             raise ValueError("TMDb does not know this film: give its title.")
         fields = self._checked(body, {})
         auto = fields.pop("auto", int(self.settings()["auto"]))
+        retry = fields.pop("retry", int(self.settings()["retry"]))
         poster = facts.get("poster") or str(body.get("poster") or "")
         if poster and not re.fullmatch(r"/[A-Za-z0-9_-]{8,60}\.(jpg|png|webp)", poster):
             poster = ""
@@ -463,7 +476,7 @@ class Follows:
             "year": facts.get("year") or str(body.get("year") or "")[:4],
             "release_date": facts.get("release_date") or str(body.get("release_date") or ""),
             "imdb": facts.get("imdb", ""), "runtime": facts.get("runtime", 0), "poster": poster,
-            "library": "auto", "delay": 0, "profile": "", "auto": auto,
+            "library": "auto", "delay": 0, "profile": "", "auto": auto, "retry": retry,
             "created": self.clock(), **fields,
         }  # fmt: skip
         with self.lock, self.db:
@@ -941,8 +954,12 @@ class Follows:
         Indexers, one paced search each. Returns how many searched."""
         now = self.clock()
         due = []
+        queue = self._queue_status()
         for row in self._rows():
-            if row["sent"] or self._held(row):
+            if row["sent"]:
+                self._review_sent(row, queue)
+                continue
+            if self._held(row):
                 continue
             self.refresh(row["id"])
             if row["next_search"] <= now and self._released(row, now):
@@ -955,6 +972,83 @@ class Follows:
             self.refresh(row["id"], live=True, background=True)
             searched += 1
         return searched
+
+    # -- A failed download (#251) ---------------------------------------------------------------
+
+    def _failure(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> str:
+        """Why the sent release has cleanly failed, or "" while it is fine or uncertain."""
+        sent = row["sent"]
+        status, reason = queue.get(sent["hash"], ("", ""))
+        if status == "uncertain":
+            return ""  # the client may hold it: the Owner checks, whatever the switch
+        if status in ("failed", "refused"):
+            return reason or "The client did not take the release."
+        try:
+            torrent = self._setup(row["client"]).client().torrent(sent["hash"], with_files=False)
+        except Exception:  # noqa: BLE001 - the client is unreachable: judge nothing
+            return ""
+        if torrent is None:
+            return ""
+        if torrent.state in FAILED_STATES:
+            return f"The client reports {torrent.state}: its check of the download failed."
+        now = self.clock()
+        watch = json.loads(row["watch"]) if row["watch"] else {}
+        if torrent.progress >= 1 or not torrent.state.startswith(DOWNLOADING_STATES):
+            moving = True
+        else:
+            moving = watch.get("progress") != torrent.progress
+        if moving:
+            fresh = {"progress": torrent.progress, "since": now}
+            if watch != fresh:
+                self._write(row["id"], {"watch": json.dumps(fresh)})
+            return ""
+        if now - watch["since"] >= STALL_HOURS * 3600:
+            return f"No progress for {STALL_HOURS} hours."
+        return ""
+
+    def _review_sent(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> None:
+        """A sent release that failed cleanly is blocked and the next one is chosen, when the
+        follow's switch is on; off, the failure waits for the Owner."""
+        with self._busy:
+            row = self._row(row["id"])
+            if not row["sent"]:
+                return
+            reason = self._failure(row, queue)
+            if not reason:
+                return
+            if not row["retry"]:
+                if row["note"] != "failed":
+                    self._note(row["id"], "failed", reason)
+                return
+            infohash = row["sent"]["hash"]
+            with self.lock, self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO follow_rejected VALUES (?,?)", (row["id"], infohash)
+                )
+            self._withdraw(row, infohash)
+            self._write(row["id"], {"sent": "", "watch": "", "found": ""})
+            self.refresh(row["id"])
+
+    def _withdraw(self, row: dict[str, Any], infohash: str) -> None:
+        """Take the failed release out of the queue and, when TorrentLinker added it, out of the
+        client; its files stay (the client's plain removal never deletes them)."""
+        from torrentlinker.download_queue import SEARCH_TAG, entries
+
+        setup = self._setup(row["client"])
+        keys = [
+            e.key
+            for e in entries(setup.store)
+            if e.candidate.infohash == infohash and e.status in ("queued", "failed", "refused")
+        ]
+        if keys:
+            setup.store.remove_downloads(keys)
+        try:
+            client = setup.client()
+            torrent = client.torrent(infohash, with_files=False)
+            if torrent is not None and SEARCH_TAG in torrent.tags:
+                client.remove(infohash)
+        except Exception:  # noqa: BLE001 - left in the client; the Owner removes it
+            pass
 
     # -- Workspace ---------------------------------------------------------------------------
 
