@@ -65,14 +65,6 @@ function showImportPreview(root, report) {
     root.append(details);
   }
   root.append(button(say("Download full report", "Télécharger le rapport complet"), async () => {
-    if (environment.mode === "desktop") {
-      await request("arr", {action: "download-preview", value: report});
-      return;
-    }
-    const a = element("a");
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], {type: "application/json"}));
-    a.download = "torrentlinker-import-preview.json";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    await request("arr", {action: "download-preview", value: report});
   }));
 }

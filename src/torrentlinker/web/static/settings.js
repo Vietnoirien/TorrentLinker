@@ -104,7 +104,16 @@ window.addEventListener("message", async (event) => {
         throw Error("Unknown account operation.");
       value = await api(body.path, body.body, body.method);
     } else if (message.path === "arr") {
-      if (body.action === "state") value = await api("arr");
+      if (body.action === "download-preview") {
+        const url = URL.createObjectURL(new Blob([JSON.stringify(body.value, null, 2)],
+          {type: "application/json"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "torrentlinker-import-preview.json";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        value = null;
+      } else if (body.action === "state") value = await api("arr");
       else {
         if (!["sonarr", "radarr"].includes(body.app) ||
             !["test", "connect", "disconnect", "preview"].includes(body.action))

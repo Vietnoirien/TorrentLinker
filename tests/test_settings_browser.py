@@ -1,5 +1,6 @@
 """Shared owner Settings drafts and secret handling in an actual browser."""
 
+import json
 import os
 import socket
 import threading
@@ -8,8 +9,9 @@ from dataclasses import replace
 
 import pytest
 
-from tests.shell_support import settings_tab, shell_navigate
+from tests.shell_support import settings_tab, shell_navigate, wait_for_server
 from tests.test_web_plan_execution import prepared
+from torrentlinker.arr_sources import ArrSource
 from torrentlinker.web.app import create_app
 
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
@@ -524,3 +526,67 @@ def test_connection_tabs_tr4ker_takes_over_an_indexer_and_the_companion_stays_ho
         finally:
             server.should_exit = True
             worker.join(timeout=5)
+
+
+def test_preview_and_download_same_inventory(tmp_path, monkeypatch):
+    import uvicorn
+    from playwright.sync_api import expect, sync_playwright
+
+    def inventory(self, method, resource, **params):
+        assert method == "GET"
+        if resource == "system/status":
+            return {"appName": "Radarr", "version": "7.1.0", "instanceName": "Films"}
+        if resource in {"queue", "history"}:
+            records = (
+                [{"id": i, "title": f"Queued {i}", "protocol": "usenet"} for i in range(1, 26)]
+                if resource == "queue"
+                else []
+            )
+            return {"records": records, "totalRecords": len(records)}
+        return []
+
+    monkeypatch.setattr(ArrSource, "request", inventory)
+    config, setup, _, _ = prepared(tmp_path)
+    app = create_app(
+        config, password="test-password-long", service_override=setup, monitor_verifications=False
+    )
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        worker = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        worker.start()
+        try:
+            wait_for_server(server, worker)
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(
+                    downloads_path=tmp_path / "downloads-browser", args=["--disable-dev-shm-usage"]
+                )
+                page = browser.new_page(
+                    accept_downloads=True, viewport={"width": 1280, "height": 900}, locale="en-US"
+                )
+                page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/")
+                page.locator("#login-password").fill("test-password-long")
+                page.locator("#login-form button").click()
+                shell_navigate(page, "setup")
+                panel = page.frame_locator("#settings-frame")
+                panel.get_by_role("tab", name="Sonarr / Radarr", exact=True).click()
+                panel.get_by_placeholder("http://radarr:7878").fill("http://radarr.example")
+                panel.get_by_label("API key", exact=True).last.fill("synthetic-key")
+                panel.get_by_role("button", name="Save connection").last.click()
+                panel.get_by_role("button", name="Preview import").click()
+                bucket = panel.locator("details").filter(
+                    has=panel.locator("summary", has_text="Unsupported")
+                )
+                expect(bucket.locator("summary")).to_have_text("Unsupported · 25")
+                bucket.locator("summary").click()
+                expect(bucket.locator("p")).to_have_count(20)
+                with page.expect_download() as downloaded:
+                    panel.get_by_role("button", name="Download full report").click()
+                report = json.loads(downloaded.value.path().read_bytes())
+                assert report["counts"]["unsupported"] == 25
+                assert report["records"]["unsupported"][-1]["title"] == "Queued 25"
+                browser.close()
+        finally:
+            server.should_exit = True
+            worker.join(timeout=10)

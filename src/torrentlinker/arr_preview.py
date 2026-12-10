@@ -46,6 +46,8 @@ def rooted(remote, roots):
 
 def source_mapping(remote, candidates):
     """Translations may remove a container prefix, retaining whole path components."""
+    if not remote.is_absolute() or ".." in remote.parts:
+        return None
     ranked = defaultdict(set)
     for candidate in candidates:
         candidate = Path(candidate)
@@ -56,8 +58,9 @@ def source_mapping(remote, candidates):
             proposal = (
                 candidate if candidate.parts[-count:] == suffix else candidate.joinpath(*suffix)
             )
-            if proposal.is_dir():
-                ranked[count].add(proposal.resolve())
+            resolved = proposal.resolve()
+            if resolved.is_relative_to(candidate.resolve()) and resolved.is_dir():
+                ranked[count].add(resolved)
                 break
     if not ranked:
         return None

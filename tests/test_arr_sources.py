@@ -149,3 +149,17 @@ def test_slow_probe_releases_settings_lock_and_cannot_overwrite_newer_action(
     assert setup.secrets[first._credential("radarr", url)] == (
         "" if concurrent == "disconnect" else "new-key"
     )
+
+
+def test_member_cannot_read_or_preview_owner_sources(tmp_path):
+    from tests.test_members_signin import member, sign_in
+
+    app = create_app(
+        tmp_path, members_enabled=True, password="test-password-long", monitor_verifications=False
+    )
+    member(app)
+    with TestClient(app) as web:
+        web.headers["X-TorrentLinker"] = "1"
+        assert sign_in(web, "lea").is_success
+        assert web.get("/api/arr").status_code == 403
+        assert web.post("/api/arr/radarr/preview", json={}).status_code == 403

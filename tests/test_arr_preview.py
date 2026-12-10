@@ -138,6 +138,9 @@ def test_paging_and_mapping_do_not_guess_between_disks(tmp_path):
     first.mkdir(parents=True)
     second.mkdir(parents=True)
     assert source_mapping(Path("/data/Movies"), [first, second]) is None
+    (first / "foreign").symlink_to(second)
+    assert source_mapping(Path("/data/foreign"), [first]) is None
+    assert source_mapping(Path("/data/../Movies"), [first]) is None
     source = Inventory({"history": [{"id": number} for number in range(1, 252)]})
     assert len(pages(source, "history")) == 251
     assert [params["page"] for _, _, params in source.calls] == [1, 2]
