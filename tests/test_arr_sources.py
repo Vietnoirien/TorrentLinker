@@ -103,3 +103,49 @@ def test_redirect_is_never_followed_or_echoed(monkeypatch):
         ArrSource("https://server.example", KEY).status("radarr")
     assert KEY not in str(failure.value)
     assert visits == ["https://server.example/api/v3/system/status"]
+
+
+@pytest.mark.parametrize("concurrent", ["disconnect", "save"])
+def test_slow_probe_releases_settings_lock_and_cannot_overwrite_newer_action(
+    tmp_path, monkeypatch, concurrent
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, RLock
+    from types import SimpleNamespace
+
+    from torrentlinker.arr_sources import ArrConnections, SourceConnection
+
+    setup = SimpleNamespace(_root=None, lock=RLock(), path=tmp_path / "settings.json", secrets={})
+    first, second = ArrConnections(setup), ArrConnections(setup)
+    waiting, resume = Event(), Event()
+
+    def status(source, app):
+        if source._key == "slow-key":
+            waiting.set()
+            assert resume.wait(5)
+        return {"app": app, "url": source.base}
+
+    monkeypatch.setattr(ArrSource, "status", status)
+    url = "https://radarr.example"
+    old = SourceConnection(url=url, api_key="original")
+    first.connect("radarr", old, save=True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            first.connect, "radarr", SourceConnection(url=url, api_key="slow-key"), save=True
+        )
+        assert waiting.wait(5)
+        try:
+            assert setup.lock.acquire(timeout=1)
+            setup.lock.release()
+            if concurrent == "disconnect":
+                second.disconnect("radarr")
+            else:
+                second.connect("radarr", SourceConnection(url=url, api_key="new-key"), save=True)
+        finally:
+            resume.set()
+        with pytest.raises(ValueError, match="changed"):
+            future.result(timeout=3)
+    assert ("radarr" in first.state()) == (concurrent == "save")
+    assert setup.secrets[first._credential("radarr", url)] == (
+        "" if concurrent == "disconnect" else "new-key"
+    )

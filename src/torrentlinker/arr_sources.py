@@ -96,6 +96,10 @@ class ArrConnections:
     def __init__(self, setup):
         self.setup = setup._root or setup
         self.path = self.setup.path.parent / "arr-connections.json"
+        with self.setup.lock:
+            if not hasattr(self.setup, "arr_connection_revisions"):
+                self.setup.arr_connection_revisions = {}
+            self.revisions = self.setup.arr_connection_revisions
 
     def state(self) -> dict:
         with self.setup.lock:
@@ -116,19 +120,30 @@ class ArrConnections:
             key = typed or (self.setup.secrets.get(slot) if old_url == url else "")
             if not key:
                 raise ValueError(f"Enter the API key for this {app.title()} instance.")
-            details = ArrSource(url, key).status(app)
-            if save:
-                if typed:
-                    self.setup.secrets.update({slot: typed})
-                state[app] = details
-                atomic_private(self.path, json.dumps(state).encode())
-                if old_url and old_url != url:
-                    self.setup.secrets.update({self._credential(app, old_url): ""})
+            revision = self.revisions.get(app, 0)
+        details = ArrSource(url, key).status(app)
+        if not save:
             return details
+
+        with self.setup.lock:
+            if revision != self.revisions.get(app, 0):
+                raise ValueError(
+                    "This connection changed during the test. Reload Settings and retry."
+                )
+            state = self.state()
+            if typed:
+                self.setup.secrets.update({slot: typed})
+            state[app] = details
+            atomic_private(self.path, json.dumps(state).encode())
+            self.revisions[app] = revision + 1
+            if old_url and old_url != url:
+                self.setup.secrets.update({self._credential(app, old_url): ""})
+        return details
 
     def disconnect(self, app: App) -> dict:
         with self.setup.lock:
             state = self.state()
+            self.revisions[app] = self.revisions.get(app, 0) + 1
             if old := state.pop(app, None):
                 atomic_private(self.path, json.dumps(state).encode())
                 self.setup.secrets.update({self._credential(app, old["url"]): ""})
