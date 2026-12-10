@@ -1,6 +1,7 @@
 "use strict";
 /* The Suivis tab of the RSS page, beside Abonnements (#245): one row per followed film, its state, its
-   last search, the release found, and Valider / Ignorer / ⋯. */
+   last search, the release found, and Valider / Ignorer / ⋯. The header holds the automatic-download
+   default and the daily limits (#246). */
 const feedFollow = { tab: "subs", filter: "all" };
 const feedFollowFilters = () => [
   ["all", feedText("All", "Tous"), () => true],
@@ -52,11 +53,11 @@ function feedFollowsBody(list, toValidate) {
   );
   const info = element("span");
   info.innerHTML = TLInfo.html(feedText(
-    "A follow is the Owner’s wish to have a film: it looks on every Indexer (the c411 Catalogue, RSS, paced searches) and waits for your approval. You follow a film from Médias.",
-    "Un suivi est la volonté de l’Owner d’avoir un film : il cherche sur tous les Indexers (Catalogue c411, RSS, recherches espacées) et attend votre validation. On suit un film depuis Médias."), feedText("More info", "Plus d’infos"));
+    "A follow is the Owner’s wish to have a film: it looks on every Indexer (the c411 Catalogue, RSS, paced searches) and waits for your approval, or sends the best verified release on its own when Download automatically is on. You follow a film from Médias.",
+    "Un suivi est la volonté de l’Owner d’avoir un film : il cherche sur tous les Indexers (Catalogue c411, RSS, recherches espacées) et attend votre validation, ou envoie seul la meilleure release vérifiée si Télécharger automatiquement est actif. On suit un film depuis Médias."), feedText("More info", "Plus d’infos"));
   const header = element("div", undefined, "feed-header");
   header.append(titles, info.firstChild);
-  body.replaceChildren(header);
+  body.replaceChildren(header, TLFollow.globalBar());
   const wrap = element("div", undefined, "table-wrap"), table = element("table"), thead = element("thead"), hr = element("tr");
   for (const h of [feedText("Film", "Film"), feedText("State", "État"), feedText("Release found", "Release trouvée"), ""]) hr.append(element("th", h));
   thead.append(hr); table.append(thead);

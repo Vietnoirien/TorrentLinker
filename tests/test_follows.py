@@ -419,3 +419,149 @@ def test_the_follows_belong_to_the_owner_alone(world):
     anonymous = TestClient(world.app)
     anonymous.headers["X-TorrentLinker"] = "1"
     assert anonymous.get("/api/follows").status_code == 401
+
+
+# -- Download automatically (#246) -----------------------------------------------------------
+
+# A release the active profile accepts (ReleaseScore 98 at 5 GiB), against NAME's 69.
+FIT = "Dune.Part.Two.2024.FRENCH.1080p.WEB.x265-GRP"
+
+
+def until(condition, timeout=10.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.02)
+    raise AssertionError("The send did not happen in time.")
+
+
+def fitting(world, *, tmdb=DUNE, name=FIT):
+    a_fresher(world, item(name, world.hash, world.indexers.url(), tmdb=tmdb, size=5 * GB))
+
+
+def limits(world, **settings):
+    saved = world.browser.put("/api/follows/settings", json=settings)
+    assert saved.status_code == 200, saved.text
+    return saved.json()
+
+
+def test_with_download_automatically_off_a_fitting_release_waits_for_review(world):
+    follow(world)
+    fitting(world)
+    world.follows.tick()
+    found = listed(world)
+    assert found["state"] == "found" and found["auto"] is False and found["found"]["score"] >= 90
+    assert world.browser.get("/api/queue").json() == [] and world.client.downloads == []
+
+
+def test_the_default_comes_from_the_header_and_each_follow_keeps_its_own_switch(world):
+    assert limits(world, auto=True)["auto"] is True
+    assert follow(world)["auto"] is True
+    off = world.browser.patch(f"/api/follows/{listed(world)['id']}", json={"auto": False}).json()
+    assert off["auto"] is False
+    assert world.browser.get("/api/follows/settings").json()["auto"] is True  # the default stays
+
+
+def test_a_verified_fitting_release_is_queued_and_sent_within_the_limits(world):
+    follow(world, auto=True)
+    fitting(world)
+    world.follows.tick()
+    until(lambda: world.client.downloads == [world.hash])
+    row = listed(world)
+    assert row["state"] == "sent" and row["sent"]["auto"] is True and row["found"] is None
+    assert world.client.by_hash[world.hash].save_path == Path("/downloads")
+    assert world.browser.get("/api/queue").json() == []  # sent, so out of the queue
+
+
+def test_the_daily_limits_hold_the_release_until_they_are_raised(world):
+    limits(world, daily_torrents=0)
+    follow(world, auto=True)
+    fitting(world)
+    world.follows.tick()
+    held = listed(world)
+    assert held["state"] == "found" and held["note"] == "blocked"
+    assert "daily download budget" in held["detail"]
+    assert world.client.downloads == []
+    [queued] = world.browser.get("/api/queue").json()  # it waits in the queue, not lost
+    assert queued["hash"] == world.hash and queued["status"] == "queued"
+    limits(world, daily_torrents=5, daily_gb=0)
+    world.follows.refresh(held["id"])
+    assert listed(world)["note"] == "blocked" and world.client.downloads == []  # bytes too
+    limits(world, daily_gb=50)
+    world.follows.refresh(held["id"])
+    until(lambda: world.client.downloads == [world.hash])
+    assert listed(world)["state"] == "sent"
+
+
+def test_the_disk_reserve_still_blocks_a_send(world):
+    limits(world, reserve_gb=10**9)  # a billion Go kept free: no disk has them
+    follow(world, auto=True)
+    fitting(world)
+    world.follows.tick()
+    blocked = listed(world)
+    assert blocked["state"] == "found" and blocked["note"] == "blocked"
+    assert "free-space reserve" in blocked["detail"] or "disk space" in blocked["detail"]
+    assert world.client.downloads == []
+    limits(world, reserve_gb=0)
+    world.follows.refresh(blocked["id"])
+    until(lambda: world.client.downloads == [world.hash])
+
+
+def test_a_title_and_year_match_never_downloads_on_its_own(world):
+    follow(world, auto=True)
+    fitting(world, tmdb=None)  # nothing in the result says which film it is
+    world.follows.tick()
+    found = listed(world)
+    assert found["state"] == "found" and found["note"] == "unverified"
+    assert found["found"]["verified"] is False and found["found"]["score"] >= 90
+    assert world.browser.get("/api/queue").json() == [] and world.client.downloads == []
+    world.clock.advance(7 * HOUR)
+    world.follows.tick()
+    assert world.client.downloads == []
+
+
+def test_a_release_below_the_profile_threshold_is_not_sent_on_its_own(world):
+    follow(world, auto=True)
+    a_fresher(world, item(NAME, world.hash, world.indexers.url(), tmdb=DUNE, size=3 * GB))
+    world.follows.tick()
+    held = listed(world)
+    assert held["state"] == "found" and held["found"]["score"] < 90
+    assert world.client.downloads == [] and world.browser.get("/api/queue").json() == []
+
+
+def test_an_uncertain_send_is_never_tried_again(world):
+    from torrentlinker.send import UncertainSend
+
+    sends = []
+
+    def lost(data, save_path, tags, **kwargs):
+        sends.append(save_path)
+        raise UncertainSend("The client may have taken it.")
+
+    world.client.download = lost
+    follow(world, auto=True)
+    fitting(world)
+    world.follows.tick()
+    until(lambda: len(sends) == 1)
+    until(lambda: listed(world)["sent"]["queue_status"] == "uncertain")
+    for _ in range(3):
+        world.clock.advance(7 * HOUR)
+        world.follows.tick()
+    assert len(sends) == 1  # the Owner checks the client; nothing is sent again
+    assert listed(world)["state"] == "sent"
+
+
+def test_ignorer_takes_a_held_release_out_of_the_queue(world):
+    limits(world, daily_torrents=0)
+    made = follow(world, auto=True)
+    fitting(world)
+    world.follows.tick()
+    assert len(world.browser.get("/api/queue").json()) == 1
+    world.browser.post(f"/api/follows/{made['id']}/ignore")
+    assert world.browser.get("/api/queue").json() == []
+    limits(world, daily_torrents=5)
+    world.follows.tick()
+    assert world.client.downloads == []  # ignored for good

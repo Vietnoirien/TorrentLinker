@@ -8,7 +8,9 @@ gave, or the Catalogue's own identification. A title-and-year match is shown for
 never downloads on its own.
 
 The best release (ReleaseScore, then the Indexer order, then seeders) is chosen once the
-follow's delay has passed. It waits for the Owner's Valider.
+follow's delay has passed. It waits for the Owner's Valider, or, when the follow downloads
+automatically (#246), goes through the RSS dispatcher and its daily-byte, daily-torrent and
+disk-reserve checks. A followed film remembers its library for Auto (#247).
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 POSTER_BASE = "https://image.tmdb.org/t/p/w342"
@@ -27,6 +30,8 @@ SEARCH_EVERY = 6 * 3600  # a follow's live search is repeated this often at most
 SEARCHES_PER_TICK = 3  # follows searched live by one tick; each Indexer paces its own reads
 LIBRARY_HELD = 60.0  # seconds the library's film keys are kept
 MAX_CANDIDATES = 40
+DEFAULTS = {"auto": False, "daily_gb": 50, "daily_torrents": 10, "reserve_gb": 10}
+GB = 1024**3
 FILM_CATEGORY = 2000
 
 
@@ -67,9 +72,39 @@ class Follows:
                     detail TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS follow_rejected (
                     follow TEXT, infohash TEXT, PRIMARY KEY(follow, infohash));
+                CREATE TABLE IF NOT EXISTS follow_setting (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS follow_poster (path TEXT PRIMARY KEY, asset TEXT);
                 """
             )
+
+    # -- Settings ---------------------------------------------------------------------------
+
+    def settings(self) -> dict[str, Any]:
+        with self.lock:
+            saved = {
+                row["key"]: json.loads(row["value"])
+                for row in self.db.execute("SELECT * FROM follow_setting")
+            }
+        return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
+
+    def set_settings(self, body: dict[str, Any]) -> dict[str, Any]:
+        wanted = {k: body[k] for k in DEFAULTS if k in body}
+        if "auto" in wanted:
+            wanted["auto"] = bool(wanted["auto"])
+        for key in ("daily_gb", "daily_torrents", "reserve_gb"):
+            if key in wanted:
+                value = wanted[key]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                    raise ValueError("Give a number that is zero or more.")
+                wanted[key] = int(value) if key == "daily_torrents" else value
+        if wanted.get("daily_torrents", 0) > 1000:
+            raise ValueError("At most 1000 torrents a day.")
+        with self.lock, self.db:
+            for key, value in wanted.items():
+                self.db.execute(
+                    "INSERT OR REPLACE INTO follow_setting VALUES (?,?)", (key, json.dumps(value))
+                )
+        return self.settings()
 
     # -- Options -----------------------------------------------------------------------------
 
@@ -130,6 +165,7 @@ class Follows:
             out.append(self._public(row, held[row["id"]], queue))
         return {
             "follows": out,
+            "settings": self.settings(),
             "options": self.options(),
             "indexers": {c["id"]: c["label"] for c in self.service.setup.indexer_choices()},
         }
@@ -370,7 +406,7 @@ class Follows:
         if not title:
             raise ValueError("TMDb does not know this film: give its title.")
         fields = self._checked(body, {})
-        auto = fields.pop("auto", 0)
+        auto = fields.pop("auto", int(self.settings()["auto"]))
         poster = facts.get("poster") or str(body.get("poster") or "")
         if poster and not re.fullmatch(r"/[A-Za-z0-9_-]{8,60}\.(jpg|png|webp)", poster):
             poster = ""
@@ -727,6 +763,14 @@ class Follows:
             identifier,
             {"found": json.dumps(found) if found else "", "note": note, "detail": detail},
         )
+        if found and row["auto"] and found["verified"] and self._fits(row, found):
+            self._dispatch(identifier, found)
+
+    def _fits(self, row: dict[str, Any], found: dict[str, Any]) -> bool:
+        from torrentlinker.release_score.preferences import Preferences
+
+        threshold = Preferences.model_validate(self.service.setup.settings.release_score).threshold
+        return found.get("score") is not None and found["score"] >= threshold
 
     # -- Sending -----------------------------------------------------------------------------
 
@@ -779,6 +823,67 @@ class Follows:
         sent = {**found, "at": self.clock(), "auto": auto}
         self._write(row["id"], {"sent": json.dumps(sent), "found": "", "note": "", "detail": ""})
 
+    def _grant(self, client: str) -> str:
+        """The internal authority follows send under: its daily limits and disk reserve are the
+        Owner's, from the Suivis header; the dispatcher checks them as for an RSS rule."""
+        from torrentlinker.agent.access import Grant
+
+        settings = self.settings()
+        grant = Grant(
+            name=f"Suivis: {client}"[:100], clients=[client], mode="execute",
+            permissions=["downloads"], daily_bytes=int(settings["daily_gb"] * GB),
+            daily_torrents=int(settings["daily_torrents"]),
+            reserve_bytes=int(settings["reserve_gb"] * GB),
+        )  # fmt: skip
+        access = self.service.access
+        key = f"actor:{client}"
+        with self.lock:
+            saved = self.db.execute(
+                "SELECT value FROM follow_setting WHERE key=?", (key,)
+            ).fetchone()
+        if saved:
+            actor = json.loads(saved["value"])
+            try:
+                access.grant(actor)
+            except PermissionError:
+                actor = ""
+            if actor:
+                access.update_internal(actor, grant)
+                return str(actor)
+        actor = access.create(grant, internal=True)["id"]
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO follow_setting VALUES (?,?)", (key, json.dumps(actor))
+            )
+        return str(actor)
+
+    def _dispatch(self, identifier: str, found: dict[str, Any]) -> None:
+        """Queue the verified release and send it through the RSS dispatcher: its daily-byte,
+        daily-torrent and disk-reserve checks apply. Blocked, it stays queued and is tried
+        again; a send that comes back uncertain is never tried again."""
+        from torrentlinker.agent.service import AgentRequest
+
+        row = self._row(identifier)
+        if row["sent"]:
+            return
+        try:
+            key = self._enqueue(row, found)
+            actor = self._grant(row["client"])
+            request_id = self.control.dispatch_request_id(
+                SimpleNamespace(id=f"follow-{identifier}"), key, actor
+            )
+            outcome = self.service.request(
+                actor,
+                request_id,
+                AgentRequest(kind="send-queue", client_id=row["client"], hashes=[found["hash"]]),
+            )
+            if outcome.get("status") == "pending":
+                outcome = self.service.execute(outcome["id"], approved=False)
+        except Exception as error:  # noqa: BLE001 - recorded for the Owner, tried again later
+            self._note(identifier, "blocked", self.service.setup.secrets.redact(str(error)))
+            return
+        self._mark_sent(row, found, auto=True)
+
     # -- Running -----------------------------------------------------------------------------
 
     def tick(self, stop: threading.Event | None = None) -> int:
@@ -810,6 +915,11 @@ class Follows:
                 return self.listing()
             if method == "POST":
                 return self.create(body)
+        if parts == ["settings"]:
+            if method == "GET":
+                return self.settings()
+            if method in ("POST", "PUT"):
+                return self.set_settings(body)
         if parts == ["tmdb-search"] and method == "GET":
             return {"rows": self.tmdb_search(query.get("q", ""))}
         if len(parts) == 1 and method == "DELETE":

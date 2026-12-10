@@ -9,6 +9,7 @@
 .follow-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 11px 0; }
 .follow-field > span { display: inline-flex; align-items: center; gap: 4px; }
 .follow-field select { padding: 6px 8px; border-radius: 8px; border: 1px solid #33404b; background: #26323c; color: inherit; font: inherit; min-width: 150px; }
+.follow-switch { justify-content: flex-start; }
 .follow-actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
 .follow-actions .follow-stop { margin-left: auto; }
 .follow-actions button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid #33404b; background: #26323c; color: #e2e9ed; cursor: pointer; }

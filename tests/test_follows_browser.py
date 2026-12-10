@@ -1,4 +1,4 @@
-"""Opt-in browser coverage of the Owner's film follows (#245): the Suivre switch on a film's
+"""Opt-in browser coverage of the Owner's film follows (#245, #246): the Suivre switch on a film's
 panel and under a search (« Sur TMDb »), and the Suivis tab of the RSS page with its header. The
 Indexers, TMDb, posters and the client are fakes; nothing reaches a real service."""
 
@@ -300,6 +300,14 @@ def test_suivre_on_the_film_panels_under_a_search_and_the_suivis_tab(served):
         expect(rss.locator("#follows-body").get_by_text("Trouvé – à valider")).to_have_count(2)
         expect(rss.get_by_role("tab", name="Suivis")).to_contain_text("2")
         shot(page, "D2-A-suivis")
+        rss.get_by_role("button", name="Plus d’infos").last.hover()
+        shot(page, "D3-B-entete-rss-info")
+        rss.locator(".follow-global .follow-limits input").first.fill("80")
+        rss.locator(".follow-global .follow-limits input").first.dispatch_event("change")
+        until(lambda: follows.settings()["daily_gb"] == 80)
+        rss.get_by_role("switch", name="Télécharger automatiquement").click()
+        until(lambda: follows.settings()["auto"] is True)
+        shot(page, "D3-B-entete-rss")
         rss.get_by_role("button", name="À valider").click()
         expect(rows).to_have_count(2)
         # Ignorer: the Mickey 17 release is remembered and the row leaves « À valider ».

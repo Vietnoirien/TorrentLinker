@@ -30,8 +30,13 @@
   const TEXT = () => ({
     follow: say("A follow keeps this film in sight on every Indexer (the c411 Catalogue, RSS, paced searches of the other Indexers), even before it is out or available anywhere.", "Un suivi garde ce film à l’œil sur tous les Indexers (Catalogue c411, RSS, recherches espacées des autres Indexers), même s’il n’est pas encore sorti ni disponible nulle part."),
     library: say("Each title keeps its library: the film is ranged into the one chosen here. Auto ranges it by its kind.", "Chaque titre garde sa bibliothèque : le film sera rangé dans celle choisie ici. Auto le range selon son type."),
+    auto: say("On: the best verified release found is sent on its own, within the daily limits. Off: it waits for your approval in Suivis.", "Activé : la meilleure release vérifiée trouvée est envoyée seule, dans les limites journalières. Désactivé : elle attend votre validation dans Suivis."),
     delay: say("Wait before choosing, to let better releases arrive. None: the first accepted release is taken.", "Attente avant de choisir, pour laisser arriver de meilleures releases. Aucun : la première release acceptée est prise."),
     profile: say("The rules that choose the release come from this ReleaseScore profile.", "Les règles de choix de la release viennent de ce profil ReleaseScore."),
+  });
+  const GLOBAL_TIP = () => ({
+    auto: say("Starting value of new follows; each one can change it. Off: a release found waits for your approval.", "Valeur de départ des nouveaux suivis ; chacun peut la changer. Désactivé : une release trouvée attend votre validation."),
+    limits: say("Daily caps on everything follows send on their own. Beyond them the release waits for your approval. The disk reserve always applies.", "Plafonds journaliers de tous les envois automatiques des suivis. Au-delà, la release attend votre validation. La réserve disque s’applique toujours."),
   });
   const delayLabel = (m) => (m === 0 ? say("None", "Aucun") : m < 1440 ? `${m / 60} h` : say(`${m / 1440} d`, `${m / 1440} j`));
 
@@ -48,7 +53,7 @@
 
   // ---- The follow's sheet (Modifier…) -------------------------------------------------------
   function sheet(f) {
-    const o = cache.options, d = { library: f.library, delay: f.delay, profile: f.profile };
+    const o = cache.options, d = { library: f.library, auto: f.auto, delay: f.delay, profile: f.profile };
     const dialog = el("dialog", undefined, "follow-dialog");
     const head = el("div", undefined, "follow-head");
     const title = el("div"); const h2 = el("h2", say("Follow of the film", "Suivi du film")); h2.append(" ", info(TEXT().follow));
@@ -59,6 +64,7 @@
     const select = (options, value, on) => { const n = el("select"); for (const [v, t] of options) n.append(new Option(t, v)); n.value = value; n.onchange = () => on(n.value); return n; };
     dialog.append(
       field(say("Library", "Bibliothèque"), TEXT().library, select(o.libraries.map((l) => [l.id, libraryName(l.id)]), d.library, (v) => (d.library = v))),
+      (() => { const box = el("div", undefined, "follow-field follow-switch"); box.append(switchNode(d.auto, say("Download automatically", "Télécharger automatiquement"), TEXT().auto, (v) => (d.auto = v))); return box; })(),
       field(say("Delay before choosing", "Délai avant de choisir"), TEXT().delay, select(o.delays.map((m) => [String(m), delayLabel(m)]), String(d.delay), (v) => (d.delay = Number(v)))),
       field(say("ReleaseScore profile", "Profil ReleaseScore"), TEXT().profile, select([["", say(`Active profile (${o.profiles.active})`, `Profil actif (${o.profiles.active})`)], ...o.profiles.names.map((p) => [p, p])], d.profile, (v) => (d.profile = v))),
     );
@@ -101,8 +107,8 @@
     if (!tmdb || (typeof state !== "undefined" && state.setup?.owner === false)) return;
     const box = el("div", undefined, "media-replace follow-line");
     const tip = () => say(
-      "Follows this film with your default settings: library Auto, no delay, the active profile. Edit the details afterwards in RSS > Suivis.",
-      "Suit ce film avec vos réglages par défaut : bibliothèque Auto, délai aucun, profil actif. Détails modifiables ensuite dans RSS > Suivis.");
+      `Follows this film with your default settings: library Auto, no delay, the active profile, automatic download ${cache?.settings.auto ? "on" : "off"}. Edit the details afterwards in RSS > Suivis.`,
+      `Suit ce film avec vos réglages par défaut : bibliothèque Auto, délai aucun, profil actif, téléchargement automatique ${cache?.settings.auto ? "activé" : "désactivé"}. Détails modifiables ensuite dans RSS > Suivis.`);
     const node = switchNode(!!byTmdb(tmdb), say("Follow", "Suivre"), tip(), async (v) => {
       if (v) {
         const made = await api("follows", { tmdb, title: row.title, year: String(row.year || ""), client_id: typeof mediaClient === "function" ? mediaClient() : undefined });
@@ -117,6 +123,25 @@
     node.dataset.follow = tmdb;
     box.append(node); host.append(box);
     if (!cache) load().then(() => { node.setAttribute("aria-checked", String(!!byTmdb(tmdb))); }).catch(() => {});
+  }
+
+  // ---- The Suivis tab's header (D3 variante B) ------------------------------------------------
+  function numberInput(value, on, label, step = 1) { const i = el("input"); i.type = "number"; i.min = 0; i.step = step; i.value = value; i.setAttribute("aria-label", label); i.onchange = () => guard(async () => { await on(Number(i.value)); }, i); return i; }
+  const setSettings = async (patch) => { await api("follows/settings", patch, "PUT"); await load(); };
+  function globalBar() {
+    const o = cache.settings, bar = el("div", undefined, "follow-global");
+    bar.append(switchNode(o.auto, say("Download automatically", "Télécharger automatiquement"), GLOBAL_TIP().auto, (v) => setSettings({ auto: v })));
+    const limits = el("div", undefined, "follow-limits");
+    const part = (input) => { const l = el("label"); l.append(input); return l; };
+    limits.append(
+      el("span", say("Limits per day", "Limites par jour"), "follow-limits-title"),
+      part(numberInput(o.daily_gb, (v) => setSettings({ daily_gb: v }), say("GB per day", "Go par jour"))), el("span", say("GB", "Go")),
+      part(numberInput(o.daily_torrents, (v) => setSettings({ daily_torrents: v }), say("Torrents per day", "Torrents par jour"))), el("span", say("torrents", "torrents")),
+      el("span", say("Disk reserve", "Réserve disque"), "follow-limits-title"),
+      part(numberInput(o.reserve_gb, (v) => setSettings({ reserve_gb: v }), say("Disk reserve in GB", "Réserve disque en Go"))), el("span", say("GB", "Go")),
+      info(GLOBAL_TIP().limits));
+    bar.append(limits);
+    return bar;
   }
 
   // ---- A follow in the list -----------------------------------------------------------------
@@ -162,5 +187,5 @@
     ];
   }
 
-  window.TLFollow = { load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
+  window.TLFollow = { load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, globalBar, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
 })();

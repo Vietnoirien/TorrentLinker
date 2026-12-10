@@ -21,6 +21,14 @@ def follow_routes(app: FastAPI, service):
     def create(body: dict):
         return follows.create(body)
 
+    @app.get("/api/follows/settings")
+    def settings():
+        return follows.settings()
+
+    @app.put("/api/follows/settings")
+    def set_settings(body: dict):
+        return follows.set_settings(body)
+
     @app.get("/api/follows/tmdb-search")
     def tmdb_search(request: Request):
         return follows.request(["tmdb-search"], {}, "GET", query(request))
