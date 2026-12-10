@@ -107,7 +107,7 @@ window.addEventListener("message", async (event) => {
       if (body.action === "state") value = await api("arr");
       else {
         if (!["sonarr", "radarr"].includes(body.app) ||
-            !["test", "connect", "disconnect"].includes(body.action))
+            !["test", "connect", "disconnect", "preview"].includes(body.action))
           throw Error("Unknown source operation.");
         value = await api(`arr/${body.app}/${body.action}`, body.value || {});
       }

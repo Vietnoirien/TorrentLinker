@@ -58,14 +58,28 @@ class ArrSource:
             raise ValueError("Enter the API key separately from the instance address.")
         self._key = key
 
-    def request(self, method: str, resource: str):
+    def request(self, method: str, resource: str, **params: int):
         """Refuse everything outside the inventory API, including redirects, before following it."""
         if method != "GET" or resource not in RESOURCES:
             raise ValueError("Unsupported read-only inventory operation.")
+        allowed = {
+            "history": {"page", "pageSize"},
+            "queue": {"page", "pageSize"},
+            "moviefile": {"movieId"},
+            "episodefile": {"seriesId"},
+            "episode": {"seriesId"},
+        }
+        if any(
+            name not in allowed.get(resource, ()) or type(value) is not int or value < 1
+            for name, value in params.items()
+        ):
+            raise ValueError("Unsupported read-only inventory parameter.")
         try:
             with net.client(torrent_client=True, timeout=15, follow_redirects=False) as http:
                 response = http.get(
-                    f"{self.base}/api/v3/{resource}", headers={"X-Api-Key": self._key}
+                    f"{self.base}/api/v3/{resource}",
+                    headers={"X-Api-Key": self._key},
+                    params=params,
                 )
                 response.raise_for_status()
                 return response.json()
@@ -139,6 +153,16 @@ class ArrConnections:
             if old_url and old_url != url:
                 self.setup.secrets.update({self._credential(app, old_url): ""})
         return details
+
+    def preview(self, app: App) -> dict:
+        from torrentlinker.arr_preview import preview
+
+        with self.setup.lock:
+            url = self.state().get(app, {}).get("url")
+            key = self.setup.secrets.get(self._credential(app, url)) if url else ""
+            if not key:
+                raise ValueError(f"Connect {app.title()} before previewing its inventory.")
+        return preview(self.setup, ArrSource(url, key), app)
 
     def disconnect(self, app: App) -> dict:
         with self.setup.lock:

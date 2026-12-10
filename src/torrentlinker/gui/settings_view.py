@@ -170,6 +170,24 @@ class SettingsBridge(ViewBridge):
             elif action == "arr":
                 from torrentlinker.arr_sources import ArrConnections, SourceConnection
 
+                if body.get("action") == "download-preview":
+                    from PySide6.QtWidgets import QFileDialog
+
+                    from torrentlinker.web.security import atomic_private
+
+                    path, _ = QFileDialog.getSaveFileName(
+                        view,
+                        "Save import preview",
+                        "torrentlinker-import-preview.json",
+                        "JSON (*.json)",
+                    )
+                    if path:
+                        atomic_private(
+                            Path(path), json.dumps(body["value"], ensure_ascii=False).encode()
+                        )
+                    done(None)
+                    return
+
                 def work():
                     connections = ArrConnections(workspace.setup)
                     operation = body.get("action")
@@ -178,6 +196,8 @@ class SettingsBridge(ViewBridge):
                     app = body.get("app")
                     if app not in {"sonarr", "radarr"}:
                         raise ValueError("Unknown source application.")
+                    if operation == "preview":
+                        return connections.preview(app)
                     if operation == "disconnect":
                         return connections.disconnect(app)
                     if operation in {"test", "connect"}:

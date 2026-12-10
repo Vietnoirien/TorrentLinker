@@ -1394,6 +1394,10 @@ def create_app(
     def connect_arr(source: ArrApp, body: SourceConnection) -> dict:
         return arr_connections.connect(source, body, save=True)
 
+    @app.post("/api/arr/{source}/preview")
+    def preview_arr(source: ArrApp) -> dict:
+        return arr_connections.preview(source)
+
     @app.post("/api/arr/{source}/disconnect")
     def disconnect_arr(source: ArrApp) -> dict:
         return arr_connections.disconnect(source)
