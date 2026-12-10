@@ -6,7 +6,6 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
@@ -32,7 +31,6 @@ from torrentlinker.torrent_management import (
 )
 from torrentlinker.torrent_search import native_search
 from torrentlinker.torrent_selection import SelectionCriteria, select_rows
-from torrentlinker.tr4ker_native import SLUG
 from torrentlinker.upload_queue import reset_local
 from torrentlinker.web.archives import ArchiveReseeds
 from torrentlinker.web.library import Library
@@ -121,7 +119,7 @@ class JobRequest(BaseModel):
     tracker_target_host: str = Field(default="tk.c411.tw", max_length=253)
     tracker_groups: list[str] = Field(default_factory=list, max_length=1000)
     tracker_preview_id: str = Field(default="", max_length=64)
-    tracker_id: Literal["c411", "tr4ker"] = "c411"  # whose announces a tracker update touches
+    tracker_id: Literal["c411"] = "c411"  # whose announces a tracker update touches
     action: Literal["pause", "resume", "recheck", "remove", "delete"] = "pause"
     hashes: list[str] = Field(default_factory=list, max_length=1000)
     selection_name: str = Field(default="", max_length=200)
@@ -183,7 +181,7 @@ class JobRequest(BaseModel):
     search_exclude_seeded: bool = False
     search_listing: bool = False  # also return the listing's display fields, for the Search page
     # Merged Search (ADR-0025): the Trackers to read. c411 alone keeps every row as it was.
-    trackers: list[Literal["c411", "tr4ker"]] = Field(default=["c411"], max_length=2)
+    trackers: list[Literal["c411"]] = Field(default=["c411"], max_length=2)
     merged_sort: Literal["recent", "seeders", "size", "title", "leechers", "completed"] = "recent"
 
     @field_validator("tracker_source_host", "tracker_target_host")
@@ -206,13 +204,11 @@ class JobRequest(BaseModel):
     @classmethod
     def hashes_valid(cls, hashes: list[str]) -> list[str]:
         def valid(h: str) -> bool:
-            if h.startswith("tr4ker:"):  # a tr4ker row has no info hash: its slug is its key
-                return bool(SLUG.fullmatch(h.removeprefix("tr4ker:")))
             return len(h) == 40 and all(c in "0123456789abcdefABCDEF" for c in h)
 
         if not all(valid(h) for h in hashes):
             raise ValueError("Invalid torrent hash.")
-        return list(dict.fromkeys(h if h.startswith("tr4ker:") else h.lower() for h in hashes))
+        return list(dict.fromkeys(h.lower() for h in hashes))
 
     @model_validator(mode="after")
     def valid_plan_range(self) -> JobRequest:
@@ -265,8 +261,6 @@ class Operations:
         self.feed_observed_at: float = 0
         self.connection_error = ""
         self.zen: dict[str, Any] = {}
-        # One worker for tr4ker's half of a merged Search, so it overlaps c411's.
-        self.tr4ker_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tr4ker")
 
     def validate(self, request: JobRequest) -> None:
         if request.kind == "send-plan":
@@ -538,77 +532,11 @@ class Operations:
             "total_size": page.total_size,
         }
 
-    def start_tr4ker(self, request) -> Future[Any]:
-        """Begin tr4ker's half of a merged Search on its own thread.
-
-        The two Trackers answer through different paths: c411 over HTTP in well under a
-        second, tr4ker through the browser companion, which polls for work in bursts and can
-        take tens of seconds to pick a read up. Run back to back, the page waited for their
-        sum; started here, before c411's own search, they overlap and the page waits for the
-        slower one alone. The caller passes the Future to `add_tr4ker_rows`."""
-        from torrentlinker import tr4ker_native
-        from torrentlinker.tracker_categories import tr4ker_category
-
-        # The chosen category, as tr4ker can be asked for it. Where one slug covers it, tr4ker
-        # narrows its own catalogue; where none does, it answers unnarrowed and
-        # `add_tr4ker_rows` keeps the rows that belong (tracker_categories).
-        _, slug, _ = tr4ker_category(request.category)
-        return self.tr4ker_pool.submit(
-            tr4ker_native.search,
-            self.setup.tr4ker_session(),
-            self.setup.tr4ker_torznab(),
-            request.query,
-            category=slug,
-            page=request.page,
-            limit=50,
-            sort=request.merged_sort,
-        )
-
-    def add_tr4ker_rows(
-        self, pending: Future[Any], result, seen_at, category=None
-    ) -> dict[str, Any]:
-        """Append the rows of a started tr4ker search to a Search page, each badged. A tr4ker
-        failure is reported in the page's metadata and never hides c411's rows; it is not
-        retried. The wait is bounded by `tr4ker_native.SEARCH_TIMEOUT` inside the read.
-
-        When no single tr4ker slug covered the chosen category, its page came back unnarrowed
-        and the rows outside that category are dropped here; `category_scope` says which
-        happened so the page can tell the user where the category bit."""
-        from torrentlinker.merged_search import tr4ker_row
-        from torrentlinker.tracker_categories import covers, tr4ker_category
-
-        for row in result:
-            row["tracker"] = "c411"
-        try:
-            page = pending.result()
-        except Exception as error:  # noqa: BLE001 - shown to the user, never swallowed silently
-            return {"error": str(error) or type(error).__name__}
-        scope, slug, _ = tr4ker_category(category)
-        fetched = 0
-        for candidate in page.rows:
-            if self.setup.settings.hides(candidate.categories):
-                continue
-            fetched += 1
-            if not covers(category, str(candidate.metadata.get("category_slug") or "")):
-                continue
-            key = candidate.infohash or f"tr4ker:{candidate.metadata['slug']}"
-            self.candidates[key] = candidate
-            result.append(tr4ker_row(key, candidate, seen_at))
-        return {
-            "backend": page.backend,
-            "total": page.total,
-            "total_capped": page.capped,
-            "notes": page.notes,
-            "category_scope": scope,
-            "category_slug": slug,
-            "fetched": fetched,
-        }
-
     def score_rows(self, rows, page, indexer, release_estimate, score) -> None:
         """Give each row its ReleaseScore, from the listing facts c411 returned for it.
 
         Run once for c411's rows when they are reported early and again over both Trackers'
-        rows at the end, so a row painted before tr4ker answers already carries its score.
+        rows at the end, so a row painted early already carries its score.
         """
         for row in rows:
             listing = (
@@ -627,7 +555,6 @@ class Operations:
 
     def search_options(self, category=None):
         from torrentlinker.indexer_search import search_options
-        from torrentlinker.tracker_categories import tr4ker_category
 
         settings = self.setup.settings
         visible = settings.visible_categories(settings.indexer_categories)
@@ -640,21 +567,11 @@ class Operations:
         return {
             **options,
             "trackers": self.searchable_trackers(),
-            # Where each category bites on tr4ker, so the pills can say so instead of showing
-            # c411's count as if it covered both Trackers (tracker_categories).
-            "tr4ker_scopes": {
-                key: tr4ker_category(int(key))[0] for key in options.get("categories", {})
-            },
         }
 
     def searchable_trackers(self) -> list[str]:
-        """The Trackers Search can read: tr4ker once it is added or its companion is paired."""
-        session = self.setup.tr4ker_session()
-        try:
-            added = self.setup.settings.find_indexer("tr4ker").enabled
-        except ValueError:
-            added = False
-        return ["c411", "tr4ker"] if added or (session is not None and session.paired) else ["c411"]
+        """The Trackers Search can read."""
+        return ["c411"]
 
     def run(
         self, request: JobRequest, stop: threading.Event, progress: Callable[[Any], None]
@@ -1024,9 +941,6 @@ class Operations:
             return library.reseed_all(stop, progress)
         if request.kind == "search":
             indexer = self.setup.indexer()
-            # tr4ker first: its companion read is the slow half, so it runs while c411 is
-            # searched rather than after it (`start_tr4ker`).
-            pending_tr4ker = self.start_tr4ker(request) if "tr4ker" in request.trackers else None
             seeded = set()
             if request.search_exclude_seeded:
                 seeded = {
@@ -1172,38 +1086,8 @@ class Operations:
             from torrentlinker.release_score.estimate import estimate as release_estimate
             from torrentlinker.release_score.service import mark_best, score
 
-            tr4ker_info: dict[str, Any] = {}
-            if pending_tr4ker is not None:
-                # c411's rows are ready and tr4ker's are still coming, through a browser
-                # companion that answers in bursts. Reported here, the page paints them now
-                # and fills tr4ker's in when they land, instead of showing nothing until the
-                # slower half returns. The final result carries both, sorted together.
-                self.score_rows(result, page, indexer, release_estimate, score)
-                mark_best(result)
-                progress(
-                    {
-                        "partial": "c411",
-                        **{k: v for k, v in metadata.items() if k != "search"},
-                        **snapshot(result, "catalogue", metadata["search"]),
-                        **(
-                            self.search_listing(indexer, page if indexer.is_c411 else None, result)
-                            if request.search_listing
-                            else {}
-                        ),
-                    }
-                )
-                tr4ker_info = self.add_tr4ker_rows(
-                    pending_tr4ker, result, metadata["observed_at"], request.category
-                )
-
             self.score_rows(result, page, indexer, release_estimate, score)
             mark_best(result)
-            if "tr4ker" in request.trackers:
-                from torrentlinker.merged_search import filter_tracker, sort_merged
-
-                result = sort_merged(filter_tracker(result, request.trackers), request.merged_sort)
-                metadata["trackers"] = request.trackers
-                metadata["tr4ker"] = tr4ker_info
             self.setup.store.save_catalogue(catalogue)
             extras = (
                 self.search_listing(indexer, page if indexer.is_c411 else None, result)

@@ -112,10 +112,6 @@ CATALOGUE = [
     row("Some.Show.2020.S01.MULTi.1080p-TEAM", GB, category=5080),  # Émission TV: never
     row("Dune.2021.MULTi.1080p.WEB.x264-TEAM", GB, category=2030),  # a film
 ]
-TR4KER = [
-    row("Arrow.S03.FRENCH.720p-TR", 10 * GB, category=5040),
-    row("Les.Touristes.Mission.Pompiers.HDTV.720p", GB, category=5000),
-]
 
 
 @pytest.fixture
@@ -124,7 +120,6 @@ def series(library, tmp_path):  # noqa: F811
     library.tmdb_client = lambda key: library.tmdb
     store = Store(tmp_path / "series.db")
     store.save_catalogue(CATALOGUE)
-    store.for_tracker("tr4ker").save_catalogue(TR4KER)
     setup = setup_with(store)
     setup.secrets = SimpleNamespace(get=lambda name: "tmdb-key")
     library.setup_for_test = setup
@@ -147,12 +142,10 @@ def test_only_seeded_series_categories_are_indexed(series):
 def test_releases_group_under_their_series_with_packs_integrales_and_episodes(series):
     run(series)
     index = {e["title"]: e for e in series.series_index(fresh=True)}
-    assert set(index) == {"Arrow", "Naruto"}  # tr4ker's unidentified TV show stays out
+    assert set(index) == {"Arrow", "Naruto"}
     arrow = index["Arrow"]
     assert arrow["tmdb"] == "10" and arrow["kind"] == "series"
     assert {r["pack"] for r in arrow["releases"]} == {"season", "complete", "episode"}
-    # c411 and tr4ker releases of one series share the entry once TMDb identified it
-    assert {r["tracker"] for r in arrow["releases"]} == {"c411", "tr4ker"}
     assert index["Naruto"]["kind"] == "anime"
 
 
@@ -160,7 +153,7 @@ def test_coverage_is_checked_against_tmdbs_seasons_and_episodes(series):
     run(series)
     arrow = next(e for e in series.series_index(fresh=True) if e["title"] == "Arrow")
     states = {n: c["state"] for n, c in arrow["coverage"].items()}
-    # S01 has its own pack, S02 too; the Intégrale covers both, and S03 (tr4ker) is unknown to TMDb.
+    # S01 has its own pack, S02 too; the Intégrale covers both, and S09 is unknown to TMDb.
     assert states == {1: "pack", 2: "pack"}
     naruto = next(e for e in series.series_index(fresh=True) if e["title"] == "Naruto")
     assert naruto["coverage"][1]["state"] == "episodes"

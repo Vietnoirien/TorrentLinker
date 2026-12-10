@@ -59,7 +59,7 @@ def media_option(page, selector):
 
 
 def settings_tab(panel, name):
-    """One of the Connections tabs (c411, tr4ker, Indexers, Clients, Companion, Services)."""
+    """One of the Connections tabs (c411, Indexers, Clients, Companion, Services)."""
     import re
 
     return panel.get_by_role("tab", name=re.compile(rf"^{re.escape(name)}(?: \d+)?$"))

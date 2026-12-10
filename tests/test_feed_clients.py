@@ -1,5 +1,5 @@
-"""RSS and the Torrent Clients: each client's state of a torrent, pausing and resuming it, and
-the tr4ker category tree. Fake clients only; nothing reaches a real client or tracker."""
+"""RSS and the Torrent Clients: each client's state of a torrent, pausing and resuming it.
+Fake clients only; nothing reaches a real client or tracker."""
 
 import time
 from dataclasses import replace
@@ -12,12 +12,10 @@ from tests.fake_qbit import FakeQbit
 from tests.test_members_signin import member
 from tests.test_members_workspace import server  # noqa: F401 - the fixture
 from tests.test_web_jobs import login
-from torrentlinker import tr4ker_categories
 from torrentlinker.accounts import Permission
 from torrentlinker.domain import Torrent
 from torrentlinker.torrent_management import feed_state
 from torrentlinker.torrents_workspace import TorrentQuery
-from torrentlinker.tr4ker_categories import Tr4kerCategories
 from torrentlinker.web.app import create_app
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
@@ -72,13 +70,13 @@ def test_inbox_rows_carry_each_clients_state_and_their_tracker(tmp_path, monkeyp
             control.feeds,
             "inbox",
             lambda **_: [
-                {"infohash": A, "metadata": {"tracker": "tr4ker"}},
+                {"infohash": A, "metadata": {"tracker": "c411"}},
                 {"infohash": B, "metadata": {}},
             ],
         )
         rows = control.inbox()
     assert rows[0]["client_states"] == {"default": "seeding"}
-    assert rows[0]["tracker"] == "tr4ker"
+    assert rows[0]["tracker"] == "c411"
     assert rows[1]["client_states"] == {} and rows[1]["tracker"] == "c411"
 
 
@@ -153,7 +151,7 @@ def test_the_client_route_is_the_owners_and_takes_only_info_hashes(tmp_path):
             browser.post("/api/feed-inbox/client", json=body).json()["clients"]["nas"]["sent"] == 1
         )
         bad = browser.post(
-            "/api/feed-inbox/client", json={"hashes": ["tr4ker:x"], "action": "pause"}
+            "/api/feed-inbox/client", json={"hashes": ["not-a-hash"], "action": "pause"}
         )
         assert bad.status_code == 422
         worked = browser.post(
@@ -189,55 +187,3 @@ def test_torrents_can_be_limited_to_some_hashes(operations):
 
 
 pytest_plugins = ["tests.test_enqueue_destinations"]
-
-
-def tree(*records):
-    return [
-        {"id": i, "slug": slug, "name": slug.title(), "parent_id": parent, "sort_order": i}
-        for i, (slug, parent) in enumerate(records, 1)
-    ]
-
-
-class Tab:
-    def __init__(self, body=None, can_read=True, error=None):
-        self.body, self.can_read, self.error, self.paths = body, can_read, error, []
-
-    def read_json(self, path, timeout=60.0):
-        self.paths.append(path)
-        if self.error:
-            raise self.error
-        return self.body
-
-
-def test_the_tree_is_tr4kers_own_read_in_its_tab_and_kept_for_a_day():
-    now = [0.0]
-    cache = Tr4kerCategories(lambda: now[0])
-    tab = Tab({"categories": tree(("films", None), ("films-film", 1), ("bad slug!", None))})
-    rows = cache.get(tab)
-    assert [r["slug"] for r in rows] == ["films", "films-film"]
-    assert rows[1] == {"id": 2, "slug": "films-film", "name": "Films-Film", "parent": 1, "order": 2}
-    assert tab.paths == ["/api/public/categories"]
-    cache.get(tab)
-    assert len(tab.paths) == 1
-    now[0] = 90000.0
-    tab.body = tree(("audio", None))
-    assert [r["slug"] for r in cache.get(tab)] == ["audio"]
-
-
-def test_without_an_answering_tab_the_shipped_snapshot_stands_in():
-    for tab in (None, Tab(can_read=False), Tab(error=RuntimeError("closed")), Tab({"x": 1})):
-        rows = Tr4kerCategories().get(tab)
-        assert {"films", "series-tv"} <= {r["slug"] for r in rows}
-    assert all(
-        set(r) == {"id", "slug", "name", "parent", "order"} for r in tr4ker_categories.snapshot()
-    )
-
-
-def test_feed_options_offer_the_tree_on_both_routes(tmp_path):
-    app = create_app(tmp_path, password="test-password-long")
-    with TestClient(app) as browser:
-        login(browser)
-        direct = browser.get("/api/feed-options").json()["tr4ker_categories"]
-        shared = browser.post("/api/feeds/workspace", json={"path": "feed-options"}).json()
-        assert direct and direct == shared["tr4ker_categories"]
-        assert "films" in {r["slug"] for r in direct}

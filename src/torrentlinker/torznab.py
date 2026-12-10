@@ -6,7 +6,6 @@ no budget of ours; each obeys its own rate limit and `Retry-After`.
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import threading
 import time
@@ -20,7 +19,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from torrentlinker import net, trackers
+from torrentlinker import net
 from torrentlinker.indexer import (
     FOREGROUND_PATIENCE,
     MAX_RETRIES,
@@ -145,12 +144,10 @@ class TorznabIndexer:
         # A Store keeping fetched .torrent files (private, mode 0600): a Tracker's torrent
         # embeds the account's passkey, so it is a secret and is fetched at most once.
         self._cache = cache
-        # A Tracker (tr4ker) distinguishes expired keys, bans and maintenance (ADR-0025).
+        # Marks its Candidates with the Indexer they came from, and tells expired keys, bans
+        # and maintenance apart (ADR-0025, ADR-0032).
         self.tracker = tracker
-        self.discovery_url = trackers.TRACKERS[tracker].discovery_url if tracker else ""
-        self._fallback = (
-            trackers.TRACKERS[tracker].retry_fallback if tracker else DEFAULT_RETRY_AFTER
-        )
+        self._fallback = DEFAULT_RETRY_AFTER
         self._http = http or net.client(timeout=30, follow_redirects=True)
         self._sleep = sleep
         self.pacer = Pacer(clock, sleep)
@@ -162,15 +159,6 @@ class TorznabIndexer:
     def background(self, stop: threading.Event | None = None):
         """Searches of a job may wait out a rate limit; cancellation interrupts the wait."""
         return _Context(self._thread, True, stop)
-
-    def discovery(self) -> TorznabIndexer:
-        """The same Indexer, key and pacer reading its full feed (Cross-seed and Reseed)."""
-        if not self.discovery_url:
-            return self
-        found = copy.copy(self)
-        found.url, found.discovery_url, found._modes = self.discovery_url, "", None
-        found._caps_lock = threading.Lock()
-        return found
 
     def caps(self) -> Caps:
         return parse_caps(self._get({"t": "caps"}))

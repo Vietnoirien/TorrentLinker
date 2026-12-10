@@ -63,18 +63,6 @@ class FakeC411:
         return {"name": "x", "metadata": {"tmdbData": self.media}}
 
 
-class FakeReader:
-    can_read = True
-
-    def __init__(self, media):
-        self.media = media
-        self.paths: list[str] = []
-
-    def read_json(self, path, timeout=60.0):
-        self.paths.append(path)
-        return {"name": "x", "slug": path.rsplit("/", 1)[-1], **self.media}
-
-
 class Clock:
     now = 1_000_000.0
 
@@ -82,13 +70,12 @@ class Clock:
         return self.now
 
 
-def make(tmp_path, *, tmdb=None, c411=None, reader=None, key="fake-tmdb-key", clock=None):
+def make(tmp_path, *, tmdb=None, c411=None, key="fake-tmdb-key", clock=None):
     service = FeedService(tmp_path / "feeds.sqlite", lambda: None)
     genres = FeedGenres(
         service.genre_cache,
         key=lambda: key,
         c411=lambda: c411,
-        reader=lambda: reader,
         tmdb=tmdb or FakeTmdb(),
         clock=clock or Clock(),
     )
@@ -103,16 +90,6 @@ def c411_row(hash="a", **metadata):
         infohash=hash * 40,
         categories=(2045,),
         metadata=metadata,
-    )
-
-
-def tr4ker_row(slug="film-2024", **metadata):
-    return Candidate(
-        "Film 2024",
-        6 * 1024**3,
-        "",
-        infohash=f"tr4ker:{slug}",
-        metadata={"tracker": "tr4ker", "slug": slug, **metadata},
     )
 
 
@@ -185,7 +162,7 @@ def test_c411_name_unknown_to_tmdb_falls_back_to_tmdb_genres_of_the_detail_id(tm
     assert "genre" not in genres.resolve(c411_row("b"))
 
 
-def test_tr4ker_torznab_tmdbid_attr_gives_genres(tmp_path):
+def test_another_indexers_torznab_tmdbid_attr_gives_genres(tmp_path):
     tmdb = FakeTmdb({"693134": [SCI_FI, DRAMA]})
     _, genres = make(tmp_path, tmdb=tmdb)
     row = Candidate(
@@ -194,33 +171,11 @@ def test_tr4ker_torznab_tmdbid_attr_gives_genres(tmp_path):
         "",
         infohash="b" * 40,
         categories=(2040,),
-        metadata={"tracker": "tr4ker", "tmdbid": "693134"},
+        metadata={"tracker": "nebula", "tmdbid": "693134"},
     )
     found = genres.resolve(row)
     assert found["genre"] == [SCI_FI, DRAMA]
     assert tmdb.details_calls == [("movie", "693134")]
-
-
-def test_tr4ker_passkey_feed_item_reads_the_native_detail_first(tmp_path):
-    tmdb = FakeTmdb({"945961": [HORROR, SCI_FI]})
-    reader = FakeReader({"tmdb_id": 945961, "tmdb_type": "movie", "year": 2024})
-    _, genres = make(tmp_path, tmdb=tmdb, reader=reader)
-    found = genres.resolve(tr4ker_row("alien-romulus-2024"))
-    assert reader.paths == ["/api/torrents/alien-romulus-2024"]
-    assert found["genre"] == [HORROR, SCI_FI]
-    assert (found["tmdbid"], found["kind"]) == ("945961", "movie")
-
-
-def test_tr4ker_without_companion_tmdb_key_or_tmdb_id_stays_unknown(tmp_path):
-    reader = FakeReader({"tmdb_id": 5, "tmdb_type": "tv"})
-    unpaired = make(tmp_path / "a", reader=None)[1].resolve(tr4ker_row("x"))
-    assert "genre" not in unpaired
-    no_key = make(tmp_path / "b", reader=reader, key="")[1].resolve(tr4ker_row("x"))
-    assert "genre" not in no_key and no_key["tmdbid"] == "5"
-    no_id = make(tmp_path / "c", reader=FakeReader({}))[1].resolve(tr4ker_row("x"))
-    assert "genre" not in no_id
-    down = make(tmp_path / "d", reader=reader, tmdb=FakeTmdb(down=True))[1].resolve(tr4ker_row("x"))
-    assert "genre" not in down
 
 
 def test_tmdb_answers_are_cached_per_title_and_retried_after_a_week(tmp_path):
@@ -299,7 +254,6 @@ def test_a_refresh_reads_genres_once_and_the_inbox_row_keeps_them(tmp_path):
         service.genre_cache,
         key=lambda: "",
         c411=lambda: c411,
-        reader=lambda: None,
     )
     feed = service.save(
         Subscription(
@@ -359,21 +313,21 @@ def load_script():
     return module
 
 
-def test_the_subscription_script_adds_five_once_through_the_feed_workspace(tmp_path, monkeypatch):
+def test_the_subscription_script_adds_two_once_through_the_feed_workspace(tmp_path, monkeypatch):
     script = load_script()
     previewed = []
 
-    def preview(self, subscription, **kwargs):  # no Indexer or tr4ker feed is read
+    def preview(self, subscription, **kwargs):  # no Indexer is read
         previewed.append((subscription.name, subscription.tracker))
         return {"rows": []}
 
     monkeypatch.setattr(FeedService, "preview", preview)
     monkeypatch.setattr(FeedService, "has_preview", lambda self, feed: True)
     first_added, first_skipped = script.add(tmp_path)
-    assert len(first_added) == 5 and first_skipped == []
+    assert len(first_added) == 2 and first_skipped == []
     second_added, second_skipped = script.add(tmp_path)
-    assert second_added == [] and len(second_skipped) == 5
-    assert len(previewed) == 5
+    assert second_added == [] and len(second_skipped) == 2
+    assert len(previewed) == 2
 
     from torrentlinker.feed_workspace import FeedWorkspace
     from torrentlinker.web.app import create_app
@@ -382,16 +336,9 @@ def test_the_subscription_script_adds_five_once_through_the_feed_workspace(tmp_p
         tmp_path, password=None, trusted_proxies=(script.ip_network("127.0.0.1/32"),)
     ).state.agent_service.feed_control
     saved = {(s["name"], s["tracker"]): s for s in FeedWorkspace(control).request("feeds")}
-    assert set(saved) == {
-        ("Horreur 4K", "c411"),
-        ("Horreur 4K", "tr4ker"),
-        ("Science-fiction 4K", "c411"),
-        ("Science-fiction 4K", "tr4ker"),
-        ("tr4ker freeleech", "tr4ker"),
-    }
+    assert set(saved) == {("Horreur 4K", "c411"), ("Science-fiction 4K", "c411")}
     assert {s["mode"] for s in saved.values()} == {"review_only"}
-    horror = saved[("Horreur 4K", "tr4ker")]
-    assert horror["feed_category"] == "films-film" and horror["categories"] == []
+    horror = saved[("Horreur 4K", "c411")]
     assert horror["preferences"]["required"] == {"quality": ["2160p"], "genre": ["27"]}
     assert (horror["preferences"]["min_size"], horror["preferences"]["max_size"]) == (
         4 * 1024**3,
@@ -399,5 +346,3 @@ def test_the_subscription_script_adds_five_once_through_the_feed_workspace(tmp_p
     )
     assert saved[("Science-fiction 4K", "c411")]["preferences"]["required"]["genre"] == ["878"]
     assert saved[("Horreur 4K", "c411")]["categories"] == [2045]
-    free = saved[("tr4ker freeleech", "tr4ker")]
-    assert free["freeleech"] is True and free["feed_category"] == ""

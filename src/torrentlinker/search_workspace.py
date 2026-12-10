@@ -87,7 +87,7 @@ class SearchWorkspace:
             indexer = self.setup.indexer()
             workspace = getattr(self.operations, "detail_workspace", None)
             if workspace is None or workspace.indexer is not indexer:
-                workspace = DetailsWorkspace(indexer, tr4ker=self.setup.tr4ker_session())
+                workspace = DetailsWorkspace(indexer)
                 self.operations.detail_workspace = workspace
             if action in {"detail", "score-details"}:
                 from torrentlinker.release_score.service import details_score

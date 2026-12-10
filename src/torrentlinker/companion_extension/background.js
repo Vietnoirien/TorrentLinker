@@ -2,7 +2,6 @@ import { communityInTab } from "./community.js";
 import { collectProfile } from "./collect.js";
 import { collectDescriptors } from "./descriptor.js";
 import { readPages } from "./read.js";
-import { collectTr4ker, readTr4kerPages } from "./tr4ker.js";
 import { reloadIfNewer } from "./update.js";
 import { TRACKERS, tabPattern, ownsUrl } from "./trackers.js";
 
@@ -59,9 +58,7 @@ async function validateConnection(message, sender) {
     throw new Error(
       "Install the companion downloaded from this TorrentLinker server.",
     );
-  // tr4ker has no account id before its tab is read; c411's comes from the app.
-  const tracker = message.tracker === "tr4ker" ? "tr4ker" : "c411";
-  if (message.tracker !== undefined && message.tracker !== tracker)
+  if (message.tracker !== undefined && message.tracker !== "c411")
     throw new Error("Start the connection from TorrentLinker → Settings → Connections → Companion.");
   if (
     message.action !== "connect" ||
@@ -76,21 +73,18 @@ async function validateConnection(message, sender) {
     target.search ||
     target.hash ||
     !/^[A-Za-z0-9_-]{40,100}$/.test(message.code) ||
-    (tracker === "c411" &&
-      (typeof message.accountId !== "string" ||
-        !message.accountId ||
-        message.accountId.length > 160))
+    typeof message.accountId !== "string" ||
+    !message.accountId ||
+    message.accountId.length > 160
   )
     throw new Error("Start the connection from TorrentLinker → Settings → Connections → Companion.");
   return {
     target: base,
     code: message.code,
     accountId: message.accountId,
-    ...(tracker === "tr4ker" ? { tracker } : {}),
   };
 }
 async function connect(pending) {
-  if (pending.tracker === "tr4ker") return connectTr4ker(pending);
   // Validate the app's one-time capability before reading anything from c411.
   const paired = await request(pending, "pair", {
     code: pending.code,
@@ -330,139 +324,6 @@ async function sync() {
       await note(error.message || "Sync unavailable. Retrying automatically.");
   }
 }
-// ---- tr4ker: its own connection, tab, account binding and messages ----
-const T4K = {
-  connection: "connection-tr4ker",
-  attempt: "lastAttempt-tr4ker",
-  sync: "lastSync-tr4ker",
-  shop: "lastShop-tr4ker",
-  deep: "payoutsDone-tr4ker",
-  message: "message-tr4ker",
-};
-const PAYOUT_PAGES = 40; // the first sync reads the whole log, later ones only the newest page
-async function noteTr4ker(message) {
-  await chrome.storage.local.set({ [T4K.message]: message });
-}
-async function tr4kerTab(open) {
-  let tabs = await chrome.tabs.query({ url: tabPattern("tr4ker") });
-  if (!tabs.length && open)
-    tabs = [await chrome.tabs.create({ url: TRACKERS.tr4ker.origin + "/", active: true })];
-  for (let i = 0; i < 60 && tabs[0] && tabs[0].status !== "complete"; i++) {
-    await new Promise((done) => setTimeout(done, 500));
-    tabs = [await chrome.tabs.get(tabs[0].id)];
-  }
-  return tabs[0]?.status === "complete" ? tabs[0] : null;
-}
-async function connectTr4ker(pending) {
-  // The account comes from the signed-in tr4ker tab (id and name only), and the first
-  // pairing binds it. Nothing else is read before the app accepts the code.
-  const tab = await tr4kerTab(true);
-  if (!tab) throw new Error("Open tr4ker.net in this browser, then connect again.");
-  let identity;
-  try {
-    const frames = await chrome.scripting.executeScript({
-      target: { tabId: tab.id }, world: "ISOLATED", func: collectTr4ker,
-      args: [{ identityOnly: true }],
-    });
-    identity = frames[0]?.result?.account;
-  } catch {
-    /* Not signed in, or the tab was closed. */
-  }
-  if (!identity?.id)
-    throw new Error("Sign in to tr4ker in this browser, then click Retry in TorrentLinker.");
-  const paired = await request({ target: pending.target, tracker: "tr4ker" }, "pair", {
-    code: pending.code, accountId: identity.id, username: identity.username,
-  });
-  const connection = {
-    target: pending.target, token: paired.token, accountId: identity.id,
-    tracker: "tr4ker", paused: false,
-  };
-  const { connection: old } = await chrome.storage.local.get(T4K.connection);
-  await chrome.storage.local.set({
-    [T4K.connection]: connection, [T4K.attempt]: 0, [T4K.sync]: null, [T4K.deep]: false,
-  });
-  if (old && old.target !== connection.target) {
-    try { await request(old, "disconnect", {}); } catch { /* Old receiver may be offline. */ }
-  }
-  await ensureAlarm();
-  await syncTr4ker();
-}
-async function syncTr4ker() {
-  const stored = await chrome.storage.local.get(Object.values(T4K));
-  const connection = stored[T4K.connection];
-  if (!connection || connection.paused || Date.now() - (stored[T4K.attempt] || 0) < PERIOD) return;
-  const tabs = await chrome.tabs.query({ url: tabPattern("tr4ker"), status: "complete" });
-  if (!tabs.length) {
-    await noteTr4ker("Waiting for a signed-in tr4ker tab. Updates resume automatically when it opens.");
-    return;
-  }
-  await chrome.storage.local.set({ [T4K.attempt]: Date.now() });
-  try {
-    const result = await chrome.scripting.executeScript({
-      target: { tabId: tabs[0].id }, world: "ISOLATED", func: collectTr4ker,
-      args: [{
-        shop: Date.now() - (stored[T4K.shop] || 0) >= LEDGER_PERIOD,
-        payoutPages: stored[T4K.deep] ? 1 : PAYOUT_PAGES,
-      }],
-    });
-    const { snapshot, payoutPages } = result[0]?.result || {};
-    if (!snapshot?.account?.id)
-      throw new Error("Sign in to tr4ker. Sync will resume automatically.");
-    if (snapshot.account.id !== connection.accountId)
-      throw new Error(
-        "Different tr4ker account. Sign in with the account connected in TorrentLinker.",
-      );
-    await request(connection, "snapshot", snapshot);
-    const done = { [T4K.sync]: Date.now() };
-    if (snapshot.shop) done[T4K.shop] = Date.now();
-    if (payoutPages) {
-      for (const entries of payoutPages)
-        if (entries.length) await request(connection, "payouts", { accountId: connection.accountId, entries });
-      done[T4K.deep] = true;
-    }
-    await chrome.storage.local.set(done);
-    await noteTr4ker("Connected. Profile updates automatically every two minutes.");
-  } catch (error) {
-    if (error.status === 403) {
-      await chrome.storage.local.remove(T4K.connection);
-      await noteTr4ker("Connection revoked. Click Connect in TorrentLinker to reconnect.");
-    } else await noteTr4ker(error.message || "Sync unavailable. Retrying automatically.");
-  }
-}
-// tr4ker's on-demand reads (native Search, torrent detail): the app queues fixed GET paths,
-// the tr4ker tab runs them with its own session, and only the JSON text goes back.
-async function tr4kerCommands() {
-  for (let idle = 0; idle < 40; ) {
-    const stored = await chrome.storage.local.get(T4K.connection);
-    const connection = stored[T4K.connection];
-    if (!connection || connection.paused) return;
-    const tabs = await chrome.tabs.query({ url: tabPattern("tr4ker"), status: "complete" });
-    if (!tabs.length) return;
-    try {
-      const reply = await request(connection, "commands", { limit: 5 });
-      const all = reply.commands || [];
-      if (!all.length) {
-        idle++;
-        await new Promise((done) => setTimeout(done, 250));
-        continue;
-      }
-      idle = 0;
-      let pages = all.map((c) => ({ id: c.id, accountId: connection.accountId, status: 0 }));
-      if (all.every((c) => c.accountId === connection.accountId)) {
-        try {
-          const frames = await chrome.scripting.executeScript({
-            target: { tabId: tabs[0].id }, world: "ISOLATED", func: readTr4kerPages, args: [all],
-          });
-          pages = frames[0]?.result || pages;
-        } catch { /* A closed or navigated tab ends this attempt without retrying. */ }
-      }
-      for (const page of pages) await request(connection, "result", page);
-    } catch (error) {
-      if (error.status === 403) await chrome.storage.local.remove(T4K.connection);
-      return;
-    }
-  }
-}
 async function ensureAlarm() {
   if (!(await chrome.alarms.get("profile-sync")))
     await chrome.alarms.create("profile-sync", { periodInMinutes: 2 });
@@ -475,17 +336,7 @@ async function state() {
     "message",
     "lastSync",
   ]);
-  const t = await chrome.storage.local.get(Object.values(T4K));
-  const tr4ker = {
-    target: t[T4K.connection]?.target,
-    accountId: t[T4K.connection]?.accountId,
-    paused: t[T4K.connection]?.paused,
-    connected: !!t[T4K.connection],
-    message: t[T4K.message],
-    lastSync: t[T4K.sync],
-  };
   return {
-    tr4ker,
     target: connection?.target,
     accountId: connection?.accountId,
     paused: connection?.paused,
@@ -497,7 +348,7 @@ async function state() {
 chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
   // Lets the connect page tell an outdated companion apart; older ones answer with an error.
   if (message?.action === "version") {
-    reply({ version: chrome.runtime.getManifest().version, trackers: ["c411", "tr4ker"] });
+    reply({ version: chrome.runtime.getManifest().version, trackers: ["c411"] });
     return false;
   }
   serial(async () => {
@@ -515,31 +366,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (!["prepare", "publish", "cancel"].includes(message.operation)) throw new Error("Unknown creation action.");
       return request(connection, "creation", {accountId:connection.accountId,operation:message.operation,value:message.value});
     }
-    if (message.tracker === "tr4ker" && ["disconnect", "pause"].includes(message.action)) {
-      const { [T4K.connection]: connection } = await chrome.storage.local.get(T4K.connection);
-      if (message.action === "disconnect") {
-        await chrome.storage.local.remove(Object.values(T4K));
-        if (connection) {
-          try { await request(connection, "disconnect", {}); }
-          catch {
-            await noteTr4ker("Forgotten in this browser. Use Disconnect & clear in TorrentLinker if it was offline.");
-          }
-        }
-      } else if (connection) {
-        connection.paused = !connection.paused;
-        await chrome.storage.local.set({ [T4K.connection]: connection });
-        await noteTr4ker(connection.paused ? "Companion paused." : "Companion resumed.");
-        if (!connection.paused) await syncTr4ker();
-      }
-      return state();
-    }
     if (message.action === "disconnect") {
       const { connection } = await chrome.storage.local.get("connection");
-      const keep = await chrome.storage.local.get(Object.values(T4K)); // tr4ker stays paired
       const {communityReceipts, communityRetry} = await chrome.storage.local.get(["communityReceipts", "communityRetry"]);
       await chrome.storage.local.clear();
       await chrome.storage.local.set({
-        ...keep,
         communityReceipts: communityReceipts || {},
         communityRetry: communityRetry || {},
       });
@@ -575,17 +406,14 @@ chrome.action.onClicked.addListener(() =>
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "profile-sync") {
     serial(sync);
-    serial(syncTr4ker);
   }
   if (alarm.name === "companion-commands") {
     serial(commands);
-    serial(tr4kerCommands);
   }
 });
 chrome.tabs.onUpdated.addListener((_id, change, tab) => {
   if (change.status !== "complete") return;
   if (ownsUrl("c411", tab.url)) serial(async () => { await sync(); await commands(); });
-  if (ownsUrl("tr4ker", tab.url)) serial(async () => { await syncTr4ker(); await tr4kerCommands(); });
 });
 // Recreate alarms after browser restart or extension upgrade. Connection state
 // survives service-worker suspension. No cookies or login tokens are exported.
@@ -593,6 +421,4 @@ serial(async () => {
   await ensureAlarm();
   await sync();
   await commands();
-  await syncTr4ker();
-  await tr4kerCommands();
 });

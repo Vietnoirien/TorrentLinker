@@ -539,52 +539,6 @@ def test_rss_shows_each_clients_state_and_client_actions_for_torrents_already_in
         server.should_exit = True
 
 
-def test_rss_editor_chooses_a_tracker_and_tr4ker_feed_options_from_the_backend(tmp_path):
-    import uvicorn
-    from playwright.sync_api import expect, sync_playwright
-
-    from torrentlinker.web.app import create_app
-
-    app = create_app(tmp_path / "config", password="test-password-long")
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    for _ in range(100):
-        if server.started:
-            break
-        time.sleep(0.02)
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            page = browser.new_page(viewport={"width": 1250, "height": 900}, locale="en-US")
-            errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(f"http://127.0.0.1:{port}/")
-            page.locator("#login-password").fill("test-password-long")
-            page.locator("#login-form button").click()
-            shell_navigate(page, "feeds")
-            frame = page.frame_locator("#feeds-frame")
-            frame.locator("#feeds-empty").get_by_role("button", name="New subscription").click()
-            editor = frame.locator("#dialog-content")
-            tracker = editor.get_by_label("Tracker", exact=True)
-            expect(tracker).to_have_value("c411")
-            expect(editor.get_by_label("Feed category")).to_be_hidden()
-            tracker.select_option("tr4ker")
-            category = editor.get_by_label("tr4ker feed category")
-            expect(category).to_be_visible()
-            expect(editor.get_by_label("Freeleech only")).to_be_visible()
-            expect(category.locator("option[value=films-animation]")).to_have_count(1)
-            category.select_option("films")
-            editor.get_by_label("Title contains", exact=True).fill("dune")
-            expect(editor.get_by_label("Freeleech only")).to_be_hidden()
-            assert not errors
-            browser.close()
-    finally:
-        server.should_exit = True
-
-
 def test_rss_genre_chips_rows_and_review_line(tmp_path):
     import uvicorn
     from playwright.sync_api import expect, sync_playwright

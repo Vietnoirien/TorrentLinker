@@ -275,12 +275,7 @@ async function loadFeeds() {
       ? [
           element(
             "span",
-            (active.tracker || "c411") +
-              (active.tracker === "tr4ker" && !active.query
-                ? " · " + feedText("passkey feed", "flux passkey")
-                : active.tracker === "tr4ker"
-                  ? " · Torznab"
-                  : ""),
+            active.tracker || "c411",
             `tracker-badge ${active.tracker || "c411"}`,
           ),
         ]
@@ -460,8 +455,6 @@ async function loadFeeds() {
         name.title = r.title;
         const tags = element("span", undefined, "tracker-cell");
         tags.append(element("span", feedTracker(r), `tracker-badge ${feedTracker(r)}`));
-        if (r.metadata?.freeleech)
-          tags.append(element("span", "freeleech", "tracker-badge freeleech"));
         // Up to two genres from TMDb on the same line; "genre ?" when a genre filter cannot judge it.
         const genres = r.metadata?.genre;
         const filtering = feedState.feeds.find((f) => f.id === feedState.id)?.preferences;
@@ -522,8 +515,6 @@ function feedDefinition(raw) {
     "query",
     "categories",
     "tracker",
-    "feed_category",
-    "freeleech",
     "paused",
     "interval_minutes",
     "mode",
@@ -977,7 +968,7 @@ async function editFeed(existing = null, query = "") {
   // the Tracker whose feed this subscription follows (c411 unless chosen).
   const trackerSelect = element("select");
   trackerSelect.setAttribute("aria-label", "Tracker");
-  trackerSelect.append(new Option("c411", "c411"), new Option("tr4ker", "tr4ker"));
+  trackerSelect.append(new Option("c411", "c411"));
   trackerSelect.value = existing?.tracker || "c411";
   field("Tracker", trackerSelect);
   const queryInput = text(existing?.query ?? query);
@@ -991,34 +982,7 @@ async function editFeed(existing = null, query = "") {
     renderPriorities();
     sourceChanged();
   });
-  const categoriesField = field(feedText("Categories", "Catégories"), categories.el, true);
-  // tr4ker's passkey feed (no query): its category slug and freeleech; a query keeps Torznab polling.
-  const feedBox = element("div", undefined, "feed-tracker-box");
-  const feedCategory = element("select");
-  feedCategory.setAttribute("aria-label", feedText("tr4ker feed category", "Catégorie du flux tr4ker"));
-  feedCategory.append(new Option(feedText("All categories", "Toutes les catégories"), ""));
-  {
-    const tree = state.setup.tr4ker_categories || [];
-    const kids = (parent) =>
-      tree.filter((c) => (c.parent ?? null) === parent).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
-    for (const top of kids(null)) {
-      feedCategory.append(new Option(top.name, top.slug));
-      for (const sub of kids(top.id)) feedCategory.append(new Option("\u00a0\u00a0\u00a0" + sub.name, sub.slug));
-    }
-    if (existing?.feed_category && !tree.some((c) => c.slug === existing.feed_category))
-      feedCategory.append(new Option(existing.feed_category, existing.feed_category));
-    feedCategory.value = existing?.feed_category || "";
-  }
-  const feedCategoryLabel = element("label", undefined, "feed-field");
-  feedCategoryLabel.append(element("span", feedText("Feed category", "Catégorie du flux")), feedCategory);
-  const freeleechLabel = element("label", undefined, "feed-check");
-  const freeleech = document.createElement("input");
-  freeleech.type = "checkbox";
-  freeleech.checked = Boolean(existing?.freeleech);
-  freeleechLabel.append(freeleech, element("span", feedText("Freeleech only", "Freeleech uniquement")));
-  const feedNote = element("p", undefined, "muted");
-  feedBox.append(feedCategoryLabel, freeleechLabel, feedNote);
-  root.append(feedBox);
+  field(feedText("Categories", "Catégories"), categories.el, true);
   // 2. What you accept
   section(feedText("What you accept", "Ce que vous acceptez"));
   root.append(
@@ -1404,15 +1368,6 @@ async function editFeed(existing = null, query = "") {
     cards.append(card);
   }
   root.append(cards);
-  const feedModeNote = element(
-    "p",
-    feedText(
-      "tr4ker's feed carries no info hash: its items are reviewed in the RSS inbox and never queued automatically.",
-      "Le flux de tr4ker ne fournit pas d’info hash : ses éléments se relisent dans la boîte RSS et ne sont jamais mis en file automatiquement.",
-    ),
-    "muted",
-  );
-  root.append(feedModeNote);
   const where = element("div", undefined, "feed-where");
   const client = element("select"),
     folder = element("select");
@@ -1548,34 +1503,7 @@ async function editFeed(existing = null, query = "") {
     }
   };
   advanced.addEventListener("toggle", advancedRefresh);
-  // A tr4ker feed of films or series has video criteria too (tr4ker's root slug -> film / series root).
-  const activeCategories = () => {
-    if (!usesFeed()) return categories.get();
-    const tree = state.setup.tr4ker_categories || [];
-    let c = tree.find((x) => x.slug === feedCategory.value);
-    while (c?.parent != null) c = tree.find((x) => x.id === c.parent);
-    return c?.slug === "films" ? [2000] : c?.slug === "series" ? [5000] : [];
-  };
-  function usesFeed() {
-    return trackerSelect.value === "tr4ker" && !queryInput.value.trim();
-  }
-  function trackerChanged() {
-    const tr4ker = trackerSelect.value === "tr4ker",
-      feed = usesFeed();
-    feedBox.hidden = !tr4ker;
-    feedCategoryLabel.hidden = freeleechLabel.hidden = !feed;
-    categoriesField.hidden = feed;
-    feedModeNote.hidden = !feed;
-    feedNote.textContent = feed
-      ? feedText(
-          "Without a title, this follows tr4ker's feed: its 100 latest items, read with your passkey (never shown or saved in the subscription). Add a title to poll Torznab instead.",
-          "Sans titre, l’abonnement suit le flux de tr4ker : ses 100 derniers éléments, lus avec votre passkey (jamais affichée ni enregistrée dans l’abonnement). Ajoutez un titre pour interroger Torznab à la place.",
-        )
-      : feedText(
-          "With a title, the subscription keeps polling tr4ker through Torznab; the feed category and freeleech do not apply.",
-          "Avec un titre, l’abonnement continue d’interroger tr4ker par Torznab ; la catégorie du flux et freeleech ne s’appliquent pas.",
-        );
-  }
+  const activeCategories = () => categories.get();
   function definition() {
     const hoursValue = hours.get();
     if (modeValue.value === "automatic_download" && !hoursValue.length)
@@ -1590,11 +1518,8 @@ async function editFeed(existing = null, query = "") {
       id: existing?.id || "",
       name: name.value,
       query: queryInput.value,
-      // a tr4ker subscription without a query follows its passkey feed (cat slug, freeleech).
       tracker: trackerSelect.value,
-      categories: usesFeed() ? [] : categories.get(),
-      feed_category: usesFeed() ? feedCategory.value : "",
-      freeleech: usesFeed() ? freeleech.checked : false,
+      categories: categories.get(),
       paused: existing?.paused || false,
       mode: modeValue.value,
       client_id: client.value,
@@ -1727,20 +1652,11 @@ async function editFeed(existing = null, query = "") {
     sourceTimer = setTimeout(() => runPreview(), 1200);
   }
   queryInput.addEventListener("input", sourceChanged);
-  queryInput.addEventListener("input", trackerChanged);
   trackerSelect.onchange = () => {
-    trackerChanged();
     renderChips();
     renderPriorities();
     sourceChanged();
   };
-  feedCategory.onchange = freeleech.onchange = sourceChanged;
-  // The film or series root decides whether the criteria (and Genres) apply.
-  feedCategory.addEventListener("change", () => {
-    renderChips();
-    renderPriorities();
-  });
-  trackerChanged();
   minSize.onchange(judge);
   maxSize.onchange(judge);
   minSeeders.addEventListener("input", judge);
@@ -1773,10 +1689,8 @@ async function editFeed(existing = null, query = "") {
             def.query !== existing.query ||
             JSON.stringify(def.categories) !==
               JSON.stringify(existing.categories) ||
-            // a new Tracker or feed option is a new source, previewed again.
-            def.tracker !== (existing.tracker || "c411") ||
-            def.feed_category !== (existing.feed_category || "") ||
-            def.freeleech !== Boolean(existing.freeleech);
+            // a new Tracker is a new source, previewed again.
+            def.tracker !== (existing.tracker || "c411");
           const fresh =
             ed.previewed === JSON.stringify(def) &&
             Date.now() - ed.previewedAt < 840000;

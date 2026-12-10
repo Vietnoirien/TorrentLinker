@@ -36,7 +36,7 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
         {"1": ("Dune", "Dune", "2021", ["SF"], "12", 155)},
         [
             ("c411", "a" * 40, "Dune.2021.1080p", 4 * GB, 30, "1"),
-            ("tr4ker", "b" * 40, "Dune.2021.2160p", 12 * GB, 5, "1"),
+            ("c411", "b" * 40, "Dune.2021.2160p", 12 * GB, 5, "1"),
         ],
         poster=False,
     )
@@ -226,7 +226,7 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                 legend = page.evaluate("""() => {
                   const root = document.createElement('div');
                   const c = {hash:'sample', size:2**30, tracker:'c411', status:'queued'};
-                  const other = {...c,hash:'second',tracker:'tr4ker'};
+                  const other = {...c,hash:'second',tracker:'other'};
                   renderCapacityForecast(root,{margin:{capacity:4*2**30, uploaded:4*2**30},
                     queue:[c,other],selected:[c],reservations:[c],say:en=>en});
                   return [...root.querySelectorAll('.forecast-card')]

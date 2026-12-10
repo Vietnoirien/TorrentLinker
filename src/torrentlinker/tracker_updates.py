@@ -1,8 +1,8 @@
 """Reviewed tracker announce changes, per Tracker. Private announce URLs stay inside this module.
 
 A change touches the announces of one Tracker only (ADR-0025): c411 hosts and passkey stay
-apart from tr4ker's, an info dictionary is never rewritten, and a Tracker's announce is never
-added to another Tracker's torrent (tr4ker requires one torrent per Tracker)."""
+apart from other Trackers', an info dictionary is never rewritten, and a Tracker's announce is never
+added to another Tracker's torrent."""
 
 from __future__ import annotations
 

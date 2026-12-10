@@ -176,7 +176,7 @@ def server(tmp_path):
         {"1": ("Dune", "Dune", "2021", ["Science-Fiction"], "12", 155)},
         [
             ("c411", "a" * 40, "Dune.2021.MULTi.1080p.WEB.x264-TEAM", 4 * GB, 30, "1"),
-            ("tr4ker", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
+            ("c411", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
         ],
     )
     with TestClient(app) as browser:
@@ -241,7 +241,7 @@ def test_compare_release_preserves_unknowns_and_deduplicates_tracker_reservation
     release = {"hash": "a" * 40, "size": 900, "tracker": "c411", "seeders": -1}
     assert compare_release(release, profile)["torrent_note"] is None
     assert compare_release({**release, "seeders": 0}, profile)["torrent_note"] is not None
-    other = {**release, "tracker": "tr4ker", "hash": "b" * 40}
+    other = {**release, "tracker": "other", "hash": "b" * 40}
     assert compare_release(other, profile)["zen_assumptions"] is None
 
     def row(i, release):
@@ -249,7 +249,7 @@ def test_compare_release_preserves_unknowns_and_deduplicates_tracker_reservation
 
     assert reservations([row("1", release), row("2", release), row("3", other)]) == [
         {"hash": release["hash"], "size": 900, "tracker": "c411", "request_ids": ["1", "2"]},
-        {"hash": other["hash"], "size": 900, "tracker": "tr4ker", "request_ids": ["3"]},
+        {"hash": other["hash"], "size": 900, "tracker": "other", "request_ids": ["3"]},
     ]
 
 
@@ -264,10 +264,9 @@ def test_wish_search_uses_local_catalogue_and_checks_selected_disk(server, monke
         search, "native_search", lambda *_: pytest.fail("unexpected tracker search")
     )
     choices = browser.get("/api/requests/releases", params={"q": "Dune"}).json()["releases"]
-    assert {r["tracker"] for r in choices} == {"c411", "tr4ker"}
+    assert {r["tracker"] for r in choices} == {"c411"}
     assert all(r["catalogue"]["title"] == "Dune" for r in choices)
-    [release] = [r for r in choices if r["tracker"] == "tr4ker"]
-    assert release["estimated_zen_per_day"] is None
+    [release] = [r for r in choices if r["hash"] == "b" * 40]
     wish = app.state.requests.wish(OWNER, "Dune")
     path = f"/api/requests/{wish['id']}/resolve"
     assert browser.post(path, json={}).status_code == 409

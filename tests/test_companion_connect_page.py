@@ -1,4 +1,4 @@
-"""The connect page tells an outdated companion apart instead of relaying its misleading error."""
+"""The connect page pairs c411 whatever the companion version answers."""
 
 from __future__ import annotations
 
@@ -47,19 +47,7 @@ console.log(JSON.stringify(
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
-TR4KER = {"target": "https://tl.example", "code": "c" * 48, "tracker": "tr4ker"}
 OLD_ERROR = {"error": "Start the connection from TorrentLinker’s Profile tab."}
-
-
-def test_an_old_companion_is_told_to_update_before_pairing_tr4ker():
-    shown = run_page(TR4KER, {"version": OLD_ERROR, "connect": OLD_ERROR})
-    assert "too old to pair tr4ker" in shown["status"] and shown["install"]
-    assert shown["sent"] == ["version"]  # the pairing code is never sent to it
-
-
-def test_a_current_companion_pairs_tr4ker():
-    shown = run_page(TR4KER, {"version": {"version": "0.7.0"}, "connect": {"connected": True}})
-    assert shown["status"].startswith("Connected.") and shown["sent"] == ["version", "connect"]
 
 
 def test_an_old_companion_still_pairs_c411():

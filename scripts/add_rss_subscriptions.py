@@ -4,8 +4,7 @@ Usage: .venv/bin/python scripts/add_rss_subscriptions.py CONFIG_DIR
 
 Goes through the app's own feed workspace (preview, then save), never the HTTP API. A
 subscription of the same name and Tracker is skipped, so a second run adds nothing. Stop the
-app that uses CONFIG_DIR first. Each preview reads its source once: c411's Indexer or
-tr4ker's passkey feed, as saving in the editor does.
+app that uses CONFIG_DIR first. Each preview reads its source once, as saving in the editor does.
 """
 
 from __future__ import annotations
@@ -23,12 +22,12 @@ UHD_FILMS = 2045  # Torznab "Movies/UHD", when the Indexer's own list names none
 
 
 def genre_subscription(name: str, tracker: str, genre: str, uhd: int) -> dict:
-    video = [uhd] if tracker == "c411" else [2000, 2040, 2045]
+    video = [uhd]
     return {
         "name": name,
         "tracker": tracker,
         "mode": "review_only",
-        **({"categories": [uhd]} if tracker == "c411" else {"feed_category": "films-film"}),
+        "categories": [uhd],
         "preferences": {
             "min_size": 4 * GIB,
             "max_size": 8 * GIB,
@@ -41,10 +40,7 @@ def genre_subscription(name: str, tracker: str, genre: str, uhd: int) -> dict:
 def subscriptions(uhd: int = UHD_FILMS) -> list[dict]:
     return [
         genre_subscription("Horreur 4K", "c411", HORROR, uhd),
-        genre_subscription("Horreur 4K", "tr4ker", HORROR, uhd),
         genre_subscription("Science-fiction 4K", "c411", SCIENCE_FICTION, uhd),
-        genre_subscription("Science-fiction 4K", "tr4ker", SCIENCE_FICTION, uhd),
-        {"name": "tr4ker freeleech", "tracker": "tr4ker", "mode": "review_only", "freeleech": True},
     ]
 
 

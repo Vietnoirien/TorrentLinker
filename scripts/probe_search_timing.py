@@ -7,9 +7,6 @@ the first result page — through the app's own Indexer and rate limiter, and pr
 each step took. It uses the API key saved in Settings (system keyring), or, with
 `--config DIR`, the one in a web deployment's credential vault in that directory. It sends
 only GETs and prints no key, URL or torrent name.
-
-It cannot time the tr4ker half: those rows are read through the browser companion, which only
-answers while the extension's command loop is awake. See the note it prints at the end.
 """
 
 from __future__ import annotations
@@ -79,9 +76,7 @@ def main() -> int:
     )
     print(
         "\nThe rows, their listing facts and the per-category counts all come from that one "
-        "result page.\nThe tr4ker half runs after this one, in the same job, and waits on the "
-        "browser companion:\nits command loop stays awake for 10 s, then sleeps until the next "
-        "alarm (30-60 s), and the\nread has a 60 s timeout. Nothing is painted until it returns."
+        "result page."
     )
     return 0
 

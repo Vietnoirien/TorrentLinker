@@ -22,7 +22,7 @@ FILMS = {
 }
 RELEASES = [  # tracker, hash, name, size, seeders, tmdb
     ("c411", "a" * 40, "Dune.2021.MULTi.1080p.WEB.x264-TEAM", 4 * GB, 30, "1"),
-    ("tr4ker", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
+    ("c411", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
     ("c411", "c" * 40, "Spirited.Away.2001.MULTi.1080p.BluRay.x264-TEAM", 8 * GB, 20, "2"),
     ("c411", "d" * 40, "Alien.1979.MULTi.1080p.BluRay.x264-TEAM", 7 * GB, 2, "3"),
     ("c411", "e" * 40, "Sans.Classification.2010.MULTi.1080p.WEB.x264-TEAM", 3 * GB, 9, "4"),
@@ -59,7 +59,6 @@ def test_the_owner_sees_every_film_with_its_grouped_releases(server):
     ] or "Dune" in titles(page)
     dune = browser.get("/api/media/tracker-films/tmdb-1").json()
     assert dune["id"] == "film-tmdb-1" and dune["description"] == "Synopsis de Dune."
-    assert [r["tracker"] for r in dune["releases"]].count("tr4ker") == 1
     assert len(dune["releases"]) == 2 and dune["tracker"]["hash"] in {"a" * 40, "b" * 40}
     assert dune["releases"][0]["hash"] == dune["tracker"]["hash"]  # the pre-selected first
     assert "download_url" not in dune["releases"][0]
@@ -74,7 +73,7 @@ def test_a_member_gets_identified_films_without_any_release(server):
     page = browser.get("/api/media/tracker-films", params={"sort": "title"})
     assert titles(page) == ["Alien", "Dune", "Le Voyage de Chihiro", "Sans classification"]
     text = page.text
-    for secret in ("TEAM", "tr4ker", "a" * 40, "WEB", "seeders", "releases", "download_url"):
+    for secret in ("TEAM", "a" * 40, "WEB", "seeders", "releases", "download_url"):
         assert secret not in text, secret
     dune = browser.get("/api/media/tracker-films/tmdb-1").json()
     assert dune["quote"] in {4 * GB, 40 * GB} and "releases" not in dune and "tracker" not in dune
@@ -206,7 +205,7 @@ def test_the_medias_row_comes_from_the_index_and_hides_what_a_member_may_not_see
         "Le Voyage de Chihiro",
         "Sans classification",
     ]
-    assert row["total"] == 4 and "tr4ker" not in json.dumps(row)
+    assert row["total"] == 4
     app.state.accounts.set_media_limits(lea, "10", None)
     row = next(
         r
@@ -254,7 +253,7 @@ def test_a_catalogue_release_can_be_read_as_a_suggestion(server):
     app, _ = server
     media = app.state.agent_service.media
     found = media.tracker_entry("default", "b" * 40)
-    assert found["release"]["tracker"] == "tr4ker" and found["release"]["size"] == 40 * GB
+    assert found["release"]["size"] == 40 * GB
     with pytest.raises(ValueError):
         media.tracker_entry("default", "9" * 40)
 

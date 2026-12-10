@@ -12,10 +12,8 @@ The Catalogue categories that hold series, read from the Owner's Catalogues on 2
 (see ADR-0030):
 
     c411    5000 Séries TV, 5070 Animation série (anime), 2000 Séries documentaires
-    tr4ker  5000 and 5040 Séries TV, 5070 anime series
 
-c411's 5080 (Émission TV) and 5060 (sport), and the 6000s (adult), never count. tr4ker's 5000
-also holds TV shows, so its releases are listed only once TMDb identifies them as a series.
+c411's 5080 (Émission TV) and 5060 (sport), and the 6000s (adult), never count.
 
 Mixed into MediaLibrary, which provides db and lock.
 """
@@ -58,9 +56,7 @@ REVISION_EVERY = 10.0
 # Catalogue category -> the kind of series it holds, per Tracker.
 SERIES_KINDS: dict[str, dict[int, str]] = {
     "c411": {5000: "series", 5070: "anime", 2000: "documentary"},
-    "tr4ker": {5000: "series", 5040: "series", 5070: "anime"},
 }
-IDENTIFIED_ONLY = frozenset({"tr4ker"})
 POSTER_BASE = "https://image.tmdb.org/t/p/w500"
 RUN_INTERVAL = 600
 IDENTIFY_BUDGET = 120.0
@@ -949,9 +945,9 @@ class TrackerSeries(TrackerRows, AgeRatings):
     # -- Reading the index ------------------------------------------------------------------
 
     def series_index(self, fresh: bool = False) -> list[dict[str, Any]]:
-        """One entry per series with its releases grouped by season. A tr4ker release counts
-        only once TMDb identified its series; the rest of a series' kinds never mix. Built once
-        per revision: pages ask for it on every request, and it reads every release."""
+        """One entry per series with its releases grouped by season. The kinds of a series never
+        mix. Built once per revision: pages ask for it on every request, and it reads every
+        release."""
         cached = getattr(self, "_series_built", None)
         generation = self._series_generation
         if cached and cached[0] == generation:
@@ -1003,8 +999,6 @@ class TrackerSeries(TrackerRows, AgeRatings):
         groups: dict[str, dict[str, Any]] = {}
         for r in releases:
             tmdb = r["manual"] or ids.get(r["tkey"], "")
-            if r["tracker"] in IDENTIFIED_ONLY and not tmdb and r["tkey"] not in c411s:
-                continue
             identifier = series_id(tmdb, r["tkey"], r["tracker"], r["infohash"])
             facts = None if tmdb else c411s.get(r["tkey"])
             # Release names spell one series several ways ("Dexter Resurrection 2025",

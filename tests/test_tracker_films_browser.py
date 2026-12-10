@@ -23,7 +23,7 @@ FILMS = {
 GB = 10**9
 RELEASES = [
     ("c411", "a" * 40, "Dune.2021.MULTi.1080p.WEB.x264-TEAM", 4 * GB, 30, "1"),
-    ("tr4ker", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
+    ("c411", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
     ("c411", "c" * 40, "Alien.1979.MULTi.1080p.BluRay.x264-TEAM", 7 * GB, 2, "2"),
     ("c411", "d" * 40, "Blade.Runner.1982.MULTi.1080p.BluRay.x264-TEAM", 6 * GB, 9, "3"),
     ("c411", "e" * 40, "Chihiro.2001.MULTi.1080p.BluRay.x264-TEAM", 8 * GB, 20, "4"),

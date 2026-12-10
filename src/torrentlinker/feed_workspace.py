@@ -72,7 +72,6 @@ class FeedWorkspace:
                     str(k): {"name": v.name, "parent": v.parent}
                     for k, v in service.setup.settings.indexer_categories.items()
                 },
-                "tr4ker_categories": control.tr4ker_categories.get(service.setup.tr4ker_session()),
                 # TMDb's genres in the UI language, for the Genres criterion.
                 "genres": control.genres.options(query.get("language", ["fr"])[0]),
                 "clients": [

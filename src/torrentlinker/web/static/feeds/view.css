@@ -504,7 +504,7 @@ dialog:has(.feed-editor) {
 .feed-community>button{width:100%;text-align:left;background:transparent;color:var(--muted);font-size:13px;padding:9px 10px;line-height:1.5}
 .feed-side-head{min-height:38px;gap:12px}.feed-side-head>.muted{white-space:nowrap}
 
-/* Tracker badges (sidebar, header, items) and the tr4ker feed options in the editor. */
+/* Tracker badges (sidebar, header, items) . */
 .tracker-badge {
   display: inline-block;
   padding: 0 6px;
@@ -514,14 +514,6 @@ dialog:has(.feed-editor) {
   line-height: 18px;
   color: var(--muted);
   white-space: nowrap;
-}
-.tracker-badge.tr4ker {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.tracker-badge.freeleech {
-  border-color: var(--success);
-  color: var(--success);
 }
 .tracker-cell {
   display: inline-flex;

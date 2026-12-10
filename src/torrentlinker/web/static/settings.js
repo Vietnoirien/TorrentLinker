@@ -133,8 +133,8 @@ window.addEventListener("message", async (event) => {
     } else if (message.path === "companion") {
       if (body.action === "state") value = await api("zen/profile");
       else if (body.action === "disconnect") {
-        // One Tracker, or both when none is named (Disconnect & clear).
-        for (const each of body.tracker ? [body.tracker] : ["c411", "tr4ker"])
+        // One Tracker, or c411 when none is named (Disconnect & clear).
+        for (const each of body.tracker ? [body.tracker] : ["c411"])
           value = await api(`zen/profile/disconnect?tracker=${encodeURIComponent(each)}`, {});
       } else if (body.action === "cancel")
         value = await api(`zen/profile/pairing/cancel?tracker=${encodeURIComponent(body.tracker)}`, {});
@@ -155,16 +155,9 @@ window.addEventListener("message", async (event) => {
         const target = new URL(".", document.baseURI).href.replace(/\/$/, "");
         for (const [index, [tracker, tab]] of tabs.entries()) {
           try {
-            let payload;
-            if (tracker === "tr4ker") {
-              // No API profile behind tr4ker: its signed-in tab names the account.
-              const pairing = await api("zen/profile/pairing?tracker=tr4ker", {});
-              payload = { target, code: pairing.code, tracker };
-            } else {
-              const profile = await api("zen/profile/refresh", {});
-              const pairing = await api("zen/profile/pairing", {});
-              payload = { target, code: pairing.code, accountId: profile.api.account_id };
-            }
+            const profile = await api("zen/profile/refresh", {});
+            const pairing = await api("zen/profile/pairing", {});
+            const payload = { target, code: pairing.code, accountId: profile.api.account_id };
             const url = target + "/companion/connect#" + encodeURIComponent(JSON.stringify(payload));
             if (tab) tab.location.href = url;
             else window.location.href = url;

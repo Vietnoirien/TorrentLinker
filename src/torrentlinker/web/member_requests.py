@@ -388,7 +388,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             raw = media.setup(approval.client_id).indexer().torrent_json(infohash.lower())
             text = html.unescape(re.sub(r"<[^>]+>", " ", parse_details(raw).description))
         except Exception:
-            return {"text": "", "unavailable": True}  # tr4ker's, or the Indexer not answering
+            return {"text": "", "unavailable": True}  # the Indexer not answering
         return {"text": re.sub(r"\s+", " ", text).strip()[:4000], "unavailable": False}
 
     def answer(identifier: str, body: Answer, request: Request, action: str) -> dict:

@@ -284,7 +284,7 @@ def compare_classes(
 
 def is_indexer_torrent(tracker: str, indexer_url: str) -> bool:
     """Same-site trackers, including c411's alternate announce host. A Tracker is recognised
-    by its own announce hosts only: a tr4ker torrent is never c411's, nor the reverse."""
+    by its own announce hosts only."""
     host = _host(tracker)
     if (mine := tracker_of_url(indexer_url)) is not None:
         found = tracker_of_host(host)

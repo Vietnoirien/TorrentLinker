@@ -882,9 +882,7 @@ class MainWindow(QMainWindow):
             address = self.companion_receiver.address
             if tracker == "c411":
                 account_id = self.account_workspace.state()["api"]["account_id"]
-            QDesktopServices.openUrl(
-                QUrl(connection_url(address, pairing["code"], account_id, tracker))
-            )
+            QDesktopServices.openUrl(QUrl(connection_url(address, pairing["code"], account_id)))
         except (ValueError, OSError) as error:
             QMessageBox.warning(self, self.tr("Browser companion"), str(error))
 
@@ -897,9 +895,7 @@ class MainWindow(QMainWindow):
     def disconnect_companion(self, tracker: str = "c411") -> None:
         self.account_workspace.disconnect(tracker)
         state = self.account_workspace.state()
-        if self.companion_receiver is not None and not (
-            state["paired"] or state["tr4ker"]["paired"]
-        ):
+        if self.companion_receiver is not None and not state["paired"]:
             self.companion_receiver.stop()
             self.companion_receiver = None
         self.show_account_profile()

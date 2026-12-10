@@ -72,10 +72,9 @@ def row(name, size, seeders=20, category=2030, seen=0.0):
     return CatalogueRow(f"{abs(hash(name)):040x}"[:40], name, size, seeders, category, "", "", seen)
 
 
-def build(tmp_path, c411=(), tr4ker=()):
+def build(tmp_path, c411=()):
     store = Store(tmp_path / "films.db")
     store.save_catalogue(list(c411))
-    store.for_tracker("tr4ker").save_catalogue(list(tr4ker))
     setup = setup_with(store)
     setup.secrets = SimpleNamespace(get=lambda name: "tmdb-key")
     return setup
@@ -125,23 +124,6 @@ def test_only_seeded_releases_of_film_categories_are_indexed_and_grouped(films):
     assert by_title["Dune"]["release_count"] == 2
     assert "Mystery Film" in by_title and not by_title["Mystery Film"]["identified"]
     assert not any("Some" in t or "Hot" in t for t in by_title)
-
-
-def test_a_tr4ker_release_is_listed_only_once_identified(library, tmp_path):  # noqa: F811
-    tmdb = FakeTmdb()
-    library.tmdb_client = lambda key: tmdb
-    setup = build(
-        tmp_path,
-        tr4ker=[
-            row("Dune.2021.MULTi.1080p.WEB.x264-TEAM", 4 * GB, category=2000),
-            row("Revue.Mensuelle.2021.PDF", 1 * GB, category=2040),
-        ],
-    )
-    library.films_sync("default", setup)
-    assert library.tracker_films("default", setup)["total"] == 0
-    library.films_identify("default", setup, STOP(), pause=0)
-    page = library.tracker_films("default", setup)
-    assert titles(page) == ["Dune"] and page["rows"][0]["identified"]
 
 
 def test_identification_fills_poster_synopsis_genres_runtime_and_rating(films):
@@ -293,25 +275,6 @@ def test_a_film_with_no_release_above_the_threshold_is_flagged_below_it(films):
     dune = query(films, choose=True, identified_only=True)["rows"]
     assert all(film["below_threshold"] for film in dune)
     assert all(film["preselected"] for film in dune)  # still pre-selected
-
-
-def test_ties_go_to_the_tracker_first_in_the_owners_order(library, tmp_path):  # noqa: F811
-    tmdb = FakeTmdb()
-    library.tmdb_client = lambda key: tmdb
-    name = "Dune.2021.MULTi.1080p.WEB.x264-TEAM"
-    setup = build(
-        tmp_path,
-        c411=[row(name, 4 * GB, seeders=3)],
-        tr4ker=[row(name + "B", 4 * GB, seeders=50, category=2000)],
-    )
-    library.films_sync("default", setup)
-    library.films_identify("default", setup, STOP(), pause=0)
-    film = library.tracker_films("default", setup, choose=True)["rows"][0]
-    assert film["release_count"] == 2
-    assert film["preselected"]["tracker"] == "c411"
-    setup.settings.tracker_order = ["tr4ker", "c411"]
-    film = library.tracker_films("default", setup, choose=True)["rows"][0]
-    assert film["preselected"]["tracker"] == "tr4ker"
 
 
 def test_a_film_correction_survives_reidentification(films):

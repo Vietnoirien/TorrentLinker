@@ -11,7 +11,7 @@ from torrentlinker.store import Store
 
 
 def open_tab(qtbot, view, label):
-    """Open one of the Connections tabs (c411, tr4ker, Indexers, Clients, Companion, Services)."""
+    """Open one of the Connections tabs (c411, Indexers, Clients, Companion, Services)."""
     import json
 
     js(

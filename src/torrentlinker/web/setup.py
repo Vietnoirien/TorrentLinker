@@ -249,6 +249,7 @@ class Setup:
         ):
             raise ValueError("Storage roots must be directories separate from configuration.")
         self.secrets = secrets
+        self.forget_tr4ker(directory)
         self.connector = connector
         self.lock = threading.RLock()
         self._folder_proofs: dict[tuple, float] = {}
@@ -265,6 +266,21 @@ class Setup:
             net.proxy_url(proxy.address, proxy.username, self.secrets.get("proxy-password")),
             proxy.torrent_client,
         )
+
+    def forget_tr4ker(self, directory: Path) -> None:
+        """tr4ker is gone (ADR-0031): its keys, passkey, Announce URL and paired browser state
+        leave the secret store and the configuration directory. Nothing else is touched."""
+        gone = {
+            name: ""
+            for name in ("indexer-key-tr4ker", "indexer-passkey-tr4ker", "announce-url-tr4ker")
+            if self.secrets.get(name)
+        }
+        try:
+            if gone:
+                self.secrets.update(gone)
+        except (ValueError, OSError):
+            pass  # a deployment-managed secret file: nothing here can clear it
+        (directory / "tr4ker-companion.json").unlink(missing_ok=True)
 
     def profile_workspace(self) -> ProfileWorkspace:
         root = self._root or self
@@ -338,27 +354,10 @@ class Setup:
             return self._indexer
 
     def reseed_indexer(self):
-        """What Reseed searches, compares and downloads through: c411's Indexer, with tr4ker's
-        beside it once added with a key (its Candidates carry their Tracker)."""
+        """What Reseed searches, compares and downloads through: c411's Indexer."""
         from torrentlinker.reseed_sources import Sources
-        from torrentlinker.trackers import TR4KER
 
-        def others() -> dict[str, Any]:
-            found = self.tr4ker_torznab()
-            return {TR4KER: found} if found is not None else {}
-
-        return Sources(self.indexer(), others)
-
-    def tr4ker_session(self):
-        """The paired tr4ker companion session that reads native routes, or None."""
-        return (self._root or self)._profile_workspace.tr4ker
-
-    def tr4ker_torznab(self):
-        """tr4ker's Torznab Indexer when it is added with a key, else None (never raises)."""
-        try:
-            return self.indexer_for("tr4ker")
-        except ValueError:
-            return None
+        return Sources(self.indexer(), dict)
 
     def extra_indexer_keys(self) -> list[str]:
         return [key for i in range(1, 5) if (key := self.secrets.get(f"indexer-extra-key-{i}"))]
@@ -787,17 +786,12 @@ class Setup:
     def _hub_rows(self, listing: list[indexer_hub.HubIndexer]) -> list[dict[str, Any]]:
         service = self.settings.indexer_hub.service
         known = {i.source_id for i in self.settings.indexers if i.source == service}
-        adopted = {
-            i.source_id for i in self.settings.indexers if i.source == service and i.id in TRACKERS
-        }
         return [
             {
                 "id": h.source_id,
                 "name": h.name,
                 "enabled": h.enabled,
                 "imported": h.source_id in known,
-                # Taken over by a Tracker: kept in place, so a re-sync never creates it again.
-                "adopted": h.source_id in adopted,
             }
             for h in listing
         ]
@@ -884,7 +878,6 @@ class Setup:
             listing = {h.source_id: h for h in self._hub_listing()}
             imported = [i for i in self.settings.indexers if i.source == hub.service]
             renamed, removed = [], []
-            # An adopted Tracker stays listed as imported but keeps its own address and key.
             for entry in [i for i in imported if i.id not in TRACKERS]:
                 found = listing.get(entry.source_id)
                 entry.missing = found is None

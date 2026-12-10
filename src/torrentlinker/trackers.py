@@ -1,4 +1,4 @@
-"""The Trackers TorrentLinker fully supports (ADR-0025): c411 and tr4ker.
+"""The Trackers TorrentLinker fully supports (ADR-0025): c411 alone since ADR-0031.
 
 A Tracker owns one Indexer, an account and everything tracker-specific. This module holds
 only what each one *is*; credentials live in the secret store under the names given here.
@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 C411 = "c411"
-TR4KER = "tr4ker"
 DEFAULT_TRACKER = C411
 
 
@@ -23,10 +22,6 @@ class Tracker:
     announce_hosts: tuple[str, ...]  # every host a torrent of this Tracker announces to
     source: str  # the `info.source` tag its torrents carry
     capabilities: frozenset[str]
-    # Where Cross-seed and Reseed search when it differs from ordinary search: tr4ker's full
-    # feed, which also lists torrents without seeders.
-    discovery_url: str = ""
-    retry_fallback: float = 30.0  # seconds to wait after a 429 that names none
     # Whether the companion extension can pair a signed-in browser session of this Tracker.
     companion: bool = False
 
@@ -63,20 +58,6 @@ TRACKERS: dict[str, Tracker] = {
         frozenset(
             {"search", "catalogue", "profile", "upload", "zen", "rss", "community", "crossseed"}
         ),
-        companion=True,
-    ),
-    TR4KER: Tracker(
-        TR4KER,
-        "tr4ker",
-        "https://tr4ker.net",
-        "https://tr4ker.net/api",
-        ("tr4ker.net", "tk.tr4ker.net"),
-        # Read from a downloaded torrent (2026-11-23); its frontend builds uploads with "TR4KER".
-        "tr4ker",
-        # No Zen: its credits are a learned estimate, not c411's schedule (ADR-0027).
-        frozenset({"search", "catalogue", "profile", "upload", "rss", "community", "crossseed"}),
-        discovery_url="https://tr4ker.net/api/torznab/all",
-        retry_fallback=60.0,  # its own frontend's fallback
         companion=True,
     ),
 }

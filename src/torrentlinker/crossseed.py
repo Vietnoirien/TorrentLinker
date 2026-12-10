@@ -281,10 +281,7 @@ class CrossSeed:
         try:
             indexer = self.root.indexer_for(identifier)
             with indexer.background(stop):
-                # A Tracker may offer a fuller feed for discovery (tr4ker's torznab/all).
-                found = self._search(
-                    getattr(indexer, "discovery", lambda: indexer)(), identifier, source, stop
-                )
+                found = self._search(indexer, identifier, source, stop)
         except RateLimited as limited:
             self._blocked[identifier] = (time.time() + limited.retry_after, "Rate limited")
             return False

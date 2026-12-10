@@ -397,21 +397,12 @@ class Library:
         def search() -> list[Candidate]:
             if stop.is_set() or not indexer_search:
                 return []
-            found = search_candidates(
+            return search_candidates(
                 c411,
                 item,
                 entry.folder.kind,
                 self.setup.settings.categories(entry.folder.kind),
                 c411.supported_modes(),
-            )
-            # tr4ker's full feed too (it lists torrents without seeders); its categories are
-            # not c411's, so it is searched by name and IDs, as Cross-seed does.
-            return found + indexer.search_others(
-                lambda feed, modes: (
-                    []
-                    if stop.is_set()
-                    else search_candidates(feed, item, entry.folder.kind, (), modes)
-                )
             )
 
         found, checked = find_candidates(

@@ -33,8 +33,7 @@ from torrentlinker.community import CommunityActions
 from torrentlinker.companion_downloads import CompanionDownloads, SessionFetchError
 from torrentlinker.profile import ProfileClient, ProfileError, ProfileProblem, UserProfile
 from torrentlinker.profile_history import ProfileDay, ProfileHistory
-from torrentlinker.tr4ker_account import Tr4kerAccount
-from torrentlinker.trackers import C411, TR4KER, tracker
+from torrentlinker.trackers import C411, tracker
 
 COMPANION_ROUTES = {
     f"/api/companion/{name}"
@@ -221,8 +220,6 @@ class ProfileWorkspace:
         self.downloads = CompanionDownloads(lambda: self.clock())
         self.community = CommunityActions(directory, lambda: self.clock())
         self.creation_handler: Callable[[str, dict], dict] | None = None
-        # tr4ker pairs a signed-in browser session, with no API profile behind it.
-        self.tr4ker = Tr4kerAccount(directory, history.store if history else None, self.clock)
         self.lock = threading.RLock()
         self.data: dict[str, Any] = {}
         try:
@@ -442,7 +439,6 @@ class ProfileWorkspace:
                     and self.clock() - self.data["api_updated_at"] > 300
                 ),
                 "companion": companion,
-                "tr4ker": self.tr4ker.state(),
                 "companion_seen": self.data.get("companion_seen"),
                 "received_at": self.data.get("received_at"),
                 "paired": bool(self._pair),
@@ -452,8 +448,6 @@ class ProfileWorkspace:
             }
 
     def pairing(self, tracker_id: str = C411) -> dict[str, Any]:
-        if tracker_id == TR4KER:
-            return self.tr4ker.pairing()
         if tracker_id != C411:
             raise ValueError("Unknown Tracker.")
         with self.lock:
@@ -467,18 +461,13 @@ class ProfileWorkspace:
 
     def cancel_pairing(self, tracker_id: str = C411) -> None:
         """Drop a pairing code nobody used yet."""
-        if tracker_id == TR4KER:
-            self.tr4ker.cancel()
-        elif tracker_id == C411:
+        if tracker_id == C411:
             with self.lock:
                 self._code = ""
         else:
             raise ValueError("Unknown Tracker.")
 
     def disconnect(self, tracker_id: str = C411) -> None:
-        if tracker_id == TR4KER:
-            self.tr4ker.disconnect()
-            return
         with self.lock:
             self._code, self._pair = "", None
             self.downloads.clear()
@@ -509,13 +498,7 @@ class ProfileWorkspace:
     def _receive(
         self, route: str, origin: str, authorization: str, body: dict[str, Any]
     ) -> dict[str, Any]:
-        # Each Tracker answers only for itself: a body names its Tracker (c411 when it names
-        # none), and a c411 tab can never pair, sync or answer for tr4ker or the reverse.
         which = body.get("tracker", C411)
-        if which == TR4KER:
-            if not extension_origin(origin):
-                raise PermissionError("Use the paired browser extension.")
-            return self.tr4ker.receive(route, origin, authorization, body)
         if which != C411 or route == "/api/companion/payouts":
             raise ValueError("Unknown Tracker.")
         body = {k: v for k, v in body.items() if k != "tracker"}

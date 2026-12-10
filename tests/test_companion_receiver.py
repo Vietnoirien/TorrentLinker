@@ -64,7 +64,6 @@ def test_extension_bundle_is_installable_and_contains_only_packaged_assets():
                 "descriptor.js",
                 "read.js",
                 "trackers.js",
-                "tr4ker.js",
                 "update.js",
                 "community.js",
                 "companion.js",

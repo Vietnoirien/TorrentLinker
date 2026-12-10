@@ -27,7 +27,7 @@ def service(tmp_path, monkeypatch):
         },
         [
             ("c411", "a" * 40, "Dune.2021.MULTi.1080p.WEB.x264-TEAM", 4 * GB, 30, "1"),
-            ("tr4ker", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
+            ("c411", "b" * 40, "Dune.2021.MULTi.2160p.BluRay.x265-TEAM", 40 * GB, 5, "1"),
             ("c411", "c" * 40, "Alien.1979.MULTi.1080p.BluRay.x264-TEAM", 7 * GB, 2, "2"),
         ],
     )
@@ -82,9 +82,7 @@ def test_the_corrections_are_validated_like_the_web_routes(service):
     tmdb.FILMS["9"] = ("Autre", "Other", "2021", "Un autre film.", ["Drame"], 90, "TP")
     desktop.request("media/tracker-films/tmdb-2/rematch", {"tmdb": "9"}, "POST")
     assert desktop.request("media/tracker-films/tmdb-9")["title"] == "Autre"
-    desktop.request(
-        f"media/tracker-films/releases/tr4ker/{'b' * 40}/rematch", {"tmdb": "9"}, "POST"
-    )
+    desktop.request(f"media/tracker-films/releases/c411/{'b' * 40}/rematch", {"tmdb": "9"}, "POST")
     assert desktop.request("media/tracker-films/tmdb-1")["release_count"] == 1
     with pytest.raises(ValueError, match="Unknown Media browsing operation"):
         desktop.request("media/tracker-films/tmdb-1/nothing", {}, "POST")

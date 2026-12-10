@@ -1,48 +1,12 @@
 "use strict";
 // The browser companion, per Tracker: Settings > Connections > Companion, and the one-line
-// state on each Tracker's own tab. c411 pairs through its API profile; tr4ker pairs the account
-// of a signed-in tr4ker tab (#179). Each Tracker's session answers only for itself.
-const companionTrackers = () => {
-  const found = ["c411"];
-  if (draft("connections").trackers?.tr4ker?.enabled) found.push("tr4ker");
-  return found;
-};
+// state on the c411 tab. c411 pairs through its API profile.
+const companionTrackers = () => ["c411"];
 const trackerCanPair = (tracker) => snapshot.tracker_registry?.[tracker]?.companion === true;
-// tr4ker's pairing state as the same shape c411's has.
-function tr4kerState(data) {
-  const t = data.tr4ker || {};
-  if (t.paired && t.available)
-    return {
-      kind: "on",
-      tag: say("Paired", "Appairé"),
-      line: say("Connected. The browser tab is ready.", "Connecté. L’onglet du navigateur est prêt."),
-    };
-  if (t.paired)
-    return {
-      kind: "warn",
-      tag: say("Waiting for the tr4ker session", "En attente de la session tr4ker"),
-      line: say(
-        "Connected. Keep a signed-in tr4ker tab open.",
-        "Connecté. Gardez un onglet tr4ker connecté ouvert.",
-      ),
-    };
-  if (t.pending)
-    return {
-      kind: "warn",
-      tag: say("Waiting for the tr4ker session", "En attente de la session tr4ker"),
-      line: say(
-        "Waiting for the tr4ker session… a signed-in tab is open in the browser.",
-        "En attente de la session tr4ker… un onglet connecté est ouvert dans le navigateur.",
-      ),
-    };
-  return { kind: "", tag: say("Not paired", "Non appairé"), line: say("Not connected.", "Non connecté.") };
-}
-const trackerPaired = (tracker, data) => (tracker === "tr4ker" ? Boolean(data.tr4ker?.paired) : Boolean(data.paired));
-const trackerAccount = (tracker, data) =>
-  tracker === "tr4ker" ? data.tr4ker?.account?.username : data.api?.username;
+const trackerPaired = (tracker, data) => Boolean(data.paired);
+const trackerAccount = (tracker, data) => data.api?.username;
 // What one paired Tracker's session is doing, from the companion state.
 function companionState(data, tracker = "c411") {
-  if (tracker === "tr4ker") return tr4kerState(data);
   const downloads = data.downloads || {};
   if (!data.paired)
     return { kind: "", tag: say("Not paired", "Non appairé"), line: say("Not connected.", "Non connecté.") };
@@ -115,8 +79,8 @@ function companionRow(root, tracker, data) {
   who.append(title, " ", companionBadge(tracker, data), text);
   const actions = element("div", undefined, "settings-actions");
   if (state) {
-    // c411 pairs through its API profile; tr4ker needs only a signed-in tab.
-    const unavailable = tracker === "c411" && (!data.api?.account_id || Boolean(data.error));
+    // c411 pairs through its API profile.
+    const unavailable = !data.api?.account_id || Boolean(data.error);
     const pair = (label) => {
       const node = button(label, async () => {
         await request("companion", { action: "pair", tracker });
@@ -130,13 +94,6 @@ function companionRow(root, tracker, data) {
         pair(say("Connect another browser", "Connecter un autre navigateur")),
         button(say("Unpair", "Dissocier"), async () => {
           await request("companion", { action: "disconnect", tracker });
-          await loadSettingsCompanion(root);
-        }),
-      );
-    else if (tracker === "tr4ker" && data.tr4ker?.pending)
-      actions.append(
-        button(say("Cancel pairing", "Annuler l’appairage"), async () => {
-          await request("companion", { action: "cancel", tracker });
           await loadSettingsCompanion(root);
         }),
       );
@@ -156,7 +113,7 @@ function companionSeenText(seen) {
 }
 // Companions before 0.7.2 sync without naming their version and never reload themselves.
 function companionUnseenText(data) {
-  if (data.paired || data.companion || data.tr4ker?.paired)
+  if (data.paired || data.companion)
     return say(
       "The companion in the browser is older than 0.7.2: it syncs but cannot update itself. Reload it once on the browser's Extensions page.",
       "Le compagnon du navigateur est antérieur à 0.7.2 : il synchronise mais ne peut pas se mettre à jour. Rechargez-le une fois depuis la page Extensions du navigateur.",
@@ -189,7 +146,7 @@ async function loadSettingsCompanion(root) {
     await request("companion", { action: "disconnect" });
     await loadSettingsCompanion(root);
   });
-  disconnect.disabled = !data.paired && !data.companion && !data.tr4ker?.paired;
+  disconnect.disabled = !data.paired && !data.companion;
   actions.append(
     button(say("Save extension…", "Enregistrer l’extension…"), () =>
       request("companion", { action: "extension" }),
@@ -247,9 +204,9 @@ async function loadSettingsCompanion(root) {
     },
     "primary bigbtn",
   );
-  // c411 needs its API profile to pair; tr4ker does not.
+  // c411 needs its API profile to pair.
   pairAll.disabled = companionTrackers().every(
-    (tracker) => trackerPaired(tracker, data) || (tracker === "c411" && (!data.api?.account_id || Boolean(data.error))),
+    (tracker) => trackerPaired(tracker, data) || !data.api?.account_id || Boolean(data.error),
   );
   all.append(pairAll);
   trackers.append(
@@ -264,17 +221,6 @@ async function loadSettingsCompanion(root) {
     ),
     ...companionTrackers().map((tracker) => companionRow(root, tracker, data)),
   );
-  if (!companionTrackers().includes("tr4ker"))
-    trackers.append(
-      element(
-        "p",
-        say(
-          "tr4ker appears here once it is turned on in its tab.",
-          "tr4ker apparaît ici dès qu’il est activé dans son onglet.",
-        ),
-        "muted",
-      ),
-    );
   const label = element("label", undefined, "settings-field settings-check"),
     toggle = element("input");
   toggle.type = "checkbox";

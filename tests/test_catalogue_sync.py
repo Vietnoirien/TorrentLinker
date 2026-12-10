@@ -946,4 +946,3 @@ def test_listing_metadata_survives_sparse_sync_and_is_scoped_to_release(tmp_path
         "tech": {"languages": ["FR", "EN", "ES", "IT"], "hdrFormat": "SDR", "season": 0},
         "hasNfo": False,
     }
-    assert store.for_tracker("tr4ker").catalogue_metadata([h]) == {}

@@ -483,7 +483,7 @@ def test_library_films_and_the_index_share_film_facts_both_ways(films):
 
 def test_a_file_from_another_tracker_takes_the_facts_c411_filed_under_its_french_title(films):
     identifier, body = library_body(films)
-    # A file named as a tr4ker release, which the library read under an odd title.
+    # A file named as another site's release, which the library read under an odd title.
     body |= {"title": "Hobbit – Multi", "description": "", "artwork": "", "remote_artwork": ""}
     with films.lock, films.db:
         films.db.execute(
@@ -497,7 +497,7 @@ def test_a_file_from_another_tracker_takes_the_facts_c411_filed_under_its_french
         # The index holds the release; c411 listed it once without facts.
         films.db.execute(
             "INSERT INTO film_release (tracker, infohash, name, tkey, title, year)"
-            " VALUES ('tr4ker', ?, 'The.Hobbit…-MW', ?, 'The Hobbit…', '2014')",
+            " VALUES ('c411', ?, 'The.Hobbit…-MW', ?, 'The Hobbit…', '2014')",
             ("f" * 40, film_key("The Hobbit The Battle of the Five Armies", "2014")),
         )
         films.db.execute(

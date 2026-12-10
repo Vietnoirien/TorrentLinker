@@ -30,11 +30,9 @@ const SS = {
   posters: true,
   available: ["c411"],
   trackers: ["c411"],
-  tr4kerScopes: {},
-  tr4ker: {},
 };
-const TRACKER_COLORS = { c411: "#3b82f6", tr4ker: "#f97316" };
-// With both Trackers the sorts are the ones tr4ker's rows can follow; the backend names differ.
+const TRACKER_COLORS = { c411: "#3b82f6" };
+// With several Trackers the sorts are the ones every row can follow; the backend names differ.
 const MERGED_SORTS = {
   createdAt: "recent",
   seeders: "seeders",
@@ -43,7 +41,7 @@ const MERGED_SORTS = {
   completions: "completed",
   name: "title",
 };
-const merged = () => SS.trackers.includes("tr4ker");
+const merged = () => SS.trackers.some((t) => t !== "c411");
 const FALLBACK_COLORS = [
   "#3b82f6",
   "#f59e0b",
@@ -360,7 +358,7 @@ function syncToggles() {
 /* ---- pills, sort, pages ---------------------------------------------------------- */
 function renderTrackers() {
   const host = $("search-trackers");
-  host.hidden = !SS.available.includes("tr4ker");
+  host.hidden = SS.available.length < 2;
   host.replaceChildren(
     host.querySelector(".label"),
     ...Object.keys(TRACKER_COLORS).map((name) => {
@@ -387,41 +385,6 @@ function renderTrackers() {
       return b;
     }),
   );
-}
-
-// What the tr4ker side of the last search says: its fallback, its own sort and its failure.
-function renderTrackerNotes() {
-  const info = SS.tr4ker || {};
-  const note = $("search-backend-note");
-  const names = Object.fromEntries(SORTS().map(([key, label]) => [key, label]));
-  if (!merged() || info.error) note.hidden = true;
-  else if (info.backend === "torznab") {
-    note.hidden = false;
-    note.textContent = say(
-      "The tr4ker companion is not paired: tr4ker rows come from Torznab (no leechers or completions). Pair it in Settings > Connection for native results.",
-      "Le compagnon tr4ker n'est pas associé : les lignes tr4ker viennent de Torznab (sans leechers ni complétés). Associez-le dans Réglages > Connexion pour les résultats natifs.",
-    );
-  } else if (info.notes?.length) {
-    note.hidden = false;
-    note.textContent = say(
-      `tr4ker cannot sort by ${names[SS.sort.key]} itself: its rows are sorted here, within the page it returned.`,
-      "tr4ker ne sait pas trier par ce critère : ses lignes sont triées ici, dans la page reçue.",
-    );
-  } else note.hidden = true;
-  const error = $("search-error-note");
-  error.hidden = !(merged() && info.error);
-  error.textContent = info.error
-    ? say(
-        `tr4ker did not answer: ${info.error}`,
-        `tr4ker n'a pas répondu : ${info.error}`,
-      )
-    : "";
-  $("search-unavailable").textContent = merged()
-    ? say(
-        "Not on tr4ker: Zen, trust votes, release team.",
-        "Absent sur tr4ker : Zen, votes de confiance, équipe.",
-      )
-    : "";
 }
 
 /* Where a control bites on each Tracker: ● its whole catalogue, ◐ only the page fetched,
@@ -472,14 +435,13 @@ function renderPills() {
     dot.style.background = color;
     b.append(dot, element("span", name));
     if (shown) {
-      // c411 publishes a count per category; tr4ker's own listing total is capped and has no
-      // per-category figure, so the number is c411's alone and says so.
+      // c411 publishes a count per category; the number is c411's alone and says so.
       const value = element("span", searchNumber(count), "pill-count");
       if (merged()) {
         value.classList.add("c411-count");
         value.title = say(
-          "c411 only: tr4ker publishes no count per category.",
-          "c411 seulement : tr4ker ne publie pas de total par catégorie.",
+          "c411 only: an Indexer publishes no count per category.",
+          "c411 seulement : un indexeur ne publie pas de total par catégorie.",
         );
       }
       b.append(value);
@@ -488,7 +450,9 @@ function renderPills() {
       b.append(
         scopeMark({
           c411: "server",
-          tr4ker: id === "" ? "server" : (SS.tr4kerScopes[id] ?? "page"),
+          ...Object.fromEntries(
+            SS.trackers.filter((t) => t !== "c411").map((t) => [t, id === "" ? "server" : "page"]),
+          ),
         }),
       );
     return b;
@@ -747,14 +711,6 @@ function richRow(row) {
   if (row.note !== null && row.note !== undefined) {
     zen.append(element("small", `≈ ${num(row.note)} Note`, "muted"));
   }
-  if (row.tracker === "tr4ker")
-    zen.append(
-      element(
-        "small",
-        say("No Zen on tr4ker", "Pas de Zen sur tr4ker"),
-        "muted",
-      ),
-    );
   el.append(
     check,
     cover(row, info),
@@ -973,15 +929,6 @@ function runSearch(page = 1) {
       ),
     );
   $("search-status").textContent = say("Searching…", "Recherche…");
-  // c411's rows, reported before tr4ker's companion answers: painted as they are, with a
-  // line saying the other Tracker is still coming, so the page is never empty while waiting.
-  const meanwhile = (partial) => {
-    paintSearch(partial);
-    $("search-status").textContent = say(
-      "c411's results are shown; tr4ker is still answering…",
-      "Les résultats c411 sont affichés ; tr4ker répond encore…",
-    );
-  };
   return job(
     {
       kind: "search",
@@ -994,14 +941,12 @@ function runSearch(page = 1) {
       merged_sort: MERGED_SORTS[SS.sort.key] || "recent",
     },
     (r) => paintSearch(r),
-    meanwhile,
   );
 }
 
-/* What a Search answer paints, whether it is the whole thing or c411's half of it. */
+/* What a Search answer paints. */
 function paintSearch(r) {
   SS.searched = true;
-  SS.tr4ker = r.tr4ker || {};
   SS.page = r.page;
   SS.pages = Math.max(1, r.pages);
   SS.total = r.total;
@@ -1029,14 +974,6 @@ function paintSearch(r) {
         .filter((t) => SS.trackers.includes(t))
         .map((t) => ` · ${t} ${kept(t)}`)
         .join("");
-    // tr4ker could not narrow this category itself, so say how many of the rows it did
-    // return were kept here rather than let the figure look like a whole-tracker count.
-    const info = SS.tr4ker || {};
-    if (info.category_scope === "page" && info.fetched > kept("tr4ker"))
-      summary += say(
-        ` of ${info.fetched} fetched`,
-        ` sur ${info.fetched} reçus`,
-      );
   }
   $("search-summary").textContent = summary;
   $("search-status").textContent = r.window_limited
@@ -1048,7 +985,6 @@ function paintSearch(r) {
   renderPills();
   syncToggles();
   renderSort();
-  renderTrackerNotes();
   renderResults();
   refreshQueueCount();
 }
@@ -1100,17 +1036,15 @@ function loadSearchOptions(then) {
   return job(
     { kind: "search-options", category: Number(SS.category) || null },
     (r) => {
-      const hadTr4ker = SS.available.includes("tr4ker");
       SS.available = r.trackers || ["c411"];
-      if (!SS.available.includes("tr4ker")) SS.trackers = ["c411"];
-      else if (!hadTr4ker) SS.trackers = [...SS.available]; // both, once tr4ker is there
+      SS.trackers = SS.trackers.filter((t) => SS.available.includes(t));
+      if (!SS.trackers.length) SS.trackers = ["c411"];
       if (merged() && !(SS.sort.key in MERGED_SORTS))
         SS.sort = { key: "createdAt", order: "desc" };
       renderTrackers();
       SS.native = r.backend === "c411-native";
       SS.categories = r.categories || {};
       SS.colors = r.root_colors || {};
-      SS.tr4kerScopes = r.tr4ker_scopes || {};
       SS.adultNote = r.adult_filters === "extension";
       const labels = VIDEO_LABELS();
       const defs = [];
@@ -1224,7 +1158,6 @@ function searchRetranslate() {
     renderSort();
   }
   renderTrackers();
-  renderTrackerNotes();
   syncToggles();
   renderResults();
   refreshQueueCount();

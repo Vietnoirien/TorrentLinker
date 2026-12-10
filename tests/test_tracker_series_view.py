@@ -155,12 +155,12 @@ def test_the_integrale_is_preselected_only_when_it_covers_scores_better_and_is_h
 
 
 def test_ties_go_to_the_tracker_order_then_to_the_seeders():
-    a = release("a", "season", (1,), seeders=5, tracker="tr4ker")
-    b = release("b", "season", (1,), seeders=9, tracker="tr4ker")
+    a = release("a", "season", (1,), seeders=5, tracker="other")
+    b = release("b", "season", (1,), seeders=9, tracker="other")
     c = release("c", "season", (1,), seeders=1, tracker="c411")
     scores = scored({"a": 80, "b": 80, "c": 80})
-    assert view.preselect(show([a, b, c]), [1], scores, ["c411", "tr4ker"])["hashes"] == ["c"]
-    assert view.preselect(show([a, b]), [1], scores, ["c411", "tr4ker"])["hashes"] == ["b"]
+    assert view.preselect(show([a, b, c]), [1], scores, ["c411", "other"])["hashes"] == ["c"]
+    assert view.preselect(show([a, b]), [1], scores, ["c411", "other"])["hashes"] == ["b"]
 
 
 def test_a_season_request_key_names_its_series_and_season():

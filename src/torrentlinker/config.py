@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from torrentlinker import trackers
 from torrentlinker.domain import (
@@ -136,9 +137,19 @@ class CrossSeedSettings:
     include_library: bool = False
 
 
+def _is_tr4ker_host(url: str) -> bool:
+    host = (urlsplit(url if "//" in url else "//" + url).hostname or "").lower()
+    return host == "tr4ker.net" or host.endswith(".tr4ker.net")
+
+
 def indexers_from(data: dict) -> list[IndexerSettings]:
     """The saved Indexers, c411 first; a file from before many Indexers has only its URL."""
-    found = [IndexerSettings(**i) for i in data.get("indexers", [])]
+    # tr4ker is gone (ADR-0031): its Indexer, imported or added by hand, leaves with it.
+    found = [
+        IndexerSettings(**i)
+        for i in data.get("indexers", [])
+        if i.get("id") != "tr4ker" and not _is_tr4ker_host(str(i.get("url", "")))
+    ]
     if not any(i.id == C411_ID for i in found):
         found.insert(0, IndexerSettings(**data.get("indexer", {})))
     found.sort(key=lambda i: i.id != C411_ID)
@@ -354,7 +365,7 @@ class Settings:
         raise ValueError("Unknown Indexer.")
 
     def tracker_indexer(self, tracker: str) -> IndexerSettings:
-        """The Indexer a Tracker owns (ADR-0025); c411 is always there, tr4ker once added."""
+        """The Indexer a Tracker owns (ADR-0025); c411 is always there."""
         if tracker == C411_ID:
             return self.indexer
         trackers.tracker(tracker)  # an unknown Tracker is an error, not an unknown Indexer

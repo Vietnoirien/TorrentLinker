@@ -34,7 +34,7 @@ class SettingsBridge(ViewBridge):
             if not isValid(self):
                 return
             self.response.emit(identifier, json.dumps({"data": value}))
-            if action in {"save", "clients", "indexers", "adopt-indexer"} or (
+            if action in {"save", "clients", "indexers"} or (
                 action == "storage"
                 and body.get("action")
                 in {"save", "download", "mapping", "remove", "remove-mapping", "categories"}
@@ -260,10 +260,6 @@ class SettingsBridge(ViewBridge):
                         finally:
                             if hasattr(setup, "_folder_candidate"):
                                 setup._folder_candidate = None
-            elif action == "adopt-indexer":
-
-                def work():
-                    return workspace.adopt(body["tracker"])
             elif action == "clients":
 
                 def work():
@@ -376,7 +372,7 @@ class SettingsPage(QWidget):
             elif action == "cancel":
                 owner.account_workspace.cancel_pairing(tracker)
             elif action == "disconnect":
-                for each in [body["tracker"]] if "tracker" in body else ["c411", "tr4ker"]:
+                for each in [body["tracker"]] if "tracker" in body else ["c411"]:
                     owner.disconnect_companion(each)
             elif action == "extension":
                 owner.save_companion_extension()

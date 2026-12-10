@@ -24,8 +24,8 @@ def test_settings_open_on_the_connections_tab_with_hidden_keys(qtbot, tmp_path):
         js(qtbot, dialog.view, "document.querySelector('.settings-form h2').textContent")
         == "Connections"
     )
-    # The keys sit on the c411, tr4ker, Clients and Services tabs; none shows a value.
-    for tab, count in (("c411", 2), ("tr4ker", 2), ("Clients", 2), ("Services", 2)):
+    # The keys sit on the c411, Clients and Services tabs; none shows a value.
+    for tab, count in (("c411", 2), ("Clients", 2), ("Services", 2)):
         open_tab(qtbot, dialog.view, tab)
         assert js(
             qtbot,

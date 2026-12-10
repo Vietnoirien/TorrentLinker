@@ -5,8 +5,7 @@ verified sources and from nothing else (never a title, tag or description):
 
 - c411: the detail's `media.genres` names, mapped to ids through TMDb's French genre list;
   a name the list does not know is not guessed, TMDb's own genres of the detail `tmdbId` stand in.
-- tr4ker: the TMDb id of the Torznab `tmdbid` attr or of the native detail (read through the
-  companion, as Search does), then TMDb's genres of that id.
+- any other Indexer: the TMDb id of the Torznab `tmdbid` attr, then TMDb's genres of that id.
 
 A release with neither is `unknown` for the genre: it never passes and never fails a rule.
 TMDb answers are cached like the Age Ratings (`media_ratings`): one key per title, asked again a
@@ -106,11 +105,10 @@ class FeedGenres:
         *,
         key: Callable[[], str],
         c411: Callable[[], Any],
-        reader: Callable[[], Any],
         tmdb: Callable[[str], Any] = default_tmdb,
         clock: Callable[[], float] = time.time,
     ):
-        self.cache, self.key, self.c411, self.reader = cache, key, c411, reader
+        self.cache, self.key, self.c411 = cache, key, c411
         self.tmdb, self.clock = tmdb, clock
 
     def options(self, language: str) -> list[dict[str, Any]]:
@@ -178,8 +176,8 @@ class FeedGenres:
         return not checked or self.clock() - checked > TMDB_RETRY
 
     def applies(self, row: Candidate, hint: str = "") -> bool:
-        """c411 rows are looked up when they are films or series; tr4ker's detail says."""
-        return (row.metadata.get("tracker") or "c411") == "tr4ker" or bool(kind_of(row, hint))
+        """Rows are looked up when they are films or series."""
+        return bool(kind_of(row, hint))
 
     def cached(self, row: Candidate) -> dict | None:
         saved = self.cache.get(f"genre-item:{row.infohash}")
@@ -194,15 +192,7 @@ class FeedGenres:
         kind = facts.get("kind") if facts.get("kind") in {"movie", "tv"} else ""
         names: tuple[str, ...] = ()
         try:
-            if (facts.get("tracker") or "c411") == "tr4ker":
-                reader = self.reader()
-                if not tmdb_id and facts.get("slug") and reader is not None:
-                    from torrentlinker.tr4ker_native import read_detail
-
-                    media = read_detail(reader, str(facts["slug"]))["info"].get("media") or {}
-                    tmdb_id = str(media.get("tmdb_id") or "")
-                    kind = media.get("kind") if media.get("kind") in {"movie", "tv"} else kind
-            elif row.infohash:
+            if (facts.get("tracker") or "c411") == "c411" and row.infohash:
                 from torrentlinker.torrent_details import parse_details
 
                 media = parse_details(self.c411().torrent_json(row.infohash)).media

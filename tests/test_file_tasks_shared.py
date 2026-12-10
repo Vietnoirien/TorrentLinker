@@ -43,7 +43,7 @@ def shared_world(world, link_root="", rechecked=1.0):
         B, "Dune.mkv", films, files={"Dune.mkv": 3000}, state="uploading", progress=1.0
     )
     one_client, other = SeedClient(first, True), Follower(second, rechecked=rechecked)
-    clients = {"c411": one_client, "tr4ker": other}
+    clients = {"c411": one_client, "other": other}
 
     def seeds(path):
         known = [(cid, cid, t) for cid, c in clients.items() for t in c.torrents.values()]
@@ -51,7 +51,7 @@ def shared_world(world, link_root="", rechecked=1.0):
 
     tasks = Tasks(
         storage, seeds=seeds, client_of=clients.get, threaded=False,
-        link_root_of=lambda cid: link_root if cid == "tr4ker" else "",
+        link_root_of=lambda cid: link_root if cid == "other" else "",
     )  # fmt: skip
     return root, tasks, one_client, other
 

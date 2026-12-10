@@ -52,8 +52,8 @@ async function job(body, done, meanwhile) {
     const result = await request("job-status", { job: id });
     if (g !== generation) return;
     // A job may report what it already has while it waits for the rest. The Search job
-    // reports c411's rows before tr4ker's browser companion answers, so the page paints
-    // them now instead of staying empty until the slower Tracker returns.
+    // reports c411's rows before the others answer, so the page paints
+    // them now instead of staying empty until the slower one returns.
     if (meanwhile && result.progress?.partial) {
       const seen =
         JSON.stringify(result.progress.partial) + result.progress.rows?.length;

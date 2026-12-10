@@ -256,7 +256,7 @@ def test_c411_margin_across_clients_distinguishes_unknown_and_zero():
         )
 
     rows = {
-        "a": [torrent("https://tr4ker.net/announce")],
+        "a": [torrent("https://other.example/announce")],
         "b": [torrent("https://tk.c411.tw/announce")],
     }
     media = SimpleNamespace(

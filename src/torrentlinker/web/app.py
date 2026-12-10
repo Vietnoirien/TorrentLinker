@@ -379,40 +379,6 @@ def create_app(
                     parameters={"refresh_newest": True},
                 )
 
-    def tr4ker_catalogue_loop() -> None:
-        """tr4ker's Catalogue, once its Indexer is added with a key: resume the crawl of its
-        full feed, then refresh from the newest. Idle for anyone who does not use tr4ker."""
-        from torrentlinker import tr4ker_catalogue
-        from torrentlinker.torznab import TorznabIndexer
-        from torrentlinker.trackers import TR4KER, tracker
-
-        def torznab() -> TorznabIndexer:
-            found = service.indexer_for(TR4KER)
-            assert isinstance(found, TorznabIndexer)
-            return found
-
-        while not shutdown.wait(900):
-            try:
-                entry = service.settings.tracker_indexer(TR4KER)
-            except ValueError:
-                continue
-            if not (
-                service.configured
-                and entry.enabled
-                and service.secrets.get(tracker(TR4KER).api_key_secret)
-            ):
-                continue
-            with jobs.lock:
-                if jobs.active() or not tr4ker_catalogue.due(service.store):
-                    continue
-                jobs.submit(
-                    "catalogue",
-                    lambda stop, progress: asdict(
-                        tr4ker_catalogue.run(torznab(), service.store, stop, progress)
-                    ),
-                    parameters={"tracker": TR4KER},
-                )
-
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         monitor = threading.Thread(target=verify_loop, daemon=True, name="verification-monitor")
@@ -548,9 +514,6 @@ def create_app(
                 storage_workers.append(worker)
         if monitor_verifications:
             threading.Thread(target=catalogue_loop, daemon=True, name="catalogue-refresh").start()
-            threading.Thread(
-                target=tr4ker_catalogue_loop, daemon=True, name="tr4ker-catalogue"
-            ).start()
             CrossSeedRunner(cross_seed_engines, shutdown).start()
         backfill = None
         if monitor_verifications and os.environ.get("TL_C411_MEDIA_BACKFILL") == "1":
@@ -1243,17 +1206,6 @@ def create_app(
                     operation.library.entries[:] = [
                         e for e in operation.library.entries if e.folder.path in valid
                     ]
-            return result
-
-    @app.post("/api/settings/adopt/{tracker}")
-    def settings_adopt(tracker: str, body: dict) -> dict:
-        from torrentlinker.settings_workspace import SettingsWorkspace
-
-        with jobs.lock:
-            idle()
-            target = for_client(body.get("client_id", "")).setup
-            result = SettingsWorkspace(target).adopt(tracker)
-            reset_clients()
             return result
 
     @app.post("/api/settings/clients/{action}")

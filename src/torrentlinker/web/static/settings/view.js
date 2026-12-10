@@ -334,7 +334,6 @@ function box(form, title) {
 // Connections is one draft saved by one button; its tabs only decide which cards are shown.
 const connectionTabs = () => [
   ["c411", "c411"],
-  ["tr4ker", "tr4ker"],
   ["indexers", say("Indexers", "Indexeurs")],
   ["arr", "Sonarr / Radarr"],
   ["clients", "Clients"],
@@ -355,8 +354,6 @@ function connectionTabBar(form) {
     node.type = "button";
     node.setAttribute("role", "tab");
     node.setAttribute("aria-selected", String(id === connectionTab));
-    if (id === "tr4ker" && data.trackers?.tr4ker?.enabled)
-      node.append(" ", element("span", say("on", "actif"), "conn-tag on"));
     const count = id === "indexers" ? snapshot.indexer_count : id === "clients" ? snapshot.clients.length : null;
     if (count !== null) node.append(" ", element("small", String(count), "muted"));
     node.onclick = () => {
@@ -403,7 +400,6 @@ function connections(form) {
     return;
   }
   if (connectionTab === "c411") c411Tab(form);
-  else if (connectionTab === "tr4ker") tr4kerTab(form);
   else if (connectionTab === "clients") clientsTab(form);
   else servicesTab(form);
   saveBar(form, "connections");
@@ -479,228 +475,6 @@ function c411Tab(form) {
   card.append(element("h3", say("c411 companion", "Compagnon c411")));
   form.append(card);
   queueMicrotask(() => guard(() => companionLine(card, "c411")));
-}
-const declinedAdoption = new Set();
-let adoptedNotice = false;
-// The saved switch of the draft, kept in step when an action (adopting) changes it at once.
-function changeDraft(change) {
-  const key = draftKey("connections"),
-    clean = !drafts.has(key) || JSON.stringify(drafts.get(key)) === draftBaselines.get(key);
-  change(draft("connections"));
-  if (clean) draftBaselines.set(key, JSON.stringify(drafts.get(key)));
-}
-function adoptCard(offer) {
-  const card = element("section", undefined, "settings-card conn-offer");
-  const history = offer.history;
-  const records = say(
-    `${history} ${history === 1 ? "record" : "records"}`,
-    `${history} ${history > 1 ? "enregistrements" : "enregistrement"}`,
-  );
-  const crossSeeds = say(
-    `${history} Cross-${history === 1 ? "seed" : "seeds"}`,
-    `${history} cross-seed${history > 1 ? "s" : ""}`,
-  );
-  card.append(
-    element("h3", say("A tr4ker Indexer already exists", "Un indexeur tr4ker existe déjà")),
-    element(
-      "p",
-      say(
-        `“${offer.name}”${offer.source ? `, imported from ${offer.source},` : ""} points to tr4ker. You can take it over here: the history of its Cross-seeds (${records}) moves to tr4ker, which then searches its own address with its own API key${offer.needs_key ? " (enter it below; the hub's key is not tr4ker's)" : ""}, and it leaves the Indexers list, so tr4ker is never searched twice.`,
-        `« ${offer.name} »${offer.source ? `, importé de ${offer.source},` : ""} pointe vers tr4ker. Vous pouvez le reprendre ici : l’historique de ses cross-seeds (${records}) passe à tr4ker, qui cherche ensuite à sa propre adresse avec sa propre clé API${offer.needs_key ? " (saisissez-la ci-dessous ; la clé du hub n’est pas celle de tr4ker)" : ""}, et il quitte la liste des indexeurs, pour que tr4ker ne soit jamais cherché deux fois.`,
-      ),
-    ),
-  );
-  const actions = element("div", undefined, "settings-actions");
-  actions.append(
-    button(
-      say("Take over this Indexer", "Reprendre cet indexeur"),
-      async () => {
-        const client = environment.client_id;
-        const result = await request("adopt-indexer", { tracker: "tr4ker" });
-        if (client !== environment.client_id) return;
-        snapshot = result;
-        adoptedNotice = true;
-        changeDraft((data) => (data.trackers.tr4ker.enabled = true));
-        render();
-        return say(
-          `Indexer taken over: API key and ${crossSeeds} kept; it left the Indexers list`,
-          `Indexeur repris : clé API et ${crossSeeds} conservé${history > 1 ? "s" : ""} ; il a quitté la liste des indexeurs`,
-        );
-      },
-      "primary",
-    ),
-    button(say("Leave it in the Indexers", "Le laisser dans les indexeurs"), async () => {
-      declinedAdoption.add("tr4ker");
-      render();
-      return say(
-        "Indexer left in the list. Note: tr4ker would be searched twice if you turn it on here.",
-        "Indexeur laissé dans la liste. Attention : tr4ker serait cherché deux fois si vous l’activez ici.",
-      );
-    }),
-  );
-  card.append(
-    actions,
-    element(
-      "p",
-      say("A new Prowlarr sync will not create it again.", "Une nouvelle synchronisation Prowlarr ne le recréera pas."),
-      "muted",
-    ),
-  );
-  return card;
-}
-function tr4kerTab(form) {
-  const data = draft("connections").trackers.tr4ker,
-    saved = snapshot.connections.secrets.trackers.tr4ker,
-    registry = snapshot.tracker_registry.tr4ker,
-    offer = snapshot.adoptable.tr4ker;
-  form.append(
-    note(
-      say(
-        "tr4ker is a Tracker in its own right, like c411: an account, an API and its own rules. Its results join c411's, each row carrying its Tracker.",
-        "tr4ker est un tracker à part entière, comme c411 : un compte, une API et ses propres règles. Ses résultats s’ajoutent à ceux de c411, chaque ligne portant son tracker.",
-      ),
-    ),
-  );
-  if (offer && !declinedAdoption.has("tr4ker")) form.append(adoptCard(offer));
-  const power = element("section", undefined, "settings-card");
-  power.append(element("h3", "tr4ker"));
-  const toggle = field(power, say("Turn on tr4ker", "Activer tr4ker"), data, "enabled", "checkbox");
-  toggle.addEventListener("change", () => {
-    $("settings-status").textContent = data.enabled
-      ? say("tr4ker turned on: enter its API key", "tr4ker activé : saisissez sa clé API")
-      : say("tr4ker turned off", "tr4ker désactivé");
-    render();
-  });
-  if (adoptedNotice)
-    power.append(
-      note(
-        say(
-          "Indexer taken over: Cross-seed history kept; tr4ker searches its own address with its own API key.",
-          "Indexeur repris : historique des cross-seeds conservé ; tr4ker cherche à sa propre adresse avec sa propre clé API.",
-        ),
-      ),
-    );
-  form.append(power);
-  const api = element("section", undefined, `settings-card${data.enabled ? "" : " is-off"}`);
-  api.append(element("h3", say("API access", "Accès à l’API")));
-  const fields = element("div", undefined, "settings-fields");
-  api.append(fields);
-  const keyInput = secret(fields, say("tr4ker API key", "Clé API de tr4ker"), data, "api_key", saved.api_key, {
-    reference: "indexer:tr4ker",
-    name: "indexer-key-tr4ker",
-  });
-  const passkeyInput = secret(fields, say("tr4ker passkey", "Passkey de tr4ker"), data, "passkey", saved.passkey, {
-    reference: "passkey:tr4ker",
-    name: "indexer-passkey-tr4ker",
-  });
-  const announce = element("label", say("Announce URL", "URL d’annonce"), "settings-field");
-  const shown = element("input");
-  shown.readOnly = true;
-  shown.value = `https://${registry.announce_host}/announce/…`;
-  shown.setAttribute("aria-label", say("tr4ker Announce URL", "URL d’annonce tr4ker"));
-  announce.append(shown);
-  fields.append(announce);
-  const live = () => data.enabled && hasSecret(data, "api_key", saved.api_key);
-  const test = button(say("Test tr4ker", "Tester tr4ker"), async () => {
-    const result = await request("test-connection", {
-      group: "tr4ker",
-      value: { api_key: secretValue(keyInput) || undefined },
-    });
-    const ids = result.searchable_ids.map(idLabel);
-    return [
-      say("tr4ker answers", "tr4ker répond"),
-      `${say("search by", "recherche par")} ${ids.join(` ${say("and", "et")} `) || say("name", "nom")}`,
-      `${result.modes} ${say("search modes", "modes de recherche")}`,
-    ].join(" · ");
-  });
-  fields.append(test);
-  api.append(
-    note(
-      say(
-        `The API key serves search, Cross-seed and .torrent downloads. The passkey serves the RSS feeds and the Announce URL (host ${registry.announce_host}). Both are kept in the keyring and never sent back to the screen.`,
-        `La clé API sert à la recherche, au cross-seed et au téléchargement des .torrent. Le passkey sert aux flux RSS et à l’adresse d’annonce (hôte ${registry.announce_host}). Les deux sont conservés dans le trousseau, jamais renvoyés à l’écran.`,
-      ),
-    ),
-  );
-  form.append(api);
-  const companion = element("section", undefined, `settings-card${data.enabled ? "" : " is-off"}`);
-  companion.append(element("h3", say("tr4ker companion", "Compagnon tr4ker")));
-  form.append(companion);
-  queueMicrotask(() => guard(() => companionLine(companion, "tr4ker")));
-  companion.append(
-    note(
-      say(
-        "The profile, the torrent details and publishing go through your tr4ker session in the browser; no cookie leaves the browser.",
-        "Le profil, le détail des torrents et la publication passent par votre session tr4ker dans le navigateur ; aucun cookie ne quitte le navigateur.",
-      ),
-    ),
-  );
-  const works = element("section", undefined, "settings-card");
-  works.append(element("h3", say("What works", "Ce qui fonctionne")));
-  const table = element("table", undefined, "file-access-capabilities");
-  const body = element("tbody");
-  table.append(body);
-  works.append(table);
-  form.append(works);
-  // The companion line below reports whether a tr4ker session is paired.
-  let sessionPaired = false;
-  form.addEventListener("companion-state", (event) => {
-    sessionPaired = event.detail.paired;
-    drawCapabilities();
-  });
-  const drawCapabilities = () => {
-    const has = (name) => registry.capabilities.includes(name);
-    const row = (name, state, why) => {
-      const cell = element("td");
-      if (state === "live") cell.append(element("span", say("Available", "Disponible"), "conn-tag on"));
-      else if (state === "needs") cell.append(element("span", why, "conn-tag warn"));
-      else
-        cell.append(
-          element("span", say("Unavailable", "Indisponible"), "conn-tag bad"),
-          " ",
-          element("span", why, "unavailable"),
-        );
-      const line = element("tr");
-      line.append(element("th", name), cell);
-      body.append(line);
-    };
-    body.replaceChildren();
-    if (has("search") || has("crossseed"))
-      row(
-        say("Search, Cross-seed and downloads", "Recherche, Cross-seed et téléchargements"),
-        live() ? "live" : "needs",
-        say("API key needed", "Clé API requise"),
-      );
-    if (has("rss"))
-      row(
-        say("RSS feeds and Announce URL", "Flux RSS et adresse d’annonce"),
-        data.enabled && hasSecret(data, "passkey", saved.passkey) ? "live" : "needs",
-        say("Passkey needed", "Passkey requis"),
-      );
-    if (has("profile") || has("upload") || has("community"))
-      row(
-        say("Profile, torrent details, publishing", "Profil, détail d’un torrent, publication"),
-        registry.companion ? (sessionPaired ? "live" : "needs") : "none",
-        registry.companion
-          ? say("Paired tr4ker session needed", "Session tr4ker appairée requise")
-          : say("Unavailable", "Indisponible"),
-      );
-    if (!has("zen"))
-      row(
-        "Zen",
-        "none",
-        say(
-          "tr4ker has no Zen: its credits are a learned estimate",
-          "tr4ker n’a pas de Zen : ses crédits sont une estimation apprise",
-        ),
-      );
-    test.disabled = !live();
-  };
-  drawCapabilities();
-  for (const input of [keyInput, passkeyInput]) input.addEventListener("input", drawCapabilities);
-  // Clearing a saved value is a click, not typing.
-  for (const clear of fields.querySelectorAll("button"))
-    if (clear !== test) clear.addEventListener("click", () => queueMicrotask(drawCapabilities));
 }
 function clientsTab(form) {
   form.append(

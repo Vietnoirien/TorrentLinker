@@ -19,8 +19,6 @@ from torrentlinker.feeds import (
 )
 from torrentlinker.indexer import Candidate
 from torrentlinker.torrent_management import feed_state
-from torrentlinker.tr4ker_categories import Tr4kerCategories
-from torrentlinker.trackers import tracker
 
 if TYPE_CHECKING:
     from torrentlinker.agent.service import AgentService
@@ -34,17 +32,13 @@ class FeedControl:
             setup.path.parent / "feeds.sqlite",
             setup.indexer,
             setup.tracker_indexer,
-            # The passkey is read from the secret store when a feed is fetched, never kept.
-            lambda tracker_id: setup.secrets.get(tracker(tracker_id).passkey_secret) or "",
         )
         # Genres come from TMDb (the app's key) and from the Tracker's own detail.
         self.genres = self.feeds.genres = FeedGenres(
             self.feeds.genre_cache,
             key=lambda: setup.secrets.get("tmdb-api-key") or "",
             c411=setup.indexer,
-            reader=setup.tr4ker_session,
         )
-        self.tr4ker_categories = Tr4kerCategories()
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
 

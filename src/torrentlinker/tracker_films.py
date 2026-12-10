@@ -32,11 +32,8 @@ from torrentlinker.media_ratings import AgeRatings
 from torrentlinker.media_tracker import TrackerRows, film_key, plain
 from torrentlinker.trackers import DEFAULT_TRACKER, valid_order
 
-# The Catalogue categories that hold films (decision 18); the 6000s (adult) never count. A
-# tr4ker category holds non-films too (PDF magazines, series, albums): its releases are listed
-# only once TMDb identifies them as a film.
-FILM_CATEGORIES = {"c411": (2030, 2060, 2070, 2080, 2090), "tr4ker": (2000, 2040)}
-IDENTIFIED_ONLY = frozenset({"tr4ker"})
+# The Catalogue categories that hold films (decision 18); the 6000s (adult) never count.
+FILM_CATEGORIES = {"c411": (2030, 2060, 2070, 2080, 2090)}
 # TMDb's French film genres (decision 16), in TMDb's order.
 GENRES = (
     "Action",
@@ -1196,8 +1193,6 @@ class TrackerFilms(TrackerRows, AgeRatings):
         films: dict[str, dict[str, Any]] = {}
         for row in releases:
             tmdb = row["manual"] or titles.get(row["tkey"], "")
-            if not tmdb and row["tracker"] in IDENTIFIED_ONLY:
-                continue
             identifier = film_id(tmdb, row["tkey"], row["tracker"], row["infohash"])
             film = films.get(identifier)
             if film is None:

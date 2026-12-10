@@ -197,21 +197,6 @@ CREATE TABLE IF NOT EXISTS profile_history (
     tracker TEXT NOT NULL DEFAULT 'c411',
     PRIMARY KEY (tracker, account, day)
 );
--- tr4ker's seedtime payouts (/api/me/sw-rewards), one row each, kept for the credits estimate.
-CREATE TABLE IF NOT EXISTS tr4ker_payout (
-    account TEXT NOT NULL,
-    key TEXT NOT NULL,
-    paid_at REAL,
-    amount REAL NOT NULL,
-    seeders INTEGER,
-    size_bytes INTEGER,
-    seedtime_seconds INTEGER,
-    slug TEXT,
-    category TEXT,
-    multiplier REAL,
-    seen_at REAL NOT NULL,
-    PRIMARY KEY (account, key)
-);
 """
 
 
@@ -447,13 +432,6 @@ class Store:
                 self._db.execute(
                     "SELECT COUNT(*) FROM crossseed WHERE indexer_id=?", (indexer_id,)
                 ).fetchone()[0]
-            )
-
-    def rename_crossseed_indexer(self, old: str, new: str) -> None:
-        """An Indexer's records follow it to a new id (a Tracker adopting it), on every client."""
-        with self._lock, self._db:
-            self._db.execute(
-                "UPDATE OR REPLACE crossseed SET indexer_id=? WHERE indexer_id=?", (new, old)
             )
 
     def crossseed_known(self) -> set[tuple[str, str]]:
@@ -849,10 +827,15 @@ class Store:
             "profile_history",
         ):
             self._add_tracker(table)
+            # tr4ker is gone (ADR-0031): its Catalogue, crawl state and snapshots with it.
+            self._db.execute(f"DELETE FROM {table} WHERE tracker = 'tr4ker'")
+        self._db.execute("DROP TABLE IF EXISTS tr4ker_payout")
+        self._db.execute("DELETE FROM crossseed WHERE indexer_id = 'tr4ker'")
         if "tracker" not in {r[1] for r in self._db.execute("PRAGMA table_info(download_queue)")}:
             self._db.execute(
                 "ALTER TABLE download_queue ADD COLUMN tracker TEXT NOT NULL DEFAULT 'c411'"
             )
+        self._db.execute("DELETE FROM download_queue WHERE tracker = 'tr4ker'")
         self._db.execute("CREATE INDEX IF NOT EXISTS catalogue_by_size ON catalogue(size)")
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS catalogue_enriched_video ON catalogue(tracker,infohash)"
@@ -1717,55 +1700,6 @@ class Store:
                 "INSERT OR REPLACE INTO profile_history (tracker, account, day, payload)"
                 " VALUES (?, ?, ?, ?)",
                 (self.tracker, account, day, json.dumps(payload, allow_nan=False)),
-            )
-
-    def add_tr4ker_payouts(self, account: str, rows: list[dict]) -> int:
-        """Store payouts not seen before and return how many were new; replays are free."""
-        added = 0
-        with self._lock, self._db:
-            for row in rows:
-                cursor = self._db.execute(
-                    "INSERT OR IGNORE INTO tr4ker_payout (account, key, paid_at, amount, seeders,"
-                    " size_bytes, seedtime_seconds, slug, category, multiplier, seen_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        account,
-                        row["key"],
-                        row["paid_at"],
-                        row["amount"],
-                        row["seeders"],
-                        row["size_bytes"],
-                        row["seedtime_seconds"],
-                        row["slug"],
-                        row["category"],
-                        row["multiplier"],
-                        time.time(),
-                    ),
-                )
-                added += cursor.rowcount
-        return added
-
-    def tr4ker_payouts(self, account: str, limit: int = 200) -> list[dict]:
-        """Newest payouts first; undated ones by when they were first seen."""
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT key, paid_at, amount, seeders, size_bytes, seedtime_seconds, slug,"
-                " category, multiplier FROM tr4ker_payout WHERE account = ?"
-                " ORDER BY COALESCE(paid_at, seen_at) DESC, rowid DESC LIMIT ?",
-                (account, limit),
-            ).fetchall()
-        names = (
-            "key", "paid_at", "amount", "seeders", "size_bytes",
-            "seedtime_seconds", "slug", "category", "multiplier",
-        )  # fmt: skip
-        return [dict(zip(names, row, strict=True)) for row in rows]
-
-    def tr4ker_payout_count(self, account: str) -> int:
-        with self._lock:
-            return int(
-                self._db.execute(
-                    "SELECT COUNT(*) FROM tr4ker_payout WHERE account = ?", (account,)
-                ).fetchone()[0]
             )
 
     def profile_days(self, account: str) -> list[tuple[str, dict]]:
