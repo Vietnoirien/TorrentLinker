@@ -77,6 +77,39 @@ def test_storage_endpoint_checks_approver_and_groups_physical_devices(screen):
     assert browser.get(url, params={"client_id": "invalid"}).status_code == 422
 
 
+def test_only_approver_can_verify_a_configured_empty_destination(screen, monkeypatch):
+    app, browser, a, b, verified = screen
+    storage = app.state.request_storage
+    board = storage.snapshot("default")
+    selected = next(d for d in board["destinations"] if d["local_path"] == str(a))
+    verified.clear()
+    probes = []
+    original = Setup.folder
+
+    def folder(setup, body, *, probe):
+        if probe:
+            probes.append((body.local, body.client_path))
+            verified.add(body.local)
+        return original(setup, body, probe=False)
+
+    monkeypatch.setattr(Setup, "folder", folder)
+    url = "/api/requests/storage-options/verify"
+    body = {"client_id": "default", "destination_id": selected["id"]}
+    member(app, "guest", Permission.REQUEST)
+    sign_in(browser, "guest")
+    assert browser.post(url, json=body).status_code == 403
+    member(app, "approver", Permission.APPROVE)
+    sign_in(browser, "approver")
+    assert browser.post(url, json={**body, "destination_id": "/unconfigured"}).status_code == 422
+    assert not probes
+    assert browser.post(url, json=body).json() == {"verified": True}
+    assert browser.post(url, json=body).is_success
+    assert probes == [(str(a), "/remote/Films")]
+    assert not any(
+        d["verified"] for d in storage.snapshot()["destinations"] if d["local_path"] == str(b)
+    )
+
+
 def test_planned_copy_reserves_remaining_bytes_until_destination_is_verified(screen, monkeypatch):
     app, _, a, _, _ = screen
     storage = app.state.request_storage

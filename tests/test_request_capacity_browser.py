@@ -212,6 +212,16 @@ def test_comparison_updates_three_budgets_and_member_filter(tmp_path):
                     "0.000 GiB"
                 )
                 expect(panel).to_contain_text("Unavailable")
+
+                def verify_folder(client, destination):
+                    nonlocal verified
+                    assert (client, destination) == ("default", "movies")
+                    verified = True
+
+                app.state.request_storage.verify_destination = verify_folder
+                panel.get_by_role("button", name=f"Verify {movies}", exact=True).click()
+                expect(panel.get_by_role("button", name="Accept", exact=True)).to_be_enabled()
+                assert len(sent) == 2  # checking a folder never accepts the request
                 # A queued release also requested and selected occupies space once.
                 legend = page.evaluate("""() => {
                   const root = document.createElement('div');

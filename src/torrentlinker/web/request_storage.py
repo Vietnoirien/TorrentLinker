@@ -1,4 +1,4 @@
-"""Read-only destination capacity for the Demandes approval screen (#225)."""
+"""Destination capacity for the Demandes approval screen (#225)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 from torrentlinker.accounts import Permission
 from torrentlinker.disk_report import usage
@@ -71,12 +72,35 @@ def reservations(plans, disk_for):
     return reserved, rows, unresolved
 
 
+class DestinationCheck(BaseModel):
+    client_id: str
+    destination_id: str
+
+
 class RequestStorage:
     def __init__(self, setup, workspace):
         self.setup = setup
         self.workspace = workspace
         self.previous = {}
         self.lock = threading.Lock()
+
+    def verify_destination(self, client_id: str, destination_id: str) -> None:
+        if not destination_id:
+            raise ValueError("Choose a configured Download Folder.")
+        board = self.snapshot(client_id, destination_id=destination_id)
+        destination = next(d for d in board["destinations"] if d["id"] == destination_id)
+        if destination["verified"]:
+            return
+        answer = self.setup.for_client(board["client_id"]).folder(
+            FolderSetup(
+                local=destination["local_path"],
+                client_path=destination["client_path"],
+                purpose="download",
+            ),
+            probe=True,
+        )
+        if not answer.get("verification"):
+            raise ValueError("The Torrent Client could not verify this Download Folder.")
 
     def snapshot(self, client_id="", category=None, destination_id=""):
         settings = self.setup.settings
@@ -231,3 +255,12 @@ def request_storage_routes(app: FastAPI, setup, workspace):
             return storage.snapshot(client_id, category, destination_id)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
+
+    @app.post("/api/requests/storage-options/verify")
+    @needs(Permission.APPROVE)
+    def verify_destination(body: DestinationCheck):
+        try:
+            storage.verify_destination(body.client_id, body.destination_id)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        return {"verified": True}

@@ -171,5 +171,31 @@ function requestDestinationControl(show) {
   };
 
   if (s.destinations.length) controls.append(destination);
+  const unchecked = new Map();
+  for (const board of requestReview.storageByCategory?.values() || []) {
+    const d = board.destination;
+    if (d && !d.verified) unchecked.set(d.id, d);
+  }
+  for (const d of unchecked.values()) {
+    const client = requestReview.client;
+    const path = d.client_path || d.local_path;
+    const message = requestNode("small", say(
+      `The torrent client must verify ${path} before acceptance.`,
+      `Le client torrent doit vérifier ${path} avant l’acceptation.`
+    ));
+    const verify = requestButton(say(`Verify ${path}`, `Vérifier ${path}`), e => guard(async () => {
+      try {
+        await api("requests/storage-options/verify", {client_id: client, destination_id: d.id});
+      } catch (error) {
+        message.textContent = error.message;
+        return;
+      }
+      if (requestReview.client === client) {
+        requestReview.storageKey = "";
+        requestReview.updateImpact?.();
+      }
+    }, e.currentTarget));
+    controls.append(message, verify);
+  }
   detail.append(controls);
 }
