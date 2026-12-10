@@ -171,9 +171,25 @@ def test_a_download_finishing_in_sonarr_s_category_folder_queues_no_task(world: 
     assert tidy.tick("c", [done], roots) == ["queued"]  # the guard is gone with the source
 
 
-def test_an_instance_that_does_not_answer_guards_nothing(world: World):
+def test_a_source_that_stops_answering_keeps_its_last_known_folders(world: World):
+    category = world.root / "Downloads" / "tv-sonarr"
+    category.mkdir(parents=True)
+    torrent = Torrent("e" * 40, "x", category, {"x.mkv": 1}, category="tv-sonarr")
+    instance = Instance(["/data/Films"], category="tv-sonarr")
+    guard, connections = connect(world, "sonarr", instance, [torrent])
+    assert guard.owner(world.films) and guard.owner(category)
+    instance.answers = False  # an update restart, a network blip
+    assert guard.owner(world.films) and guard.owner(category)
+    again = ArrGuard(guard.setup, make_source=lambda url, key: instance, ttl=0)
+    assert again.owner(world.films) and again.owner(category)  # after an app restart too
+    connections.disconnect("sonarr")
+    assert again.owner(world.films) is None and again.owner(category) is None
+    assert json.loads((world.data / "arr-owned.json").read_text()) == {}
+
+
+def test_a_source_never_read_guards_nothing_and_logs_once(world: World, caplog):
     instance = Instance(["/data/Films"])
-    guard, _ = connect(world, "radarr", instance)
-    assert guard.owner(world.films) is not None
     instance.answers = False
-    assert guard.owner(world.films) is None
+    guard, _ = connect(world, "radarr", instance)
+    assert guard.owner(world.films) is None and guard.owner(world.films) is None
+    assert len([r for r in caplog.records if "does not answer" in r.message]) == 1

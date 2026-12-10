@@ -8,12 +8,15 @@ Owner overrides one action (ADR-0036 Ownership). Only what is proven is guarded:
 - a category folder that a Torrent Client shows holding a torrent of that category in a folder
   named like the category.
 
-A path nothing proves is not guarded, and an instance that does not answer guards nothing.
+A path nothing proves is not guarded. An instance that does not answer keeps its last known
+folders (kept in arr-owned.json beside the connection) until it is disconnected or taken over;
+one never read successfully guards nothing, and says so once in the log.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -23,6 +26,9 @@ from pathlib import Path, PurePosixPath
 from torrentlinker.arr_preview import rows, source_mapping
 from torrentlinker.arr_sources import ArrConnections, ArrSource
 from torrentlinker.paths import PathMapper
+from torrentlinker.web.security import atomic_private
+
+logger = logging.getLogger(__name__)
 
 
 class ArrGuard:
@@ -35,33 +41,60 @@ class ArrGuard:
     ):
         self.setup, self.connections = setup, ArrConnections(setup)
         self.make_source, self.ttl, self.clock = make_source, ttl, clock
+        self.path = self.connections.path.parent / "arr-owned.json"
         self._lock = threading.Lock()
         self._cache: tuple[str, float, list[tuple[str, Path]]] | None = None
+        self._warned: set[str] = set()
+
+    def _remembered(self) -> dict:
+        try:
+            return json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {}
 
     def folders(self) -> list[tuple[str, Path]]:
         """Every owned folder in this app's paths, with its owner's name."""
         state = self.connections.state()
-        if not state:
-            return []
         stamp = json.dumps(state, sort_keys=True)
         with self._lock:
             if self._cache and self._cache[0] == stamp and self.clock() - self._cache[1] < self.ttl:
                 return self._cache[2]
+            memory = self._remembered()
+            kept = {
+                a: m for a, m in memory.items() if a in state and m.get("url") == state[a]["url"]
+            }
+            if kept != memory:  # a disconnected source forgets its folders
+                if kept or memory:
+                    atomic_private(self.path, json.dumps(kept).encode())
+                memory = kept
         found: list[tuple[str, Path]] = []
+        changed = False
         for app, details in sorted(state.items()):
             name = details.get("instance_name") or app.title()
             label = app.title() if name.lower() == app else f"{app.title()} ({name})"
+            last = memory.get(app, {"url": details["url"], "roots": [], "categories": {}})
             try:
                 key = self.setup.secrets.get(ArrConnections._credential(app, details["url"]))
-                if key:
-                    found += [(label, p) for p in self._owned(details["url"], key)]
-            except Exception:  # noqa: BLE001 - an instance that does not answer owns nothing
-                continue
+                if not key:
+                    raise ValueError("no API key")
+                roots, categories = self._owned(details["url"], key, last["categories"])
+                last = {"url": details["url"], "roots": roots, "categories": categories}
+                memory[app], changed = last, True
+                self._warned.discard(app)
+            except Exception as error:  # noqa: BLE001 - an outage never ends the guard
+                if app not in memory and app not in self._warned:
+                    self._warned.add(app)
+                    logger.warning("%s does not answer and none of its folders is known: %s",
+                                   label, error)  # fmt: skip
+            found += [(label, Path(p)) for p in last["roots"]]
+            found += [(label, Path(p)) for paths in last["categories"].values() for p in paths]
         with self._lock:
+            if changed:
+                atomic_private(self.path, json.dumps(memory).encode())
             self._cache = (stamp, self.clock(), found)
         return found
 
-    def _owned(self, url: str, key: str) -> set[Path]:
+    def _owned(self, url: str, key: str, last: dict) -> tuple[list[str], dict[str, list[str]]]:
         source = self.make_source(url, key)
         candidates = [*self.setup.roots, *(f.path for f in self.setup.settings.library_folders)]
         owned: set[Path] = set()
@@ -80,10 +113,11 @@ class ArrGuard:
                     found := source_mapping(PurePosixPath(value), candidates)
                 ):
                     owned.add(found)
-        return owned | self._category_folders(categories)
+        return sorted(map(str, owned)), self._category_folders(categories, last)
 
-    def _category_folders(self, categories: set[str]) -> set[Path]:
-        folders: set[Path] = set()
+    def _category_folders(self, categories: set[str], last: dict) -> dict[str, list[str]]:
+        """Per Torrent Client; one that does not answer keeps its last known folders."""
+        folders: dict[str, list[str]] = {}
         if not categories:
             return folders
         for profile in self.setup.settings.client_profiles:
@@ -91,12 +125,16 @@ class ArrGuard:
                 scope = self.setup.for_client(profile.id)
                 mapper = PathMapper(scope.settings.path_mappings)
                 torrents = scope.client().torrents(with_files=False)
-            except Exception:  # noqa: BLE001 - this client does not answer: nothing proven
+            except Exception:  # noqa: BLE001 - this client does not answer
+                if profile.id in last:
+                    folders[profile.id] = last[profile.id]
                 continue
+            found = set()
             for torrent in torrents:
                 local = Path(mapper.to_local(str(torrent.save_path)))
                 if torrent.category in categories and local.name == torrent.category:
-                    folders.add(Path(os.path.realpath(local)))
+                    found.add(str(Path(os.path.realpath(local))))
+            folders[profile.id] = sorted(found)
         return folders
 
     def owner(self, path: Path) -> str | None:
