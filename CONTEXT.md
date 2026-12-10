@@ -29,7 +29,7 @@ _Avoid_: Junk, extra
 ### Reconciliation
 
 **Seeded Item**:
-A Local Item whose files are already content of an Indexer torrent in the Torrent Client. A torrent of another tracker does not count: its files can still be cross-seeded.
+A Local Item whose files are already content of an Indexer torrent in the Torrent Client, at the torrent's own path or through a hard link (the same file under another name, as Sonarr and Radarr leave in a library, ADR-0035). A torrent of another tracker does not count: its files can still be cross-seeded.
 
 **Partially Seeded Item**:
 A Local Item of which some files, but not all, are content of Indexer torrents in the Torrent Client; not searched unless the user forces it.
@@ -39,11 +39,11 @@ A Local Item that no Indexer torrent in the Torrent Client covers, even if a tor
 _Avoid_: Missing, unseeded
 
 **Tracker**:
-A site TorrentLinker fully supports, with an account, a native API, Upload rules and an economy: c411 and tr4ker (ADR-0025). Each owns one Indexer; discovery screens merge both, account screens pick one.
+A site TorrentLinker fully supports, with an account, a native API, Upload rules and an economy: c411 only, since tr4ker became an ordinary Indexer (ADR-0031). It owns one Indexer.
 _Avoid_: Site, provider, Indexer (when the whole site is meant)
 
 **Indexer**:
-A Torznab endpoint (URL + API key) where Candidates are searched, added by hand or imported from Prowlarr or Jackett; each Tracker owns one.
+A Torznab endpoint (URL + API key) where Candidates and releases are searched, added by hand or imported from Prowlarr or Jackett; the Tracker owns one. Search, RSS, follows, Requests and the download queue use every Indexer (ADR-0032).
 _Avoid_: Tracker (when meaning the search API), site
 
 **Candidate**:
@@ -100,13 +100,13 @@ The choices c411 asks for beyond the category (language, genre, format…), list
 _Avoid_: Tags, metadata
 
 **Local Draft**:
-An editable Upload snapshot saved in TorrentLinker for review, scoped to one named Torrent Client, with one or more target Trackers (ADR-0026). It contains the shared file snapshot and, per target, the form and category checks. Saving it does not create a torrent or contact a Tracker. Each edit creates a new revision; one approval covers the revision and its targets, and each target keeps its own send state.
+An editable Upload snapshot saved in TorrentLinker for review, scoped to one named Torrent Client, for c411. It contains the file snapshot and the form and category checks. Saving it does not create a torrent or contact the Tracker. Each edit creates a new revision; one approval covers the revision.
 
 **Local Draft Queue**:
 The persistent collection of Local Drafts. Users review them here before explicitly sending a saved revision to c411. Automated Upload tasks stop here; an agent's send request always needs owner approval. Editing invalidates older send approvals. An uncertain send requires checking c411 before allowing another attempt.
 
 **Draft**:
-An Upload saved on c411 but not yet published; the user reviews and publishes it there. tr4ker has none: its target publishes after a preflight.
+An Upload saved on c411 but not yet published; the user reviews and publishes it there.
 
 **Refusal**:
 A c411 rule a program can check (archives, formats, no file…): while an Orphan breaks one, its Draft cannot be sent to c411. A Local Draft can still be saved for correction.
@@ -151,7 +151,7 @@ The c411 role a user picks, which decides how Zen is paid; Tanker and Swarm Keep
 
 **Catalogue**:
 The locally stored list of torrents available on a Tracker, kept apart per Tracker, with size, seeders and category, that a Plan chooses from.
-For c411, the Catalogue bundled with the app (or, in a build without one, the public Zen Lab snapshot) supplies older entries, and direct c411 metadata takes precedence. For tr4ker, it is crawled from `/api/torznab/all`, which includes torrents without seeders; no snapshot ships. A snapshot or paging limit does not establish complete tracker coverage.
+The Catalogue bundled with the app (or, in a build without one, the public Zen Lab snapshot) supplies older entries, and direct c411 metadata takes precedence. A snapshot or paging limit does not establish complete tracker coverage. Other Indexers have no Catalogue: they are searched live.
 _Avoid_: Database, index
 
 **Plan**:
@@ -161,10 +161,6 @@ _Avoid_: Portfolio, selection
 **Download Folder**:
 Where a Plan's torrents are downloaded, set per Indexer category or subcategory (falling back to the category's, then a default); it may lie inside a Library Folder.
 _Avoid_: Save path (qBittorrent's term), download location (Deluge's), destination
-
-**Credits**:
-tr4ker's reward for seeding, spent in its shop on upload volume; its rules are unpublished, so any figure is an estimate from the user's own payouts (ADR-0027), never a Zen Estimate.
-_Avoid_: Zen (c411's), bonus, points
 
 ### Sharing
 
@@ -189,12 +185,8 @@ A browser an account holder marked as shared when signing in, named ("Télé du 
 _Avoid_: Device (a browser is all the server can tell apart), TV
 
 **Request**:
-A Member's ask for a Tracker Film, waiting for an Approver who picks the release; once accepted it is sent to the Torrent Client at once. Members asking for the same film while it is pending share one Request, charged an equal share of the smaller of the quoted and the chosen size. An Owner's own Request names its release.
-_Avoid_: Proposal (an agent's), order, download request
-
-**Wish**:
-A Request for a title the tracker does not have, or the Member cannot find; the Approver finds the Tracker Film, then picks the release.
-_Avoid_: Free-text request, suggestion
+A Member's ask for a TMDb film, or a TMDb series and its seasons, waiting for an Approver who picks the release from c411's Catalogue and a live search of every Indexer; once accepted it is sent to the Torrent Client at once. A title no Indexer holds yet is still a Request (ADR-0033). Members asking for the same film while it is pending share one Request, charged an equal share of the smaller of the quoted and the chosen size. An Owner's own Request names its release.
+_Avoid_: Proposal (an agent's), order, download request, Wish (merged into Request)
 
 **Tracker Film**:
 A Film with at least one seeded release on a Tracker, identified by its TMDb id when known and otherwise by its title and year; it carries a poster, synopsis, genres and Age Rating, and its releases, which Members never see. A Member never sees one already in the Library.
@@ -208,7 +200,7 @@ _Avoid_: Show, tracker release (one torrent)
 A Member's Request for one season of a Tracker Series, never for an episode and never for a season the Trackers hold only as episodes. Asking for several seasons makes one per season; Members asking for the same season share it, and it is charged as a Tracker Film is. The Approver chooses among the season's packs and Intégrales; the Intégrale is pre-selected only when it covers the asked seasons, scores better than their packs and those seasons make up at least half of it.
 
 **Suivre la série**:
-A Member's option, when asking for a series still airing: each new complete season pack on a Tracker creates a pending Season Request for the Approver and a notice for the Member. Never an automatic download; the Member can stop following.
+A Member's Follow of a series still airing, offered when asking for it (ADR-0034). Approved once by an Approver; each new season pack, or each episode if the Member chose episodes, then downloads on its own, charged its real size and split between the Members following it. Over quota, it waits for the Approver; the Member can stop following.
 
 **Season Pack**:
 A release of one whole season of a Tracker Series, such as `S01`.
@@ -218,7 +210,7 @@ A release of every season of a Tracker Series, or of several seasons (`INTEGRALE
 _Avoid_: Box set, collection
 
 **Household Ask**:
-A Viewer's ask to its account holder for a Tracker Film, allowed per Viewer by the holder; the holder accepts it into a Request of their own, or refuses it. A Viewer still never makes a Request.
+A Viewer's ask to its account holder for a film, allowed per Viewer by the holder; the holder accepts it into a Request of their own, or refuses it. A Viewer still never makes a Request.
 _Avoid_: Viewer Request
 
 **Approver**:
@@ -263,6 +255,28 @@ The Owner's option on a film of "Meilleures versions sur le tracker": the better
 
 **Fin du partage**:
 The rule that lets a replaced release that still seeds finish its share first: a time and/or a ratio, either one or both. Meanwhile the old release is hidden from Médias and Torrents marks it "en fin de partage"; when the rule is met it is removed and its files are trashed.
+
+### Import and follows
+
+**Follow**:
+A standing wish for a title (film, series and its seasons, artist or album, book or author, adult title, comic series) that keeps looking for releases on every Indexer, and upgrades them until a cutoff when its Switch says so (ADR-0034). The Owner's follows may download on their own; a Member's follow is Suivre la série.
+_Avoid_: Monitor, watchlist, subscription (an RSS rule)
+
+**Switch**:
+An option on an existing feature that makes it behave like Sonarr, Radarr or the apps around them: Download automatically, Episodes as they air, Upgrade automatically, Try another release, Each title keeps its library, Trust release names, Link into the library, Keep my naming, Unpack on completion, Cross-seed on completion. Off by default; an Import ticks them for a migrating user.
+_Avoid_: Mode, compatibility setting
+
+**Source**:
+An app the Owner connects to import from (Sonarr, Radarr, Whisparr, Lidarr, Readarr, Seerr, Ombi, Mylar3, Kapowarr), read only, with its own path mappings proven on one real file per root (ADR-0036).
+_Avoid_: Arr, legacy app, Indexer (a search endpoint)
+
+**Import**:
+One run that reads a Source and writes TorrentLinker records, follows and Switches, counted as imported, skipped, conflicted or unsupported; repeatable, resumable and rolled back by its run id.
+_Avoid_: Migration (the whole move), sync
+
+**Ownership**:
+Which of a Source or TorrentLinker acts on a title and its folders. Until takeover (the Source stops answering, or the Owner lets the app disable its download clients), Ranger, Auto, Replace and Fichiers refuse what a Source owns.
+_Avoid_: Lock, claim
 
 ### Community Site
 

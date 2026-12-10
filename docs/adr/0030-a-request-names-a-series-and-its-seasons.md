@@ -22,3 +22,5 @@ The existing **Séries** Member Permission gates the series catalogue (anime ser
 
 - **Requests per episode**: rejected; a Member asks for what they want to watch, and the Approver, not the Member, picks the files.
 - **Automatic download of followed seasons**: rejected; a season is large, and the Approver's quota and choice still apply.
+
+Amended by ADR-0033 (a Request names a TMDb series) and ADR-0034 (follows may download automatically and take single episodes).

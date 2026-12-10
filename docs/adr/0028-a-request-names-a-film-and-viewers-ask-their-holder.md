@@ -19,3 +19,5 @@ This amends ADR-0022, which said a Viewer never makes a Request. A Viewer still 
 ## Consequences
 
 `requests` gains the film key, the quoted size and the chosen size; existing Requests keep working and get their film where their release is in the index, and Wishes stay as they are. The Médias row "Disponible sur le tracker" becomes "Sur le tracker", drawn from the same index as the grid, so it no longer clashes with the "Disponible" badge of the Library.
+
+Amended by ADR-0032 (Indexers are no longer search-only) and ADR-0033 (a Request names a TMDb title; Wishes merge into Requests).

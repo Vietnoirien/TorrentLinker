@@ -48,3 +48,5 @@ This amends ADR-0004. The app may move, rename and trash files and create folder
 - Each client adapter gains move and rename calls, and the client protocol gains `move_storage`.
 - A new journal table holds operations and their undo, and trash entries remember their original path, who trashed them and when.
 - The glossary gains Corbeille, Tâche and the "Gérer les fichiers" Permission.
+
+Amended by ADR-0035: Link into the library is an option, with hardlinks on the same disk and moves across disks.

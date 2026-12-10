@@ -19,3 +19,5 @@ tr4ker's upload rules (docs/research/tr4ker-integration.md, wiki `regles-*`) con
 ## Consequences
 
 This amends ADR-0011 for tr4ker only. Publishing directly on c411 stays deferred there. The Local Draft schema, its review views and the agent `upload-send` action become per-target. The tr4ker publish test is a human step on an item the Owner designates.
+
+Superseded by ADR-0031: tr4ker is no longer a Tracker, so Local Drafts target c411 alone.

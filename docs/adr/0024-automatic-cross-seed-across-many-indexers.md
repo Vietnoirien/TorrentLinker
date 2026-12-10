@@ -19,3 +19,5 @@ This extends ADR-0001: still our own engine and cross-seed's borrowed matching r
 ## Consequences
 
 Settings move from one Indexer to a list, with secrets per Indexer and a migration that keeps c411 as the first. Searches run on download completion and over the whole library, so a backlog of searches is queued and paced per Indexer. "Cross-seed" leaves the glossary's Avoid list.
+
+Amended by ADR-0032: Indexers are no longer search-only.

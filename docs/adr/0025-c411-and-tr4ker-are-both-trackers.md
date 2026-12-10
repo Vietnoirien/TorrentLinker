@@ -29,3 +29,5 @@ Live checks that act on an account (a download that enters history, a publicatio
 ## Consequences
 
 `Settings.indexer`, `indexer_for` and every feature bound to the primary Indexer take a Tracker. The companion's manifest, background tab handling, pairing and Profile checks stop assuming `https://c411.org`. Store tables gain a Tracker column and a migration. The glossary gains Tracker, and the c411-only terms (Owner, Upload Category, Draft, Catalogue, Zen) say which Tracker they belong to.
+
+Superseded by ADR-0031: tr4ker is no longer a Tracker; c411 is the only one.

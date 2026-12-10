@@ -12,3 +12,5 @@ The Profile shows tr4ker's balance, ratio (raw and bonus counters kept apart), s
 ## Consequences
 
 Zen terms stay c411's. tr4ker gets its own Credits terms. The payout log reading is unverified, because the research account's log was empty, so the issue needs a real non-empty response before the model ships.
+
+Superseded by ADR-0031: tr4ker is no longer a Tracker and its Credits are no longer estimated.
