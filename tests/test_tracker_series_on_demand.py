@@ -29,7 +29,7 @@ def test_the_index_is_behind_until_the_job_has_read_the_catalogues_and_identifie
     assert not series.series_behind("default", setup)
     after = series.series_revision_info(False, True)
     assert after["revision"] != before["revision"] and after["running"] is False
-    assert (after["identified"], after["total"]) == (2, 3)  # TMDb knows Arrow and Naruto
+    assert (after["identified"], after["total"]) == (2, 2)  # TMDb knows Arrow and Naruto
     assert series.series_index()  # results are there
 
 

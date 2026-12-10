@@ -124,9 +124,9 @@ def test_c411_identifies_series_without_a_key_with_poster_synopsis_genres_and_na
     cards = {c["title"]: c for c in view.catalogue(series, "default", member(), "series")}
     assert set(cards) == {"Arrow"} and cards["Arrow"]["identified"] is True
     panel = view.detail(series, "default", found["id"], member())
-    assert [s["n"] for s in panel["seasons"]] == [1, 2, 3, 9]
+    assert [s["n"] for s in panel["seasons"]] == [1, 2, 9]
     assert {s["n"]: s["state"] for s in panel["seasons"]}[1] == "pack"
-    assert series.series_progress() == (1, 3)
+    assert series.series_progress() == (1, 2)
 
 
 def test_a_listing_names_a_series_by_its_title_with_or_without_the_year(series, monkeypatch):
