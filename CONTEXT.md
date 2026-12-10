@@ -39,7 +39,7 @@ A Local Item that no Indexer torrent in the Torrent Client covers, even if a tor
 _Avoid_: Missing, unseeded
 
 **Tracker**:
-A site TorrentLinker fully supports, with an account, a native API, Upload rules and an economy: c411 only, since tr4ker became an ordinary Indexer (ADR-0031). It owns one Indexer.
+A site TorrentLinker fully supports, with an account, a native API, Upload rules and an economy: c411 only, since tr4ker was removed (ADR-0031). It owns one Indexer.
 _Avoid_: Site, provider, Indexer (when the whole site is meant)
 
 **Indexer**:

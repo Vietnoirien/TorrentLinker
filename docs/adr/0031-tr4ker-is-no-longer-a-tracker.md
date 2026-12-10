@@ -2,14 +2,14 @@
 
 ADR-0025 made tr4ker a second Tracker beside c411, with an account, a Catalogue crawl, a passkey RSS feed, Upload publishing (ADR-0026) and a Credits estimate (ADR-0027). On 2026-12-10 the Owner said tr4ker is dead and that new features replace it (#275).
 
-c411 is now the only Tracker. tr4ker's account, Catalogue crawl, passkey RSS feed, Credits estimate, Upload target and multi-target Drafts are removed. If tr4ker's Torznab endpoint still answers, it stays an ordinary Indexer, searched and used for Cross-seed like any other (ADR-0024, ADR-0032), so existing Cross-seeds keep working.
+c411 is now the only Tracker. tr4ker is dead (Owner, 2026-12-10, confirmed on the preview): its account, Catalogue crawl, passkey RSS feed, Credits estimate, Upload target, multi-target Drafts and its Indexer are all removed. Torrents already in the Torrent Client, Cross-seeds included, stay there; the app no longer searches or contacts tr4ker.
 
-On upgrade, nothing breaks: a tr4ker account in settings becomes an ordinary Indexer with the same key, tr4ker Catalogue rows and payout logs are dropped, and a Local Draft that targets both Trackers keeps its c411 target and revision. The Tracker namespace in the store stays; it simply holds c411 alone.
+On upgrade, nothing breaks: the tr4ker account, Indexer and key are removed from settings and the keyring, tr4ker Catalogue rows and payout logs are dropped, and a Local Draft that targets both Trackers keeps its c411 target and revision. The Tracker namespace in the store stays; it simply holds c411 alone.
 
 ## Considered Options
 
 - **Hide tr4ker in the interface and keep the code**: rejected; dead code paths still cost tests, migrations and agent tools.
-- **Remove every trace, including its Indexer**: rejected; its Torznab endpoint may still serve searches and existing Cross-seeds.
+- **Keep its Torznab endpoint as an ordinary Indexer**: rejected; the tracker is dead.
 
 ## Consequences
 
