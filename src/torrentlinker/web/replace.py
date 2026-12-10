@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from torrentlinker.file_storage import StorageError
 from torrentlinker.library_replace import FinRule, Placement, Replacements, placement
 
 
@@ -28,6 +29,7 @@ class Replacement(BaseModel):
     wait: bool = False
     rule: Rule = Rule()
     client_id: str = ""
+    override: bool = False  # once, for old files in a folder a connected Sonarr or Radarr manages
 
 
 class Place(BaseModel):
@@ -69,7 +71,10 @@ def replace_routes(app: FastAPI, replacements: Replacements, client_for) -> None
                 wait=body.wait,
                 rule=FinRule.parse(body.rule.model_dump()),
                 actor=actor.viewer or actor.account,
+                override=body.override,
             )
+        except StorageError as error:
+            raise HTTPException(409, str(error)) from error
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         return {"id": run}

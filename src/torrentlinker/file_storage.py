@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,8 @@ class FileStorage:
         self.roots = tuple(p.resolve() for p in roots)
         self.now = now
         self.mutations = threading.RLock()
+        # Who manages a folder (a connected Sonarr or Radarr, #241): the refusal, else None.
+        self.owner_of: Callable[[Path], str | None] = lambda path: None
         self._settings = directory / "files-settings.json"
         self._lock = threading.RLock()
         self._db = concurrent(sqlite3.connect(directory / "files.sqlite", check_same_thread=False))
@@ -262,6 +265,15 @@ class FileStorage:
             if disk.id == device:
                 return disk
         raise StorageError("This path is on no known disk.")
+
+    def refuse_owned(self, *paths: Path | str, override: bool = False) -> None:
+        """Refuse a path another app manages, naming it, unless the Owner overrides this one
+        action."""
+        if override:
+            return
+        for path in paths:
+            if path and (why := self.owner_of(Path(path))):
+                raise StorageError(why)
 
     def under_roots(self, path: Path) -> Path:
         """The storage root holding `path`; refuses anything outside, and symbolic links."""

@@ -131,8 +131,13 @@ class Replacements:
         actor: str,
         where: Placement | None = None,
         old_items: list[str] | None = None,
+        override: bool = False,
     ) -> str:
-        """Record a better release being downloaded; `wait` only counts with `replace`."""
+        """Record a better release being downloaded; `wait` only counts with `replace`.
+        Old files in a folder a connected Sonarr or Radarr manages are refused, Fin du partage
+        included, unless the Owner overrides this one run (#241)."""
+        if replace:
+            self.storage.refuse_owned(*old_paths, override=override)
         identifier = uuid.uuid4().hex[:12]
         with self._lock, self._db:
             self._db.execute(

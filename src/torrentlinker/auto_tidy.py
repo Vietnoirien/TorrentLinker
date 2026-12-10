@@ -31,10 +31,12 @@ class AutoTidy:
         directory: Path,
         enqueue: Callable[[str, str, list[dict[str, Any]]], Any],
         release_media: Callable[[str, str], dict] = lambda client, key: {},
+        owner_of: Callable[[Path], str | None] = lambda path: None,
     ):
         """`enqueue(label, actor, rows)` queues a batch of {top, prov, kind, title}."""
         self.enqueue = enqueue
         self.release_media = release_media
+        self.owner_of = owner_of  # who manages a folder (a connected Sonarr or Radarr)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(directory / "auto-tidy.sqlite", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -91,6 +93,8 @@ class AutoTidy:
                 continue
             if refusal(torrent):
                 continue  # under Reseed Verification or a Link Folder: never moved
+            if self.owner_of(where):
+                continue  # managed by another app: left alone, looked at again next minute
             if not torrent.files and files is not None:
                 try:
                     torrent = replace(torrent, files=files(torrent.hash))

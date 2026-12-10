@@ -37,6 +37,7 @@ class Auto(BaseModel):
 
 class Paths(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=50)
+    override: bool = False  # Ranger once in a folder a connected Sonarr or Radarr manages
 
 
 class Review(BaseModel):
@@ -138,5 +139,13 @@ def organisation_routes(
         if not rows:
             raise HTTPException(409, "There is nothing to range in this selection.")
         names = ", ".join(Path(p).name for p in body.paths)
-        job = queue.enqueue(f"Ranger {len(rows)} ({names})", actor.viewer or actor.account, rows)
+        try:
+            job = queue.enqueue(
+                f"Ranger {len(rows)} ({names})",
+                actor.viewer or actor.account,
+                rows,
+                override=body.override,
+            )
+        except StorageError as error:
+            raise refuse(error) from error
         return {"job": job, "queued": len(rows)}

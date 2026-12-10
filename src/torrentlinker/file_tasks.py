@@ -139,6 +139,7 @@ class Tasks:
         label: str = "",
         on_item: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
         on_done: Callable[[dict[str, Any]], None] | None = None,
+        override: bool = False,
     ) -> dict[str, Any]:
         """`items`: `{"from": path, "to": path}` (the destination folder for move and copy, the
         new full path for rename); trash and mkdir take `from` only. "ranger" takes the item's
@@ -154,6 +155,12 @@ class Tasks:
             raise StorageError("Unknown operation.")
         if conflict not in CONFLICTS:
             raise StorageError("Unknown conflict choice.")
+        if kind != "ranger":  # Ranger's queue checks its own items (#241)
+            for i in items:
+                # A folder another app manages is left alone unless the Owner overrides
+                # this one action; copying out of it changes nothing there.
+                paths = (i.get("to", ""),) if kind == "copy" else (i["from"], i.get("to", ""))
+                self.storage.refuse_owned(*paths, override=override)
         identifier = uuid.uuid4().hex[:12]
         task = {
             "id": identifier, "kind": kind, "actor": actor, "state": "queued",

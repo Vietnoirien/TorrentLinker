@@ -19,6 +19,7 @@ from torrentlinker.web.permissions import needs
 
 class TrashPath(BaseModel):
     path: str = Field(max_length=4096)
+    override: bool = False  # this one action, in a folder a connected Sonarr or Radarr manages
 
 
 class Emptying(BaseModel):
@@ -39,6 +40,7 @@ class Operation(BaseModel):
     kind: str = Field(pattern="^(move|copy|rename|mkdir|trash)$")
     items: list[dict[str, str]] = Field(min_length=1, max_length=500)
     conflict: str = Field(default="skip", pattern="^(skip|replace|rename|keep-one)$")
+    override: bool = False  # this one action, in a folder a connected Sonarr or Radarr manages
 
 
 class Rebalancing(BaseModel):
@@ -121,6 +123,7 @@ def file_routes(
         try:
             if not within(request.state.actor)(Path(body.path)):
                 raise StorageError("You may only trash files in your granted folders.")
+            storage.refuse_owned(body.path, override=body.override)
             with storage.mutations:
                 if seeds(Path(body.path)):
                     raise StorageError("Use an Explorer trash task for files used by a torrent.")
@@ -196,7 +199,7 @@ def file_routes(
         try:
             return tasks.submit(
                 body.kind, body.items, who(request), body.conflict,
-                allowed=within(request.state.actor),
+                allowed=within(request.state.actor), override=body.override,
             )  # fmt: skip
         except StorageError as error:
             raise refuse(error) from error

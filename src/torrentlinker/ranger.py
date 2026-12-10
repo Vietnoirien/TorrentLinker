@@ -1862,6 +1862,8 @@ class Board:
                            "no-library": "Aucune bibliothèque organisée pour ce type."}  # fmt: skip
                 return {"error": reasons.get(found["why"], "Pas de bibliothèque.")}
             library = found["lib"]["path"]
+        if not entry.get("override") and (why := self.storage.owner_of(Path(library))):
+            return {"error": why}  # never into the library another app manages
         plan = self.plan_item(item, library)
         if plan.get("skip"):
             return plan
@@ -1933,6 +1935,7 @@ class RangerQueue:
         self, directory: Path, board: Board, tasks: Callable[[], Any], now=time.time
     ) -> None:
         self.board, self.tasks, self.now = board, tasks, now
+        self._overridden: set[str] = set()  # batches the Owner let into a managed folder
         self._lock = threading.RLock()
         self._db = sqlite3.connect(directory / "ranger.sqlite", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -1966,9 +1969,22 @@ class RangerQueue:
             if Path(top).parent != Path(dest)
         }
 
-    def enqueue(self, label: str, actor: str, rows: list[dict[str, Any]]) -> str:
-        """Keep a batch, then run it as one Tâche. `rows`: {top, prov, kind, title}."""
+    def enqueue(
+        self, label: str, actor: str, rows: list[dict[str, Any]], override: bool = False
+    ) -> str:
+        """Keep a batch, then run it as one Tâche. `rows`: {top, prov, kind, title}. An item in
+        a folder a connected Sonarr or Radarr manages is refused, naming it, unless the Owner
+        overrides this batch; Auto and the backlog leave it alone and queue nothing (#241)."""
+        storage = self.board.storage
+        if actor in (AUTO_ACTOR, BACKLOG_ACTOR):
+            rows = [r for r in rows if not storage.owner_of(Path(r["top"]))]
+            if not rows:
+                return ""
+        else:
+            storage.refuse_owned(*(r["top"] for r in rows), override=override)
         identifier = uuid.uuid4().hex[:12]
+        if override:
+            self._overridden.add(identifier)
         with self._lock, self._db:
             if actor in (AUTO_ACTOR, BACKLOG_ACTOR):
                 active = {
@@ -2119,8 +2135,8 @@ class RangerQueue:
                         continue
                 # A library scan can overlap a move. Its snapshot may still name the
                 # former source after the stale queue row was retired.
-                if not path.exists():
-                    continue
+                if not path.exists() or self.board.storage.owner_of(path):
+                    continue  # gone, or a folder another app manages (#241)
                 if not item.recognised or any(
                     path.is_relative_to(other) or other.is_relative_to(path) for other in busy
                 ):
@@ -2219,6 +2235,7 @@ class RangerQueue:
             {"from": r["top"], "to": "", "job": identifier, "seq": r["seq"], "prov": r["prov"],
              "kind": r["kind"], "title": r["title"],
              "automatic_backlog": job["actor"] == BACKLOG_ACTOR,
+             "override": identifier in self._overridden,
              **({"plan": json.loads(r["plan"])} if r["plan"] else {})}
             for r in rows
         ]  # fmt: skip

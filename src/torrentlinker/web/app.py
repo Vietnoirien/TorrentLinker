@@ -813,7 +813,15 @@ def create_app(
             read_again(client_id)
 
     app.state.file_tasks.refresh = read_clients
-    auto_tidy = AutoTidy(directory, ranger.enqueue, release_media=release_media)
+    from torrentlinker.arr_guard import ArrGuard
+
+    file_storage.owner_of = ArrGuard(service).owner
+    auto_tidy = AutoTidy(
+        directory,
+        ranger.enqueue,
+        release_media=release_media,
+        owner_of=lambda path: file_storage.owner_of(path),
+    )
     organisation_routes(app, file_storage, board, ranger)
     ranger.resume()
     replacements.on_complete = replaced
