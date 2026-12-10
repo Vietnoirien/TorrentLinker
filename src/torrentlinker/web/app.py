@@ -785,6 +785,7 @@ def create_app(
         ranger.enqueue,
         release_media=release_media,
         owner_of=lambda path: file_storage.owner_of(path),
+        kept_library=agent_service.feed_control.follows.kept_library,
     )
     organisation_routes(app, file_storage, board, ranger)
     ranger.resume()

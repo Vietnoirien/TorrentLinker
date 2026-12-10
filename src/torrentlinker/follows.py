@@ -30,7 +30,9 @@ SEARCH_EVERY = 6 * 3600  # a follow's live search is repeated this often at most
 SEARCHES_PER_TICK = 3  # follows searched live by one tick; each Indexer paces its own reads
 LIBRARY_HELD = 60.0  # seconds the library's film keys are kept
 MAX_CANDIDATES = 40
-DEFAULTS = {"auto": False, "daily_gb": 50, "daily_torrents": 10, "reserve_gb": 10}
+DEFAULTS = {
+    "auto": False, "daily_gb": 50, "daily_torrents": 10, "reserve_gb": 10, "keep_library": False,
+}  # fmt: skip
 GB = 1024**3
 FILM_CATEGORY = 2000
 
@@ -73,6 +75,8 @@ class Follows:
                 CREATE TABLE IF NOT EXISTS follow_rejected (
                     follow TEXT, infohash TEXT, PRIMARY KEY(follow, infohash));
                 CREATE TABLE IF NOT EXISTS follow_setting (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS title_library (
+                    kind TEXT, tmdb TEXT, library TEXT, PRIMARY KEY(kind, tmdb));
                 CREATE TABLE IF NOT EXISTS follow_poster (path TEXT PRIMARY KEY, asset TEXT);
                 """
             )
@@ -89,8 +93,9 @@ class Follows:
 
     def set_settings(self, body: dict[str, Any]) -> dict[str, Any]:
         wanted = {k: body[k] for k in DEFAULTS if k in body}
-        if "auto" in wanted:
-            wanted["auto"] = bool(wanted["auto"])
+        for key in ("auto", "keep_library"):
+            if key in wanted:
+                wanted[key] = bool(wanted[key])
         for key in ("daily_gb", "daily_torrents", "reserve_gb"):
             if key in wanted:
                 value = wanted[key]
@@ -105,6 +110,48 @@ class Follows:
                     "INSERT OR REPLACE INTO follow_setting VALUES (?,?)", (key, json.dumps(value))
                 )
         return self.settings()
+
+    # -- Each title keeps its library (#247) -------------------------------------------------
+
+    def remember_library(self, kind: str, tmdb: str, library: str) -> None:
+        """Remember the library of a title (`kind` is "film" or "series"); Auto forgets it."""
+        with self.lock, self.db:
+            if library and library != "auto":
+                self.db.execute(
+                    "INSERT OR REPLACE INTO title_library VALUES (?,?,?)", (kind, tmdb, library)
+                )
+            else:
+                self.db.execute("DELETE FROM title_library WHERE kind=? AND tmdb=?", (kind, tmdb))
+
+    def kept_library(self, infohash: str, media: dict[str, Any]) -> str:
+        """The library a completed release goes to: its title's remembered one, when the switch
+        is on. The title is the follow that sent this infohash, else the TMDb id Auto already
+        knows for the release; never a guess from its name."""
+        if not self.settings()["keep_library"]:
+            return ""
+        key = infohash.lower()
+        title: tuple[str, str] | None = None
+        with self.lock:
+            sent = self.db.execute("SELECT tmdb, sent FROM follow WHERE sent != ''").fetchall()
+        for row in sent:
+            try:
+                if str(json.loads(row["sent"]).get("hash") or "").lower() == key:
+                    title = ("film", row["tmdb"])
+                    break
+            except (ValueError, AttributeError):
+                continue
+        if title is None:
+            kind = {"movie": "film", "tv": "series"}.get(str(media.get("tmdbType") or ""))
+            tmdb = str(media.get("tmdbId") or "")
+            if kind and tmdb:
+                title = (kind, tmdb)
+        if title is None:
+            return ""
+        with self.lock:
+            found = self.db.execute(
+                "SELECT library FROM title_library WHERE kind=? AND tmdb=?", title
+            ).fetchone()
+        return str(found["library"]) if found else ""
 
     # -- Options -----------------------------------------------------------------------------
 
@@ -424,6 +471,7 @@ class Follows:
                 f"INSERT INTO follow ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
                 list(row.values()),
             )
+        self.remember_library("film", tmdb, row["library"])
         self.refresh(row["id"])
         return self.follow(row["id"])
 
@@ -436,6 +484,8 @@ class Follows:
                     f"UPDATE follow SET {','.join(f'{k}=?' for k in fields)} WHERE id=?",
                     [*fields.values(), identifier],
                 )
+            if "library" in fields:
+                self.remember_library("film", row["tmdb"], fields["library"])
             self.refresh(identifier)
         return self.follow(identifier)
 

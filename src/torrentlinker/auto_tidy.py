@@ -32,11 +32,14 @@ class AutoTidy:
         enqueue: Callable[[str, str, list[dict[str, Any]]], Any],
         release_media: Callable[[str, str], dict] = lambda client, key: {},
         owner_of: Callable[[Path], str | None] = lambda path: None,
+        kept_library: Callable[[str, dict], str] | None = None,
     ):
         """`enqueue(label, actor, rows)` queues a batch of {top, prov, kind, title}."""
         self.enqueue = enqueue
         self.release_media = release_media
         self.owner_of = owner_of  # who manages a folder (a connected Sonarr or Radarr)
+        # `kept_library(infohash, media)`: the library a followed title keeps, or "" (#247).
+        self.kept_library = kept_library
         self._lock = threading.RLock()
         self._db = sqlite3.connect(directory / "auto-tidy.sqlite", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -105,6 +108,14 @@ class AutoTidy:
             queued.append(self._queue(client_id, torrent, root))
         return queued
 
+    def _kept(self, client_id: str, infohash: str) -> str:
+        if self.kept_library is None:
+            return ""
+        try:
+            return self.kept_library(infohash, self.release_media(client_id, infohash))
+        except Exception:  # noqa: BLE001 - routing as usual rather than losing the release
+            return ""
+
     def _queue(self, client_id: str, torrent, root: Path) -> str:
         save = Path(torrent.save_path)
         tops = sorted({Path(name).parts[0] for name in torrent.files})
@@ -121,6 +132,10 @@ class AutoTidy:
             rows: list[dict[str, Any]] = [
                 {"top": str(save / t), "prov": str(root), "kind": kind} for t in tops
             ]
+            keep = self._kept(client_id, torrent.hash.lower())
+            if keep:
+                for row in rows:
+                    row["keep"] = keep
             if len(tops) == 1:
                 rows[0]["pack_members"] = [(client_id, torrent.hash.lower())]
             try:

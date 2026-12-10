@@ -1855,6 +1855,16 @@ class Board:
                 "error": "This item has no title yet: it is never moved before you give it one."
             }
         library = entry.get("to")
+        if not library and entry.get("keep"):
+            # A followed title keeps its library (#247), while that library is still organised.
+            library = next(
+                (
+                    lib["path"]
+                    for lib in self.libraries()
+                    if lib["path"] == entry["keep"] and Path(lib["path"]).is_dir()
+                ),
+                None,
+            )
         if not library:
             found = self.route(entry.get("prov", ""), item, self.cards())
             if found["lib"] is None:
@@ -1953,6 +1963,8 @@ class RangerQueue:
                     PRIMARY KEY(job, seq, client, hash));
                 """
             )
+            if "keep" not in {r["name"] for r in self._db.execute("PRAGMA table_info(items)")}:
+                self._db.execute("ALTER TABLE items ADD COLUMN keep TEXT DEFAULT ''")
 
     def close(self) -> None:
         with self._lock:
@@ -1972,9 +1984,9 @@ class RangerQueue:
     def enqueue(
         self, label: str, actor: str, rows: list[dict[str, Any]], override: bool = False
     ) -> str:
-        """Keep a batch, then run it as one Tâche. `rows`: {top, prov, kind, title}. An item in
-        a folder a connected Sonarr or Radarr manages is refused, naming it, unless the Owner
-        overrides this batch; Auto and the backlog leave it alone and queue nothing (#241)."""
+        """Keep a batch, then run it as one Tâche. `rows`: {top, prov, kind, title, keep?}. An
+        item in a folder a connected Sonarr or Radarr manages is refused, naming it, unless the
+        Owner overrides this batch; Auto and the backlog leave it alone and queue nothing (#241)."""
         storage = self.board.storage
         if actor in (AUTO_ACTOR, BACKLOG_ACTOR):
             rows = [r for r in rows if not storage.owner_of(Path(r["top"]))]
@@ -2029,10 +2041,18 @@ class RangerQueue:
                 "INSERT INTO jobs VALUES (?,?,?,?,'queued')", (identifier, label, actor, self.now())
             )
             self._db.executemany(
-                "INSERT INTO items (job, seq, prov, top, kind, title, state)"
-                " VALUES (?,?,?,?,?,?,'queued')",
+                "INSERT INTO items (job, seq, prov, top, kind, title, keep, state)"
+                " VALUES (?,?,?,?,?,?,?,'queued')",
                 [
-                    (identifier, n, r["prov"], r["top"], r["kind"], r.get("title", ""))
+                    (
+                        identifier,
+                        n,
+                        r["prov"],
+                        r["top"],
+                        r["kind"],
+                        r.get("title", ""),
+                        r.get("keep", ""),
+                    )
                     for n, r in enumerate(rows)
                 ],
             )
@@ -2233,7 +2253,7 @@ class RangerQueue:
             self._db.commit()
         items = [
             {"from": r["top"], "to": "", "job": identifier, "seq": r["seq"], "prov": r["prov"],
-             "kind": r["kind"], "title": r["title"],
+             "kind": r["kind"], "title": r["title"], "keep": r["keep"] or "",
              "automatic_backlog": job["actor"] == BACKLOG_ACTOR,
              "override": identifier in self._overridden,
              **({"plan": json.loads(r["plan"])} if r["plan"] else {})}
