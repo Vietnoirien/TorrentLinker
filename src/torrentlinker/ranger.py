@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from torrentlinker import file_tasks
 from torrentlinker.auto_tidy import ACTOR as AUTO_ACTOR
 from torrentlinker.disk_report import place, usage
 from torrentlinker.domain import ContentKind, LibraryFolder
@@ -965,6 +966,7 @@ class Board:
             "libraries": out_libs, "provenances": provs, "disks": self.disks(),
             "scanning": self.scanning(), "tokens": list(TOKENS), "defaults": DEFAULTS,
             "link_root": self._link_root(),
+            "link_into_library": self.storage.link_into_library(),
         }  # fmt: skip
 
     def _link_root(self) -> str:
@@ -1876,8 +1878,33 @@ class Board:
         if plan.get("skip"):
             return plan
         members = self._plan_members(item, plan, index)
+        if self._links_into(item, plan, members):
+            plan["hardlink"] = True  # the torrent stays where it is (ADR-0035)
+            return plan
         why, _ = self._seed_plan(item, plan, members)
         return {"error": why} if why else plan
+
+    def _links_into(self, item: Item, plan: dict, members: list[dict]) -> bool:
+        """Link into the library: a seeded release on the library's own disk is hardlinked
+        there and its torrent left alone. Another disk, or a release no torrent seeds, goes
+        the way it always did."""
+        top, lib = Path(item.path), Path(plan.get("dest", ""))
+        if (
+            not members
+            or plan.get("error")
+            or plan.get("duplicate")
+            or plan.get("move_first")
+            or not self.storage.link_into_library()
+            or top.parent == lib
+            or top.is_relative_to(lib)
+            or any(m.get("linked") or m.get("verifying") or m.get("complete") is False
+                   for m in members)
+        ):  # fmt: skip
+            return False
+        try:
+            return file_tasks.same_device(top.parent, lib)
+        except OSError:
+            return False
 
     def _item_of(self, entry: dict[str, Any], index: SeedIndex) -> Item | None:
         path = entry["from"]

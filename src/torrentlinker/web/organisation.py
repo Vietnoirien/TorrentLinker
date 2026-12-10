@@ -35,6 +35,10 @@ class Auto(BaseModel):
     on: bool
 
 
+class LinkIntoLibrary(BaseModel):
+    on: bool
+
+
 class Paths(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=50)
     override: bool = False  # Ranger once in a folder a connected Sonarr or Radarr manages
@@ -90,6 +94,12 @@ def organisation_routes(
         except StorageError as error:
             raise refuse(error) from error
         return {"ok": True}
+
+    @app.post("/api/files/organisation/link-into-library")
+    def link_into_library(body: LinkIntoLibrary) -> dict[str, Any]:
+        """Link into the library (ADR-0035): same disk, hardlink and leave the torrent."""
+        storage.set_link_into_library(body.on)
+        return {"link_into_library": storage.link_into_library()}
 
     @app.post("/api/files/organisation/template")
     def save_template(body: Template) -> dict[str, Any]:

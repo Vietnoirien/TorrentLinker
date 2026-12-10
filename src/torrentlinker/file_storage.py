@@ -12,6 +12,7 @@ import ctypes
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -31,6 +32,8 @@ from torrentlinker.sqlite_support import concurrent
 TRASH_NAME = ".corbeille"
 DEFAULT_RETENTION_DAYS = 7
 DAY = 86400.0
+
+logger = logging.getLogger(__name__)
 
 
 class StorageError(ValueError):
@@ -129,6 +132,10 @@ class FileStorage:
                     original TEXT NOT NULL, stored TEXT NOT NULL, actor TEXT NOT NULL,
                     at REAL NOT NULL, size INTEGER NOT NULL, is_dir INTEGER NOT NULL,
                     reason TEXT NOT NULL DEFAULT '');
+                CREATE TABLE IF NOT EXISTS name_pairs (
+                    a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b));
+                CREATE TABLE IF NOT EXISTS trash_pairs (
+                    id TEXT NOT NULL, other TEXT NOT NULL, PRIMARY KEY (id, other));
                 """
             )
 
@@ -156,6 +163,37 @@ class FileStorage:
         except (OSError, ValueError):
             current = {}
         self._settings.write_text(json.dumps({**current, "retention_days": days}), encoding="utf-8")
+
+    def link_into_library(self) -> bool:
+        """Link into the library (ADR-0035): on the same disk a finished download is hardlinked
+        into its library and the torrent stays where it is. Off by default."""
+        try:
+            return bool(json.loads(self._settings.read_text(encoding="utf-8"))["link_into_library"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def set_link_into_library(self, on: bool) -> None:
+        with self._lock:
+            try:
+                current = json.loads(self._settings.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                current = {}
+            self._settings.write_text(
+                json.dumps({**current, "link_into_library": bool(on)}), encoding="utf-8"
+            )
+
+    # The two names of a linked release (ADR-0035) -----------------------------------
+
+    def pair_names(self, first: Path, second: Path) -> None:
+        """Record that two top paths are one release under two names."""
+        rows = [(str(first), str(second)), (str(second), str(first))]
+        with self._lock, self._db:
+            self._db.executemany("INSERT OR IGNORE INTO name_pairs VALUES (?,?)", rows)
+
+    def partners(self, path: Path) -> list[Path]:
+        """The other names of a release, as recorded when it was linked into its library."""
+        rows = self._db.execute("SELECT b FROM name_pairs WHERE a=?", (str(path),)).fetchall()
+        return [Path(r["b"]) for r in rows]
 
     def scrutiny_url(self) -> str:
         try:
@@ -514,6 +552,19 @@ class FileStorage:
                 ),
             )
         self.finish(operation, "done")
+        for other in self.partners(path):  # every name of a linked pair goes together
+            if not os.path.lexists(other):
+                continue
+            try:
+                twin = self._trash(other, actor, reason)
+            except StorageError:
+                logger.warning("Could not trash the other name %s.", other, exc_info=True)
+                continue
+            with self._lock, self._db:
+                self._db.executemany(
+                    "INSERT OR IGNORE INTO trash_pairs VALUES (?,?)",
+                    [(identifier, twin["id"]), (twin["id"], identifier)],
+                )
         return self._item(self._row(identifier), self.retention_days())
 
     def trash_identity(self, identifier: str) -> str:
@@ -585,6 +636,29 @@ class FileStorage:
     def _restore(self, identifier: str, actor: str) -> str:
         """Put an item back where it came from; refuses to overwrite what is there now."""
         row = self._row(identifier)
+        original = Path(row["original"])
+        self.under_roots(original)
+        twins = self._twins(identifier)
+        for twin in twins:  # nothing is restored unless every name can be
+            if os.path.lexists(twin["original"]):
+                raise StorageError(f"{twin['original']} exists already; rename or move it first.")
+        if twins:
+            with self._lock, self._db:
+                self._db.execute("DELETE FROM trash_pairs WHERE id=? OR other=?", (identifier,) * 2)
+            result = self._restore_one(identifier, actor, row)
+            for twin in twins:
+                self._restore_one(twin["id"], actor, twin)
+            return result
+        return self._restore_one(identifier, actor, row)
+
+    def _twins(self, identifier: str) -> list[sqlite3.Row]:
+        rows = self._db.execute(
+            "SELECT t.* FROM trash t JOIN trash_pairs p ON p.other=t.id WHERE p.id=?",
+            (identifier,),
+        ).fetchall()
+        return [r for r in rows if r["stored"] != r["original"]]
+
+    def _restore_one(self, identifier: str, actor: str, row: sqlite3.Row) -> str:
         original, stored = Path(row["original"]), Path(row["stored"])
         self.under_roots(original)
         if original == stored:  # put in the trash where it lay: it only leaves the list
@@ -619,6 +693,7 @@ class FileStorage:
         shutil.rmtree(folder, ignore_errors=False)
         with self._lock, self._db:
             self._db.execute("DELETE FROM trash WHERE id=?", (row["id"],))
+            self._db.execute("DELETE FROM trash_pairs WHERE id=? OR other=?", (row["id"],) * 2)
 
     def _erase_in_place(self, row: sqlite3.Row) -> None:
         """Delete only a still-identical tree. A legacy row without an identity is restorable."""

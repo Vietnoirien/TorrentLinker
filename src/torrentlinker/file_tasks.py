@@ -339,6 +339,10 @@ class Tasks:
 
             RangerLinks(self, task, item, plan, cancelled, allowed).run()
             return
+        if plan.get("hardlink") and same_device(Path(item["from"]).parent, Path(plan["dest"])):
+            from torrentlinker.ranger_hardlinks import link_release
+
+            return link_release(self, item, plan, cancelled, allowed)
         if plan.get("duplicate"):
             return self._duplicate(task, item, plan, cancelled, allowed)
         destination, new_top = Path(plan["dest"]), Path(plan["new_top"])

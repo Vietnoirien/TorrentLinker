@@ -124,3 +124,11 @@ def test_an_emptied_old_library_is_swapped_in_the_settings_and_grants_follow(ser
     folders = {str(f.path) for f in saved.library_folders}
     assert str(old) not in folders and str(films) in folders
     assert app.state.accounts.actor(lea).folders == {str(films)}
+
+
+def test_the_link_into_the_library_switch_is_off_until_the_owner_turns_it_on(server):
+    _, browser, *_ = server
+    assert board(browser)["link_into_library"] is False
+    reply = browser.post("/api/files/organisation/link-into-library", json={"on": True})
+    assert reply.status_code == 200 and reply.json() == {"link_into_library": True}
+    assert board(browser)["link_into_library"] is True
