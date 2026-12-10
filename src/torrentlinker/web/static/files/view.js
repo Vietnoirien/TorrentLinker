@@ -171,6 +171,7 @@ function icon(e) {
   }
   return `<span class="ico small">${e.dir ? "📁" : "🎞"}</span>`;
 }
+const linkedTag = (e) => e.linked ? ` <span class="badge" style="border-color:var(--accent)">${say("linked", "lié")}</span>${TLInfo.html(say("Two names for one file: the library and the torrent, which keeps sharing.", "Deux noms pour un même fichier : la bibliothèque et le torrent, qui continue de partager."), say("Help on linked", "Aide sur lié"))}` : "";
 const seedBadge = (e) => e.seed ? `<span class="badge ok seed" title="${say("A torrent uses these files", "Un torrent utilise ces fichiers")}">▲ ${esc(e.seed.client)} · ratio ${String(e.seed.ratio).replace(".", fr() ? "," : ".")}</span>` : "";
 const name = (p) => p.split("/").filter(Boolean).pop() || p;
 const parentOf = (p) => p.replace(/\/[^/]+\/?$/, "") || "/";
@@ -194,7 +195,7 @@ function crumbs(pane) {
 function paneHTML(i) {
   const pane = S.panes[i];
   const options = S.roots.map((r) => `<option value="${esc(r)}" ${rootOf(pane.path) === r ? "selected" : ""}>${esc(r)}</option>`).join("");
-  const rows = pane.entries.map((e) => `<tr draggable="true" data-k="row" data-pane="${i}" data-n="${esc(e.name)}" class="${pane.sel.has(e.name) ? "sel" : ""}"><td class="name"><span class="who">${icon(e)}<b>${esc(e.name)}</b></span>${e.film && e.film.title !== e.name ? `<small>${esc(e.film.title)}</small>` : ""}</td><td class="num">${e.dir ? "" : size(e.size)}</td><td class="date">${date(e.modified)}</td><td>${seedBadge(e)}</td></tr>`).join("");
+  const rows = pane.entries.map((e) => `<tr draggable="true" data-k="row" data-pane="${i}" data-n="${esc(e.name)}" class="${pane.sel.has(e.name) ? "sel" : ""}"><td class="name"><span class="who">${icon(e)}<b>${esc(e.name)}</b></span>${linkedTag(e)}${e.film && e.film.title !== e.name ? `<small>${esc(e.film.title)}</small>` : ""}</td><td class="num">${e.dir ? "" : size(e.size)}</td><td class="date">${date(e.modified)}</td><td>${seedBadge(e)}</td></tr>`).join("");
   return `<section class="pane ${S.active === i ? "active" : ""}" data-pane="${i}"><div class="pane-head"><div class="row"><select data-k="root" data-pane="${i}"><option value="">${say("Choose a disk or folder…", "Choisir un disque ou un dossier…")}</option>${options}</select>
     <button data-k="up" data-pane="${i}" ${pane.path && pane.path !== rootOf(pane.path) ? "" : "disabled"}>↑</button></div><div class="crumbs">${crumbs(pane)}</div></div>
     <div class="files">${pane.path ? `<table class="list"><thead><tr><th>${say("Name", "Nom")}</th><th class="num">${say("Size", "Taille")}</th><th class="date">${say("Modified", "Modifié")}</th><th></th></tr></thead><tbody>${rows || `<tr><td colspan="4" class="empty">${say("This folder is empty.", "Ce dossier est vide.")}</td></tr>`}</tbody></table>` : `<div class="empty">${say("Choose a disk or folder above.", "Choisissez un disque ou un dossier ci-dessus.")}</div>`}</div>

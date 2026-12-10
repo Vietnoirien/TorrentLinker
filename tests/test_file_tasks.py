@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -213,6 +214,32 @@ def test_entries_know_the_torrent_seeding_them_and_the_film_they_hold(tmp_path: 
     assert dune["film"] == {"id": "f1", "title": "Dune"} and "seed" not in alien
     assert alien["film"]["id"] == "f2"
     assert "film" not in others and others["films"] == 2  # a folder of several films
+
+
+def test_a_hardlinked_name_of_a_seeded_file_is_linked(tmp_path: Path):
+    from torrentlinker.domain import Torrent
+    from torrentlinker.file_annotations import annotate, seeds_of
+
+    downloads, films = tmp_path / "downloads", tmp_path / "Films"
+    (downloads / "Dune.2021").mkdir(parents=True)
+    films.mkdir()
+    source = downloads / "Dune.2021" / "Dune.mkv"
+    source.write_bytes(b"film")
+    (films / "Dune (2021)").mkdir()
+    os.link(source, films / "Dune (2021)" / "Dune (2021).mkv")
+    os.link(source, films / "Dune.mkv")
+    (films / "Copy.mkv").write_bytes(b"film")
+    torrent = Torrent("A" * 40, "Dune.2021", downloads, files={"Dune.2021/Dune.mkv": 4})
+    seeds = seeds_of([("default", "qBittorrent", torrent)])
+    names = (("Dune (2021)", True), ("Dune.mkv", False), ("Copy.mkv", False))
+    entries = [{"name": n, "dir": d} for n, d in names]
+    annotate(films, entries, [], seeds)
+    folder, file, copy = entries
+    assert folder["linked"] and file["linked"] and folder["seed"]["hash"] == "a" * 40
+    assert "linked" not in copy and "seed" not in copy
+    own = [{"name": "Dune.2021", "dir": True}]
+    annotate(downloads, own, [], seeds)
+    assert "linked" not in own[0] and "seed" in own[0]  # the torrent's own name is not a link
 
 
 def test_a_copy_reports_what_is_left_of_it(world, monkeypatch):

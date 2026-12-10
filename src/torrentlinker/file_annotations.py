@@ -6,6 +6,7 @@ from __future__ import annotations
 import ntpath
 import os
 import posixpath
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -108,6 +109,23 @@ def seeds_under(
     return [(top, info) for top, info in seeds if _related(path, top)]
 
 
+def _hardlinks(path: Path) -> set[tuple[int, int]]:
+    """The identities of the files under the path that have another name somewhere."""
+    found: set[tuple[int, int]] = set()
+    try:
+        if path.is_symlink() or not path.is_dir():
+            files = [path]
+        else:
+            files = [Path(root) / name for root, _, names in os.walk(path) for name in names]
+        for file in files:
+            info = file.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1 and info.st_ino:
+                found.add((info.st_dev, info.st_ino))
+    except OSError:
+        pass
+    return found
+
+
 def _related(entry: Path, other: Path) -> bool:
     return entry == other or entry.is_relative_to(other) or other.is_relative_to(entry)
 
@@ -120,10 +138,26 @@ def annotate(
 ) -> None:
     """Add `seed` (the torrent using the entry) and `film` (title, Médias id) to each entry.
 
+    An entry no torrent holds by path but whose files are hard links of a torrent's files
+    (#238, #248) gets that torrent as `seed` and `linked`: the library's name of the file.
+
     `films` holds Médias' video items under the folder: {id, path, title}."""
+    shared: dict[tuple[int, int], dict[str, Any]] | None = None
     for entry in entries:
         path = folder / entry["name"]
         related = [info for top, info in seeds if _related(path, top)]
+        if not related:
+            names = _hardlinks(path)
+            if names:
+                if shared is None:
+                    shared = {}
+                    for top, info in seeds:
+                        for identity in _hardlinks(top):
+                            shared.setdefault(identity, info)
+                found = next((shared[i] for i in names if i in shared), None)
+                if found:
+                    related = [found]
+                    entry["linked"] = True
         if related:
             entry["seed"] = related[0]
             torrents = {(i["client_id"], i["hash"]): i for i in related}
