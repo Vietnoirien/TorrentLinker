@@ -492,11 +492,18 @@ class FileStorage:
             return path.lstat().st_size
         return sum(f.lstat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
 
-    def trash(self, path: Path, actor: str, reason: str = "") -> dict[str, Any]:
+    def trash(
+        self, path: Path, actor: str, reason: str = "", *, with_partners: bool = False
+    ) -> dict[str, Any]:
+        """`with_partners`: the other names of a linked release go too. Only a caller whose
+        torrent has already left its client asks for it (Replace); otherwise trashing one name
+        never takes the name a torrent may still be seeding from."""
         with self.mutations:
-            return self._trash(path, actor, reason)
+            return self._trash(path, actor, reason, with_partners=with_partners)
 
-    def _trash(self, path: Path, actor: str, reason: str = "") -> dict[str, Any]:
+    def _trash(
+        self, path: Path, actor: str, reason: str = "", *, with_partners: bool = False
+    ) -> dict[str, Any]:
         """Move a file or folder into its disk's trash. Never deletes."""
         path = Path(os.path.abspath(path))
         self.under_roots(path)
@@ -552,7 +559,7 @@ class FileStorage:
                 ),
             )
         self.finish(operation, "done")
-        for other in self.partners(path):  # every name of a linked pair goes together
+        for other in self.partners(path) if with_partners else []:  # a linked pair together
             if not os.path.lexists(other):
                 continue
             try:

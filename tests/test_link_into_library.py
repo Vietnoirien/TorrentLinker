@@ -109,7 +109,10 @@ def test_the_corbeille_takes_and_gives_back_both_names(tmp_path: Path):
     os.link(_f(source, b"x"), library / "Dune (2021).mkv")
     storage = FileStorage(tmp_path / "data", (root,)) if (tmp_path / "data").mkdir() is None else 0
     storage.pair_names(source, library)
-    trashed = storage.trash(library, "owner")
+    alone = storage.trash(library, "owner")  # the torrent may still seed its own name
+    assert not library.exists() and (source / "Dune.mkv").exists()
+    storage.restore(alone["id"], "owner")
+    trashed = storage.trash(library, "owner", with_partners=True)  # as Replace does
     assert not library.exists() and not source.exists()
     assert len(storage.listing()["disks"][0]["items"]) == 2
     storage.restore(trashed["id"], "owner")

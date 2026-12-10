@@ -257,7 +257,9 @@ class Replacements:
             if not os.path.lexists(target):
                 continue  # already trashed or moved: nothing is lost by skipping
             try:
-                self.storage.trash(target, run["actor"], "Remplacé par une meilleure version")
+                self.storage.trash(
+                    target, run["actor"], "Remplacé par une meilleure version", with_partners=True
+                )
             except StorageError as error:
                 failed.append(str(error))
         self._set(run["id"], "done" if not failed else "trash-failed", "; ".join(failed))
