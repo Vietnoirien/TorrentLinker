@@ -489,3 +489,48 @@ def test_a_subscription_shows_only_what_its_preferences_allow(tmp_path):
     # The rows are still there, so widening the range shows them again without another poll.
     service.save(Subscription(id=feed.id, name="4K", categories=[2030], preferences=Preferences()))
     assert len(service.inbox(feed_id=feed.id)) == 4
+
+
+def named_1080p():
+    return release(title="Film.2024.MULTi.1080p.WEB-DL.x265-GRP")
+
+
+def test_name_only_quality_is_not_proof_by_default():
+    from torrentlinker.feeds import evaluate
+
+    prefs = Preferences(required={"quality": ["1080p"]})
+    decision = evaluate(named_1080p(), prefs)
+    assert not decision["eligible"] and decision["unknown"] == ["quality"]
+
+
+def test_trusted_name_satisfies_required_quality_and_is_marked():
+    from torrentlinker.feeds import evaluate
+
+    prefs = Preferences(required={"quality": ["1080p"]}, preferred={"codec": ["HEVC"]})
+    decision = evaluate(named_1080p(), prefs, trust_names=True)
+    assert decision["eligible"] and decision["rank"][1] == 0
+    assert decision["from_name"] == ["quality", "codec"]
+    wrong = evaluate(named_1080p(), Preferences(required={"quality": ["2160p"]}), trust_names=True)
+    assert wrong["excluded"] == ["required quality"]
+
+
+def test_structured_fact_wins_over_the_name():
+    from torrentlinker.feeds import evaluate
+
+    row = release(title="Film.1080p", metadata={"quality": ["720p"]})
+    decision = evaluate(row, Preferences(required={"quality": ["1080p"]}), trust_names=True)
+    assert decision["excluded"] == ["required quality"] and "from_name" not in decision
+
+
+def test_trusted_name_never_gives_work_identity():
+    from torrentlinker.feeds import evaluate
+
+    row = release(title="Film.2024.tt1234567.tmdb-603.1080p-GRP")
+    decision = evaluate(row, Preferences(required={"quality": ["1080p"]}), trust_names=True)
+    assert decision["work_identity"] is None and decision["identity_warning"]
+
+
+def test_feed_service_reads_the_switch(tmp_path):
+    source = Source()
+    service = FeedService(tmp_path / "feeds.sqlite", lambda: source)
+    assert service.trust_names() is False

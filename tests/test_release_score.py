@@ -141,3 +141,23 @@ def test_single_episodes_and_lossless_secondary_tracks():
     assert second["format"] == third["format"] == "E-AC-3"
     assert second["debit"] == third["debit"] == 768
     assert note_track(first) > note_track({**first, "format": "TrueHD"})
+
+
+def test_facts_that_came_only_from_the_name_are_marked():
+    from torrentlinker.release_score.estimate import estimate
+    from torrentlinker.release_score.service import score
+
+    listing = {"kind": "movie", "runtime": 100}
+    named = score(estimate("Film.1080p.x265.MULTi", 4_000_000_000, listing), {})
+    assert named["from_name"] == ["resolution", "codec", "hdr", "audio"]
+    assert "release name" in named["name_note"] and "nom de la release" in named["name_note_fr"]
+    tagged = {**listing, "tags": [("resolution", "1080p"), ("codec", "x265")]}
+    partial = score(estimate("Film.1080p.x265", 4_000_000_000, tagged), {})
+    assert partial["from_name"] == ["hdr", "audio"]
+
+
+def test_switch_is_a_stored_preference_and_off_by_default():
+    from torrentlinker.release_score.preferences import Preferences
+
+    assert Preferences().trust_names is False
+    assert Preferences(trust_names=True).model_dump()["trust_names"] is True

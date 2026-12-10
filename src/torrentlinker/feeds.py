@@ -209,7 +209,21 @@ def work_alias_map(rows: list[Candidate]) -> dict[str, str]:
     return {value: root(value) for value in parents}
 
 
-def evaluate(row: Candidate, prefs: Preferences) -> dict:
+def evaluate(row: Candidate, prefs: Preferences, *, trust_names: bool = False) -> dict:
+    from torrentlinker.release_names import facts_from_name
+
+    named = facts_from_name(row.title) if trust_names else {}
+    from_name: list[str] = []
+
+    def fact(key):
+        """The source's own value; with the switch on, else what the name says."""
+        value = row.metadata.get(key)
+        if value is None and key in named:
+            if key not in from_name:
+                from_name.append(key)
+            return named[key]
+        return value
+
     # Unknown category must not bypass a configured requirement.
     def applicable(key):
         return (
@@ -229,7 +243,7 @@ def evaluate(row: Candidate, prefs: Preferences) -> dict:
     for key in prefs.required.keys() | prefs.excluded.keys():
         if not applicable(key):
             continue
-        values = row.metadata.get(key)
+        values = fact(key)
         # No genre from TMDb is no verified genre: neither Required nor Excluded can judge it.
         if values is None or (key == "genre" and not values):
             unknown.append(key)
@@ -254,7 +268,7 @@ def evaluate(row: Candidate, prefs: Preferences) -> dict:
     for key, preferred in prefs.preferred.items():
         if not applicable(key):
             continue
-        values = row.metadata.get(key)
+        values = fact(key)
         actual = {str(v).casefold() for v in (values if isinstance(values, list) else [values])}
         scores[key] = next(
             (i for i, value in enumerate(preferred) if value.casefold() in actual), len(preferred)
@@ -269,11 +283,12 @@ def evaluate(row: Candidate, prefs: Preferences) -> dict:
         for key in prefs.priorities
     ]
     return {
+        **({"from_name": from_name} if from_name else {}),
         "eligible": not blockers and not unknown,
         "excluded": blockers,
         "unknown": unknown,
         "unknown_preferences": [
-            key for key in prefs.preferred if applicable(key) and row.metadata.get(key) is None
+            key for key in prefs.preferred if applicable(key) and fact(key) is None
         ]
         + (["size"] if prefs.prefer_small and row.size <= 0 else [])
         + (["seeders"] if "seeders" in prefs.priorities and row.seeders < 0 else []),
@@ -302,6 +317,8 @@ class FeedService:
         self.db.row_factory = sqlite3.Row
         # Where a release's genres come from (set by the owner of the service); none, none known.
         self.genres: FeedGenres | None = None
+        # Whether release names count as facts ("Trust release names"); the owner sets it.
+        self.trust_names: Callable[[], bool] = lambda: False
         with self.db:
             self.db.executescript("""
             CREATE TABLE IF NOT EXISTS subscriptions (
@@ -534,7 +551,10 @@ class FeedService:
                 f"Limited discovery: {reason}. History and gap-free updates are not guaranteed."
             ),
             "pages": len(seen_pages),
-            "evaluations": {h: evaluate(row, subscription.preferences) for h, row in rows.items()},
+            "evaluations": {
+                h: evaluate(row, subscription.preferences, trust_names=self.trust_names())
+                for h, row in rows.items()
+            },
         }
 
     def refresh(self, identifier: str, *, now: float | None = None) -> dict:
@@ -656,7 +676,9 @@ class FeedService:
                 prefs = wanted.get(row["feed"])
                 if (
                     prefs is not None
-                    and evaluate(candidate(json.loads(row["payload"])), prefs)["excluded"]
+                    and evaluate(
+                        candidate(json.loads(row["payload"])), prefs, trust_names=self.trust_names()
+                    )["excluded"]
                 ):
                     continue
                 hash = row["infohash"]
@@ -856,7 +878,7 @@ class FeedService:
                 ).fetchone()
                 if old and old[0] in {"queued", "sent", "sending", "uncertain", "replaced"}:
                     continue
-                evaluation = evaluate(row, feed.preferences)
+                evaluation = evaluate(row, feed.preferences, trust_names=self.trust_names())
                 evaluation["work_identity"] = canonical(evaluation["work_identity"])
                 status, reason = "eligible", ""
                 if raw["baseline"] and not feed.include_current:
@@ -938,7 +960,9 @@ class FeedService:
                         and owned
                         and existing.client_id == feed.client_id
                         and evaluation["rank"]
-                        < evaluate(existing.candidate, feed.preferences)["rank"]
+                        < evaluate(
+                            existing.candidate, feed.preferences, trust_names=self.trust_names()
+                        )["rank"]
                     ):
                         replacements[evaluation["work_identity"]] = existing
                     else:

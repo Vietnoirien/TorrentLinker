@@ -115,7 +115,7 @@ def estimate(title: str, size: int, listing: dict) -> dict | None:
     for i, lang in enumerate(langs):
         fmt, rate = lossless if i == 0 and lossless else secondary
         tracks.append(dict(format=fmt, canaux=channels, debit=rate * 1000, langue=lang))
-    result = dict(
+    result: dict = dict(
         w=width,
         h=width * 9 / 16,
         bits=10 if re.search(r"10[ .-]?BITS?", text) else None,
@@ -128,6 +128,17 @@ def estimate(title: str, size: int, listing: dict) -> dict | None:
         estime=True,
         avi=bool(re.search(r"\.AVI\b|\bXVID\b", title, re.I)),
     )
+    # What only the release name told us, so the explanation can say so.
+    result["from_name"] = [
+        label
+        for key, label in (
+            ("resolution", "resolution"),
+            ("codec", "codec"),
+            ("hdr", "hdr"),
+            ("audio", "audio"),
+        )
+        if not tags.get(key)
+    ]
     result["anim"] = any(str(g).lower() == "animation" for g in listing.get("genres", []))
     if "VOSTFR" in text:
         result["st"] = [dict(langue="fr", force=False)]

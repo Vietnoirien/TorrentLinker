@@ -54,6 +54,11 @@ def score(facts: dict | None, preferences: dict) -> dict:
             "; ".join(REASONS[c["key"]][1] for c in missing) or "Correspond au profil"
         )
         result["video_derived"] = bool((facts or {}).get("video_derived"))
+        names = list((facts or {}).get("from_name") or [])
+        if names:
+            result["from_name"] = names
+            result["name_note"] = "Read from the release name: " + ", ".join(names)
+            result["name_note_fr"] = "Lu dans le nom de la release : " + ", ".join(names)
     result.update(profile=prefs.active, version="0.3.0", best=False)
     return result
 

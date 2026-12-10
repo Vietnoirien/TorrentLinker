@@ -299,3 +299,7 @@ _Avoid_: Upload (a tracker Upload), plugin, asset
 **Pre-roll**:
 A short video Médias plays before a film or episode, chosen from local and community clips by sequences, schedules and rules.
 _Avoid_: Intro (a film's own opening), trailer (one kind of Pre-roll)
+
+**Trust release names**:
+A switch, off by default, that lets ReleaseScore and RSS rule preferences count resolution, source, codec and language read from a release name, as Sonarr and Radarr do; each such fact is marked as coming from the name. A name never gives work identity.
+_Avoid_: Name matching

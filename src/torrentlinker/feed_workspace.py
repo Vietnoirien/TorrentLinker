@@ -103,7 +103,11 @@ class FeedWorkspace:
             judged = JudgeFeed.model_validate(body)
             return {
                 "evaluations": {
-                    r["infohash"]: evaluate(candidate(r), judged.subscription.preferences)
+                    r["infohash"]: evaluate(
+                        candidate(r),
+                        judged.subscription.preferences,
+                        trust_names=feeds.trust_names(),
+                    )
                     for r in judged.rows
                     if r.get("infohash")
                 }

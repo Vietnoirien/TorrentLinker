@@ -94,6 +94,8 @@ class Preferences(BaseModel):
     equipment: Equipment = Field(default_factory=Equipment)
     # Media suggests c411 releases scoring at least this much.
     threshold: int = Field(default=90, ge=0, le=100)
+    # Trust release names: facts read from a name count, marked as such. Never work identity.
+    trust_names: bool = False
 
     @model_validator(mode="after")
     def valid_profiles(self):

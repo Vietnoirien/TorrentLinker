@@ -39,6 +39,7 @@ class FeedControl:
             key=lambda: setup.secrets.get("tmdb-api-key") or "",
             c411=setup.indexer,
         )
+        self.feeds.trust_names = lambda: bool(setup.settings.release_score.get("trust_names"))
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
         from torrentlinker.follows import Follows
@@ -508,7 +509,7 @@ class FeedControl:
 
         known = {raw["infohash"]: candidate(raw) for raw in self.feeds.releases()}
         row = known.get(entry.candidate.infohash, entry.candidate)
-        decision = evaluate(row, feed.preferences)
+        decision = evaluate(row, feed.preferences, trust_names=self.feeds.trust_names())
         blockers = decision["excluded"] + [
             f"Unknown required {value}" for value in decision["unknown"]
         ]
