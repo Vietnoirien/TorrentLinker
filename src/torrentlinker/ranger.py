@@ -54,6 +54,7 @@ from torrentlinker.organisation import (
     fill,
     template_error,
 )
+from torrentlinker.reconcile import _hardlink
 from torrentlinker.reseed_links import plain_path, relative_path, source_identity
 from torrentlinker.storage_moves import refusal
 
@@ -71,15 +72,14 @@ def junk(name: str) -> bool:
     return lowered in JUNK or lowered.startswith("~utorrentpartfile")
 
 
+def _videos(path: Path) -> list[Path]:
+    files = [path] if path.is_file() else [p for p in path.rglob("*") if p.is_file()]
+    return sorted((p for p in files if p.suffix.lower() in VIDEO), key=lambda p: p.stat().st_size)
+
+
 def same_media(a: Path, b: Path) -> bool:
     """Whether two items hold the same videos: the same sizes, and the same first and last
     megabyte of the largest one (enough for copies, quick on 50 GB)."""
-
-    def videos(path: Path) -> list[Path]:
-        files = [path] if path.is_file() else [p for p in path.rglob("*") if p.is_file()]
-        return sorted(
-            (p for p in files if p.suffix.lower() in VIDEO), key=lambda p: p.stat().st_size
-        )
 
     def ends(path: Path) -> bytes:
         size = path.stat().st_size
@@ -89,12 +89,23 @@ def same_media(a: Path, b: Path) -> bool:
             return head + handle.read(1 << 20)
 
     try:
-        left, right = videos(a), videos(b)
+        left, right = _videos(a), _videos(b)
         if not left or [p.stat().st_size for p in left] != [p.stat().st_size for p in right]:
             return False
         return ends(left[-1]) == ends(right[-1])
     except OSError:
         return False
+
+
+def one_file(a: Path, b: Path) -> bool:
+    """Whether the videos of two items are names of the same files (one device and inode,
+    as Sonarr and Radarr hardlink them): one file, never two versions (#239)."""
+    try:
+        left = {_hardlink(p) for p in _videos(a)}
+        right = {_hardlink(p) for p in _videos(b)}
+    except OSError:
+        return False
+    return None not in left and bool(left) and left == right
 
 
 DB_ID = re.compile(r"\s*\[(?:tmdbid|imdbid|tvdbid)-([^\]]*)\]", re.I)
@@ -118,6 +129,30 @@ def _twin(lib: Path, landed: Path, top: Path) -> Path | None:
         if any(p.suffix.lower() in VIDEO for p in other.rglob("*") if p.is_file()):
             return other
     return None
+
+
+def _one_file_plan(top: Path, lib: Path, why: str) -> dict[str, Any]:
+    """Nothing to move, rename or trash: the item is already in the library under another
+    name (same device and inode), and its torrent goes on seeding from where it is."""
+    return {
+        "renames": [], "new_top": str(top), "dest": str(lib), "merge": False,
+        "linked": True, "skip": f"{why} Rien n'est déplacé ni supprimé.", "error": "",
+    }  # fmt: skip
+
+
+def _episode_twin(folder: Path, videos: list[Path]) -> str:
+    """The name of a file of the series folder that is another name of one of the episodes
+    ranged (same device and inode), else ""."""
+    if not folder.is_dir():
+        return ""
+    mine = {p: _hardlink(p) for p in videos}
+    wanted = {i for i in mine.values() if i}
+    if not wanted:
+        return ""
+    for other in folder.rglob("*"):
+        if other not in mine and _hardlink(other) in wanted:
+            return other.name
+    return ""
 
 
 def folded(name: str) -> str:
@@ -1015,6 +1050,8 @@ class Board:
                     continue
                 example_needed = len(examples[item.kind]) < (3 if item.kind == "film" else 1)
                 plan = self.plan_item(item, lib["path"])
+                if plan.get("skip"):
+                    continue  # already in the library as one file: nothing to range
                 members = self._plan_members(item, plan, seed_index)
                 why, links = self._seed_plan(item, plan, members)
                 if why or plan.get("error"):
@@ -1728,9 +1765,17 @@ class Board:
                 }
             seen[target] = source
         landed = lib / new_top.name
+        # Two names of one file (a Sonarr or Radarr hardlink) are one file: nothing is
+        # moved beside it, and nothing goes to the trash (#239).
+        if item.kind == "series" and (twin_name := _episode_twin(landed, main)):
+            return _one_file_plan(
+                top, lib, f"« {twin_name} » est déjà dans la série (même fichier)."
+            )
         # The same media already in the library (a copy an earlier run could not finish):
         # one of the two goes to the trash instead of failing on the name.
         for other in dict.fromkeys((landed, lib / top.name)):
+            if other != top and os.path.lexists(other) and one_file(top, other):
+                return _one_file_plan(top, lib, f"« {other.name} » est déjà dans la bibliothèque.")
             if other != top and os.path.lexists(other) and same_media(top, other):
                 return {
                     "renames": renames, "new_top": str(new_top), "dest": str(lib),
@@ -1743,6 +1788,8 @@ class Board:
             landed if holds_video and top != landed
             else _twin(lib, landed, top)
         )  # fmt: skip
+        if item.kind == "film" and version is not None and one_file(top, version):
+            return _one_file_plan(top, lib, f"« {version.name} » est déjà dans la bibliothèque.")
         if item.kind == "film" and version is not None:
             # Another version of the film is in the library already, under this name or the
             # same title and year with or without its TMDB id: the better one stays.
@@ -1816,6 +1863,8 @@ class Board:
                 return {"error": reasons.get(found["why"], "Pas de bibliothèque.")}
             library = found["lib"]["path"]
         plan = self.plan_item(item, library)
+        if plan.get("skip"):
+            return plan
         members = self._plan_members(item, plan, index)
         why, _ = self._seed_plan(item, plan, members)
         return {"error": why} if why else plan

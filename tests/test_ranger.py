@@ -4,6 +4,7 @@ Fake Torrent Clients only: they record what they are told and never reach a real
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -17,7 +18,7 @@ from torrentlinker import file_tasks
 from torrentlinker.auto_tidy import AutoTidy
 from torrentlinker.domain import ContentKind, LibraryFolder, Torrent
 from torrentlinker.file_annotations import seeds_of
-from torrentlinker.file_storage import FileStorage
+from torrentlinker.file_storage import TRASH_NAME, FileStorage
 from torrentlinker.file_tasks import Tasks
 from torrentlinker.library_items import Item, discover, readable
 from torrentlinker.organisation import Organisation
@@ -2371,3 +2372,75 @@ def test_stale_index_title_cannot_reverse_a_verified_film_name(world):
     item = world.board._find(str(top))
     assert item.title == "Stereo"
     assert world.board.plan_item(item, str(world.films))["renames"] == []
+
+
+def _hardlinked_film(world: World) -> tuple[Path, Path]:
+    """Radarr's layout: the release in the download folder and its library name, one file."""
+    downloads = world.root / "Downloads"
+    release = downloads / "Gourou.2026.FRENCH.720p.WEB.H265-TyHD"
+    release.mkdir(parents=True)
+    source = release / f"{release.name}.mkv"
+    source.write_bytes(b"g" * 10)
+    named = world.films / "Gourou (2026)" / "Gourou (2026).mkv"
+    named.parent.mkdir()
+    os.link(source, named)
+    world.board.download_folders = lambda: [downloads]
+    world.organise()
+    world.board.set_role(str(downloads), "prov")
+    return release, named
+
+
+def test_a_hardlinked_film_twin_is_one_file_and_auto_trashes_nothing(world: World):
+    release, named = _hardlinked_film(world)
+    world.queue.enqueue(
+        "Ranger", "Rangement automatique",
+        [{"top": str(release), "prov": str(release.parent), "kind": "film"}],
+    )  # fmt: skip
+    source = release / f"{release.name}.mkv"
+    assert source.exists() and named.exists()
+    assert source.stat().st_ino == named.stat().st_ino
+    [task] = world.tasks.snapshot()
+    assert task["items"][0]["state"] == "skipped", task["items"][0]
+    assert not (world.data / "trash").exists() or not any((world.data / "trash").rglob("*.mkv"))
+    assert not any(p.name == TRASH_NAME for p in world.root.rglob("*") if any(p.rglob("*.mkv")))
+
+
+def test_manual_ranger_shows_a_hardlinked_pair_as_one_file(world: World):
+    release, named = _hardlinked_film(world)
+    item = next(i for i in world.board.items(str(release.parent)) if i.path == str(release))
+    plan = world.board.plan_item(item, str(world.films))
+    assert not plan.get("duplicate") and plan["renames"] == [] and plan["linked"]
+    assert world.board.summary([str(release.parent)])["n"] == 0  # nothing to range
+    twin = next(i for i in world.board.items(str(world.films)) if i.name == "Gourou (2026)")
+    assert not world.board.plan_item(twin, str(world.films)).get("duplicate")
+    assert named.exists()
+
+
+def test_a_real_duplicate_of_another_inode_is_still_a_duplicate(world: World):
+    release, named = _hardlinked_film(world)
+    named.unlink()
+    named.write_bytes(b"g" * 10)  # the same bytes, its own inode: a copy, not a name
+    item = next(i for i in world.board.items(str(release.parent)) if i.path == str(release))
+    plan = world.board.plan_item(item, str(world.films))
+    assert plan["duplicate"] == str(named.parent) and "skip" not in plan
+
+
+def test_an_episode_whose_hardlinked_twin_is_in_the_series_folder_is_not_doubled(world: World):
+    twin = world.series / "Example (2005)" / "Saison 01" / "Sonarr name S01E01.mkv"
+    twin.parent.mkdir(parents=True)
+    twin.write_bytes(b"e" * 10)
+    root = world.old / "Example (2005)"
+    root.mkdir()
+    source = root / "Example.2005.S01E01.1080p.WEB.mkv"
+    os.link(twin, source)
+    world.board.download_folders = lambda: [world.old]
+    world.organise()
+    world.queue.enqueue(
+        "Ranger", "Rangement automatique",
+        [{"top": str(root), "prov": str(world.old), "kind": "series"}],
+    )  # fmt: skip
+    [task] = world.tasks.snapshot()
+    assert task["items"][0]["state"] == "skipped", task["items"][0]
+    assert "Sonarr name S01E01.mkv" in task["items"][0]["reason"]
+    assert source.exists() and twin.exists()
+    assert [p.name for p in twin.parent.iterdir()] == [twin.name]
