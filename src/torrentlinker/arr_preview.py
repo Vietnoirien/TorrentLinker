@@ -5,8 +5,12 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
+import httpx
+
+from torrentlinker import net
 from torrentlinker.paths import PathMapper
 from torrentlinker.ranger import same_media
+from torrentlinker.tmdb import Tmdb
 
 BUCKETS = ("imported", "skipped", "conflicted", "unsupported")
 
@@ -142,25 +146,57 @@ def proof(setup, item, root, local, events, found):
     return None, "ambiguous_torrent_file" if choices else "torrent_file_differs"
 
 
+def series_identities(setup, titles):
+    ids = {t["id"]: t.get("tmdbId") for t in titles}
+    missing = {
+        t["tvdbId"]
+        for t in titles
+        if not ids[t["id"]] and t.get("tvdbId") and t.get("seriesType") != "daily"
+    }
+    if not missing or not (key := setup.secrets.get("tmdb-api-key")):
+        return ids
+    with net.client(timeout=15) as session:
+        tmdb = Tmdb(key, http=session)
+        translations = {}
+        for tvdb in sorted(missing):
+            try:
+                translations[tvdb] = tmdb.series_from_tvdb(tvdb)
+            except httpx.HTTPStatusError as failure:
+                if failure.response.status_code != 404:
+                    raise ValueError(
+                        "TMDb lookup failed. Check the TMDb connection and retry."
+                    ) from None
+                translations[tvdb] = None
+            except httpx.HTTPError:
+                raise ValueError(
+                    "TMDb lookup failed. Check the TMDb connection and retry."
+                ) from None
+        return {t["id"]: ids[t["id"]] or translations.get(t.get("tvdbId")) for t in titles}
+
+
 def preview(setup, source, app):
     status = source.status(app)
-    if app != "radarr":
-        raise ValueError("This preview currently requires Radarr.")
+    series = app == "sonarr"
+    kind = "series" if series else "movie"
+    file_kind = "episodefile" if series else "moviefile"
+    parent_key = "seriesId" if series else "movieId"
+    exclusion_kind = "importlistexclusion" if series else "exclusions"
     roots = sorted(
         (PurePosixPath(r["path"]) for r in rows(source, "rootfolder")),
         key=lambda r: (-len(r.parts), str(r)),
     )
     candidates = [*setup.roots, *(folder.path for folder in setup.settings.library_folders)]
     mappings = {r: source_mapping(r, candidates) for r in roots}
-    titles = rows(source, "movie")
+    titles = rows(source, kind)
+    ids = series_identities(setup, titles) if series else {t["id"]: t.get("tmdbId") for t in titles}
     inventory = {
-        key: rows(source, key) for key in ("downloadclient", "qualityprofile", "exclusions")
+        key: rows(source, key) for key in ("downloadclient", "qualityprofile", exclusion_kind)
     }
     queue = pages(source, "queue")
     history = pages(source, "history")
     events = defaultdict(list)
     for row in history:
-        events[row.get("movieId")].append(row)
+        events[row.get(parent_key)].append(row)
     found = registrations(
         setup,
         {
@@ -183,8 +219,15 @@ def preview(setup, source, app):
         )
 
     files = []
+    episodes = {}
+    file_episodes = defaultdict(set)
     for title in titles:
-        for row in rows(source, "moviefile", movieId=title["id"]):
+        params = {parent_key: title["id"]}
+        if series:
+            episodes[title["id"]] = rows(source, "episode", **params)
+            for episode in episodes[title["id"]]:
+                file_episodes[episode.get("episodeFileId")].add(episode["id"])
+        for row in rows(source, file_kind, **params):
             path = row.get("path") or str(PurePosixPath(title["path"]) / row["relativePath"])
             files.append((title, {**row, "path": path}))
     root_proofs = {}
@@ -199,7 +242,15 @@ def preview(setup, source, app):
             or repeated_paths[row["path"]] > 1
         ):
             continue
-        evidence, reason = proof(setup, row, root, mappings[root], events[title["id"]], found)
+        history_rows = events[title["id"]]
+        if series:
+            history_rows = [
+                e
+                for e in history_rows
+                if e.get("episodeId") in file_episodes[row["id"]]
+                or (e.get("data") or {}).get("importedPath") == row["path"]
+            ]
+        evidence, reason = proof(setup, row, root, mappings[root], history_rows, found)
         attempted[row["id"]] = reason
         if evidence:
             root_proofs[root] = evidence
@@ -211,21 +262,37 @@ def preview(setup, source, app):
         }
         for r in roots
     ]
-    excluded = {r.get("tmdbId") for r in inventory["exclusions"]}
-    identities = Counter(t.get("tmdbId") for t in titles)
+    exclusion_key = "tvdbId" if series else "tmdbId"
+    excluded = {r[exclusion_key] for r in inventory[exclusion_kind] if r.get(exclusion_key)}
+    identities = Counter(ids.values())
+    title_issues = {}
+    for title in titles:
+        identity = ids[title["id"]]
+        if series and title.get("seriesType") == "daily":
+            title_issues[title["id"]] = ("unsupported", "daily_series")
+        elif not identity:
+            title_issues[title["id"]] = (
+                "conflicted",
+                "untranslated_tvdb_id" if series else "missing_tmdb_id",
+            )
+        elif identities[identity] > 1:
+            title_issues[title["id"]] = ("conflicted", "duplicate_tmdb_id")
+        elif title.get(exclusion_key) in excluded:
+            title_issues[title["id"]] = ("skipped", "excluded")
+    file_results = {}
     by_title = defaultdict(list)
     for title, row in files:
         root = rooted(row["path"], roots)
         local = None
-        if root is None or not mappings[root]:
+        if title["id"] in title_issues:
+            bucket, reason = title_issues[title["id"]]
+        elif root is None or not mappings[root]:
             bucket, reason = "skipped", "unmapped_root"
         elif repeated_paths[row["path"]] > 1:
             bucket, reason = "conflicted", "duplicate_destination"
         elif root not in root_proofs:
             reason = attempted.get(row["id"], "unproven_root")
             bucket = "conflicted" if reason.startswith("ambiguous_") else "skipped"
-        elif title.get("tmdbId") in excluded:
-            bucket, reason = "skipped", "excluded"
         else:
             local = local_file(
                 setup, mappings[root] / PurePosixPath(row["path"]).relative_to(root), row["size"]
@@ -235,17 +302,53 @@ def preview(setup, source, app):
             else:
                 local = None
                 bucket, reason = "conflicted", "file_missing_or_size_differs"
-        add(bucket, "moviefile", row, reason, local_path=str(local) if local else None)
+        file_results[row["id"]] = (bucket, reason, str(local) if local else None)
+        add(
+            bucket,
+            file_kind,
+            row,
+            reason,
+            local_path=str(local) if local else None,
+            parent_id=title["id"],
+        )
         by_title[title["id"]].append((bucket, reason))
     for title in titles:
-        identity = title.get("tmdbId")
-        if not identity or identities[identity] > 1:
-            bucket, reason = "conflicted", "missing_or_duplicate_tmdb_id"
-        elif identity in excluded:
-            bucket, reason = "skipped", "excluded"
-        else:
-            bucket, reason = next(iter(by_title[title["id"]]), ("skipped", "no_file"))
-        add(bucket, "movie", title, reason, tmdb_id=identity)
+        parent = title["id"]
+        bucket, reason = title_issues.get(parent) or next(
+            iter(by_title[parent]), ("skipped", "no_file")
+        )
+        add(
+            bucket, kind, title, reason, tmdb_id=ids[parent], monitored=bool(title.get("monitored"))
+        )
+        if series:
+            for season in sorted(title.get("seasons", []), key=lambda s: s["seasonNumber"]):
+                add(
+                    bucket,
+                    "season",
+                    {"id": f"{parent}:{season['seasonNumber']}"},
+                    reason,
+                    series_id=parent,
+                    number=season["seasonNumber"],
+                    monitored=bool(season.get("monitored")),
+                )
+            for episode in episodes[parent]:
+                location = file_results.get(
+                    episode.get("episodeFileId"), ("skipped", "no_file", None)
+                )
+                ep_bucket, ep_reason = title_issues.get(parent, location[:2])
+                add(
+                    ep_bucket,
+                    "episode",
+                    episode,
+                    ep_reason,
+                    series_id=parent,
+                    season=episode.get("seasonNumber"),
+                    number=episode.get("episodeNumber"),
+                    absolute_number=episode.get("absoluteEpisodeNumber"),
+                    monitored=bool(episode.get("monitored")),
+                    file_id=episode.get("episodeFileId"),
+                    local_path=location[2],
+                )
     for kind, entries in {**inventory, "queue": queue}.items():
         for row in entries:
             unsupported = str(row.get("protocol", "")).lower() == "usenet"

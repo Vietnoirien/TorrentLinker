@@ -141,3 +141,99 @@ def test_paging_and_mapping_do_not_guess_between_disks(tmp_path):
     source = Inventory({"history": [{"id": number} for number in range(1, 252)]})
     assert len(pages(source, "history")) == 251
     assert [params["page"] for _, _, params in source.calls] == [1, 2]
+
+
+def test_sonarr_series_episode_and_file_identity(tmp_path, monkeypatch):
+    import httpx
+
+    from torrentlinker import net
+
+    disk = tmp_path / "TV"
+    source_path = "/data/TV/Anime/Special.mkv"
+    local = disk / "Anime" / "Special.mkv"
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"fixture")
+    show = {
+        "id": 1,
+        "path": "/data/TV/Anime",
+        "tvdbId": 44,
+        "seriesType": "anime",
+        "title": "Anime",
+        "monitored": True,
+        "seasons": [{"seasonNumber": 0, "monitored": False}],
+    }
+    episode = {
+        "id": 101,
+        "seriesId": 1,
+        "episodeFileId": 51,
+        "episodeNumber": 2,
+        "seasonNumber": 0,
+        "absoluteEpisodeNumber": 14,
+        "monitored": False,
+    }
+    remote = Inventory(
+        {
+            "series": [
+                show,
+                {**show, "id": 2, "tvdbId": 88, "title": "Same name"},
+                {**show, "id": 3, "tvdbId": 55, "seriesType": "daily"},
+            ],
+            "episode": [episode],
+            "episodefile": [{"id": 51, "seriesId": 1, "path": source_path, "size": 7}],
+            "history": [
+                {
+                    "id": 1,
+                    "seriesId": 1,
+                    "episodeId": 101,
+                    "eventType": "downloadFolderImported",
+                    "downloadId": "AA",
+                }
+            ],
+            "queue": [],
+            "rootfolder": [{"id": 1, "path": "/data/TV"}],
+            "downloadclient": [],
+            "qualityprofile": [],
+            "importlistexclusion": [],
+        }
+    )
+    lookups = []
+
+    def tmdb(request):
+        assert request.method == "GET" and request.url.params["external_source"] == "tvdb_id"
+        lookups.append(request.url.path)
+        results = [{"id": 711}] if request.url.path.endswith("/44") else [{"id": 12}, {"id": 13}]
+        return httpx.Response(200, json={"tv_results": results, "movie_results": [{"id": 25}]})
+
+    monkeypatch.setattr(
+        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(tmdb))
+    )
+    settings = SimpleNamespace(
+        client_profiles=[SimpleNamespace(id="disk")], library_folders=[], path_mappings=[]
+    )
+    client = Client([Torrent("aa", "Anime", disk, {"Anime/Special.mkv": 7})])
+    setup = SimpleNamespace(
+        roots=[disk],
+        settings=settings,
+        secrets={"tmdb-api-key": "demo"},
+        for_client=lambda _: SimpleNamespace(settings=settings, client=lambda: client),
+        path_under_root=lambda value, directory=False: Path(value).resolve(strict=True),
+    )
+    report = preview(setup, remote, "sonarr")
+    assert lookups == ["/3/find/44", "/3/find/88"]
+    imported = report["records"]["imported"]
+    assert next(r for r in imported if r["kind"] == "series")["tmdb_id"] == 711
+    assert next(r for r in imported if r["kind"] == "episodefile")["local_path"] == str(local)
+    ep = next(r for r in imported if r["kind"] == "episode")
+    assert (ep["season"], ep["absolute_number"], ep["monitored"], ep["local_path"]) == (
+        0,
+        14,
+        False,
+        str(local),
+    )
+    assert next(r for r in imported if r["kind"] == "season")["monitored"] is False
+    assert ("series", "untranslated_tvdb_id") in {
+        (r["kind"], r["reason"]) for r in report["records"]["conflicted"]
+    }
+    assert ("series", "daily_series") in {
+        (r["kind"], r["reason"]) for r in report["records"]["unsupported"]
+    }

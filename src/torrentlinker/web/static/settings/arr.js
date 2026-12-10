@@ -28,7 +28,7 @@ async function arrConnections(root) {
       await arrConnections(root);
     }));
     const preview = element("div");
-    if (saved && id === "radarr") actions.append(button(say("Preview import", "Simuler l’importation"), async () => {
+    if (saved) actions.append(button(say("Preview import", "Simuler l’importation"), async () => {
       const report = await request("arr", {action: "preview", app: id});
       showImportPreview(preview, report);
     }));
