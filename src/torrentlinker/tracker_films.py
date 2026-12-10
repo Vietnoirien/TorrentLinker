@@ -1418,6 +1418,7 @@ class TrackerFilms(TrackerRows, AgeRatings):
             key: film[key]
             for key in (
                 "id",
+                "tmdb",
                 "title",
                 "original_title",
                 "year",
@@ -1468,6 +1469,7 @@ class TrackerFilms(TrackerRows, AgeRatings):
             "id": "film-" + film["id"],
             "kind": "video",
             "film": film["id"],
+            "tmdb": film["tmdb"],
             **film.get("credits", {}),
             "title": film["title"],
             "year": film["year"],

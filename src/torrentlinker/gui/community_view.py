@@ -184,6 +184,7 @@ class BundledView(QWidget):
                             "ratings.js",
                             "requests.js",
                             "tracker-films.js",
+                            "follows.js",
                             "tracker-series.js",
                             "replace.js",
                             "watch.js",
@@ -209,6 +210,8 @@ class BundledView(QWidget):
                             "torrent-filters.js",
                             "file-access.js",
                             "file-access.css",
+                            "follows.js",
+                            "follows.css",
                         )
                     }
                     or self_view.channel_name == "shell"

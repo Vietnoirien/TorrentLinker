@@ -15,6 +15,7 @@ function feedsEnvironment() {
       type: "feeds-environment",
       value: {
         mode: "web",
+        app_base: document.baseURI,
         client: state.clientId,
         language,
         theme: document.documentElement.dataset.theme || "dark",

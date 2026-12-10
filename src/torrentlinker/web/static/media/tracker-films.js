@@ -142,6 +142,7 @@ function filmsFeature(row, content, description, actions) {
     const queue = button(say("Download", "Télécharger"), () => guard(() => filmsDownload(row.tracker, queue)), "media-primary");
     actions.append(queue);
   }
+  TLFollow.actions(row, actions); // Suivre
   actions.append(
     button(say(`Releases (${row.release_count || 0})`, `Releases (${row.release_count || 0})`), () => guard(() => filmsReleases(row)), "media-secondary"),
     button(say("Fix the film", "Corriger le film"), () => filmsRematch(row), "media-secondary"),

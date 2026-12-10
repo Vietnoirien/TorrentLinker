@@ -66,6 +66,10 @@ class FeedWorkspace:
             from torrentlinker.community_site import community_site
 
             return community_site(service.setup).request("items-" + parts[1], body)
+        if parts[0] == "follows":
+            return control.follows.request(
+                parts[1:], body, method, {k: v[-1] for k, v in query.items()}
+            )
         if parts == ["feed-options"] and method == "GET":
             return {
                 "categories": {

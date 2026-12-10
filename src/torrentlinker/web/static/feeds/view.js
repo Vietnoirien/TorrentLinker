@@ -119,7 +119,9 @@ async function loadFeeds() {
       editFeed(),
     ),
   );
+  if (await feedFollowsHook(sequence)) return;
   const community = $("feeds-community");
+  community.hidden = false;
   community.replaceChildren(button(feedText("Community rules","Règles communautaires"),()=>communityBrowseDialog("rss",async result=>{for(const rule of result.data.rules){if(rule.include?.length||rule.exclude?.length)throw Error(feedText("Legacy text filters need manual conversion before import.","Les anciens filtres textuels nécessitent une conversion manuelle."));await feedCall("feeds",{subscription:{name:rule.name.slice(0,100),query:rule.query||"",categories:rule.categories||[],preferences:rule.preferences||{},paused:true,mode:"review_only"}})}await navigate("feeds")})));
   const sidebar = $("feeds-sidebar");
   // The badge counts a subscription's items; unread ones make it the accent colour.

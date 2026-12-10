@@ -1,0 +1,59 @@
+"""Owner-authenticated endpoints of the Owner's film follows (#245). A route without a
+declaration is the Owner's alone (web/permissions.py)."""
+
+from __future__ import annotations
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+
+
+def follow_routes(app: FastAPI, service):
+    follows = service.feed_control.follows
+
+    def query(request: Request) -> dict[str, str]:
+        return dict(request.query_params)
+
+    @app.get("/api/follows")
+    def listing():
+        return follows.listing()
+
+    @app.post("/api/follows")
+    def create(body: dict):
+        return follows.create(body)
+
+    @app.get("/api/follows/tmdb-search")
+    def tmdb_search(request: Request):
+        return follows.request(["tmdb-search"], {}, "GET", query(request))
+
+    @app.get("/api/follows/poster")
+    def poster(path: str):
+        try:
+            found = follows.poster(path)
+        except (OSError, ValueError) as error:
+            raise HTTPException(404, "Poster unavailable.") from error
+        if found is None:
+            raise HTTPException(404, "Poster unavailable.")
+        return FileResponse(
+            found, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"}
+        )
+
+    @app.patch("/api/follows/{identifier}")
+    def update(identifier: str, body: dict):
+        return follows.update(identifier, body)
+
+    @app.delete("/api/follows/{identifier}")
+    def delete(identifier: str):
+        follows.remove(identifier)
+        return {"deleted": identifier}
+
+    @app.post("/api/follows/{identifier}/validate")
+    def validate(identifier: str):
+        return follows.validate(identifier)
+
+    @app.post("/api/follows/{identifier}/ignore")
+    def ignore(identifier: str):
+        return follows.ignore(identifier)
+
+    @app.post("/api/follows/{identifier}/search")
+    def search(identifier: str):
+        return follows.search_now(identifier)

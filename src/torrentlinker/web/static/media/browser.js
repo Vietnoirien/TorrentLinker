@@ -42,6 +42,7 @@ function rememberMediaView() {
 }
 async function loadMedia(append = false) {
   rememberMediaView();
+  if (!append) media.tmdbRows = []; // « Sur TMDb » is read again for the search this load answers
   if (!$("media-view").options.length) mediaViews();
   // "On the tracker" is the Tracker Films' own page: genre rows, or one genre's grid.
   if (media.kind === "video" && media.view === "tracker") return filmsLoad(append);
@@ -128,6 +129,7 @@ async function loadMedia(append = false) {
   mediaRender();
   window.scrollTo(0,savedScroll);scroller.scrollTop=savedInner;
   if(version!==media.request)return;
+  followsAfterLoad(version);
   if (media.kind === "music") await mediaPlaylists();
 }
 function mediaCanPreview(row) {
@@ -229,7 +231,7 @@ function mediaFeatureSlot(parent, className) {
 }
 function mediaRenderFeature(opening = false) {
   const root = $("media-feature");
-  const candidates = [...media.rows, ...media.continueRows, ...media.homeRows.flatMap(r => r.rows)];
+  const candidates = [...media.rows, ...(media.tmdbRows || []), ...media.continueRows, ...media.homeRows.flatMap(r => r.rows)];
   const row = candidates.find(item => item.id === media.featureId) || candidates.find(item => item.available !== false && item.artwork_url) || candidates.find(item => item.available !== false) || candidates[0];
   root.hidden = media.kind !== "video" || !row;
   $("view-media").dataset.feature = root.hidden ? "hidden" : "shown";
@@ -281,6 +283,7 @@ function mediaRenderFeature(opening = false) {
   }
   content.append(tags);
   const actions = element("div", undefined, "media-feature-actions");
+  if (row.tmdbOnly) { followsTmdbFeature(row, content, description, actions); content.append(actions); return; }
   if (row.film) { filmsFeature(row, content, description, actions); content.append(actions); return; }
   if (row.tracker) {
     // A film on c411, not in the library: its best release, and a way to queue it.
@@ -329,6 +332,7 @@ function mediaRenderFeature(opening = false) {
   info.append(summary, infoBody); info.open = !!media.infoOpen;
   info.ontoggle = () => { if (info.isConnected) media.infoOpen = info.open; };
   actions.append(play, seen, info);
+  TLFollow.actions(row, actions); // Suivre
   content.append(actions);
   const strip = element("div", undefined, "media-focus-strip"); strip.id = "media-focus-strip"; strip.setAttribute("aria-label", say("Select a featured title", "Choisir le titre mis en avant"));
   for (const item of media.rows) {
@@ -496,7 +500,7 @@ function mediaRowCard(item, row, track) {
   }, "media-row-card");
   card.dataset.id = item.id;
   card.setAttribute("aria-label", item.title); card.setAttribute("aria-pressed", String(item.id === media.featureId));
-  if (!item.tracker && !item.film) card.ondblclick = () => guard(() => mediaStart([item.id]));
+  if (!item.tracker && !item.film && !item.tmdbOnly) card.ondblclick = () => guard(() => mediaStart([item.id]));
   const art = mediaArt(item); if (item.film) filmsBadge(item, art); else if (typeof mediaRequestBadge === "function") mediaRequestBadge(item, art);
   card.append(art, element("strong", item.title), element("span", item.series_card ? say(`${item.episode_count} episodes`, `${item.episode_count} épisodes`) : [item.year, item.rating ? `★ ${item.rating}` : ""].filter(Boolean).join(" · ")));
   return card;

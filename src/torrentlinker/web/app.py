@@ -779,6 +779,7 @@ def create_app(
     from torrentlinker.arr_guard import ArrGuard
 
     file_storage.owner_of = ArrGuard(service).owner
+    agent_service.feed_control.follows.libraries = board.libraries
     auto_tidy = AutoTidy(
         directory,
         ranger.enqueue,
@@ -819,6 +820,9 @@ def create_app(
     from torrentlinker.web.feeds import feed_routes
 
     feed_routes(app, agent_service)
+    from torrentlinker.web.follows import follow_routes
+
+    follow_routes(app, agent_service)
     from torrentlinker.web.media import media_routes
 
     media_routes(app, agent_service, assistant)

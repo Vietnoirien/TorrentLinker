@@ -1,0 +1,166 @@
+"use strict";
+/* The Owner's film follows (#245, #246, #247; ADR-0034), shared by Médias (the Suivre switch and the
+   "Sur TMDb" row) and the RSS page (the Suivis tab). Each host defines say(), api() and TLInfo/TLToast. */
+(() => {
+  const el = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
+  const info = (text) => { const h = document.createElement("span"); h.innerHTML = TLInfo.html(text, say("More info", "Plus d’infos")); return h.firstChild; };
+  const btn = (text, fn, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = () => (typeof guard === "function" ? guard(fn, b) : fn()); return b; };
+  const GB = 1e9;
+  const size = (n) => `${(n / GB).toFixed(1).replace(".", say(".", ","))} ${say("GB", "Go")}`;
+  const toast = (t) => TLToast.show(t, "ok");
+  const ago = (ts) => {
+    const s = Math.max(0, Date.now() / 1000 - ts);
+    if (s < 3600) { const n = Math.max(1, Math.round(s / 60)); return say(`${n} min ago`, `il y a ${n} min`); }
+    if (s < 86400) { const n = Math.round(s / 3600); return say(`${n} h ago`, `il y a ${n} h`); }
+    const n = Math.round(s / 86400);
+    return say(`${n} d ago`, `il y a ${n} j`);
+  };
+  const dateText = (iso) => new Date(iso + "T12:00:00").toLocaleDateString(say("en-GB", "fr-FR"), { day: "numeric", month: "long", year: "numeric" });
+  const STATES = () => ({
+    waiting: [say("Waiting", "En attente"), "wait"],
+    found: [say("Found – to review", "Trouvé – à valider"), "found"],
+    sent: [say("Sent", "Envoyé"), "sent"],
+    library: [say("In the library", "Dans la bibliothèque"), "lib"],
+  });
+  const badge = (f, cls = "") => { const [t, k] = STATES()[f.state]; return el("span", t, `follow-state ${k} ${cls}`); };
+  const score = (r) => {
+    const s = el("span", r.score === null || r.score === undefined ? "?" : String(r.score), `media-score score-${r.color || "grey"} follow-score`);
+    s.title = "ReleaseScore"; return s;
+  };
+  const TEXT = () => ({
+    follow: say("A follow keeps this film in sight on every Indexer (the c411 Catalogue, RSS, paced searches of the other Indexers), even before it is out or available anywhere.", "Un suivi garde ce film à l’œil sur tous les Indexers (Catalogue c411, RSS, recherches espacées des autres Indexers), même s’il n’est pas encore sorti ni disponible nulle part."),
+    library: say("Each title keeps its library: the film is ranged into the one chosen here. Auto ranges it by its kind.", "Chaque titre garde sa bibliothèque : le film sera rangé dans celle choisie ici. Auto le range selon son type."),
+    delay: say("Wait before choosing, to let better releases arrive. None: the first accepted release is taken.", "Attente avant de choisir, pour laisser arriver de meilleures releases. Aucun : la première release acceptée est prise."),
+    profile: say("The rules that choose the release come from this ReleaseScore profile.", "Les règles de choix de la release viennent de ce profil ReleaseScore."),
+  });
+  const delayLabel = (m) => (m === 0 ? say("None", "Aucun") : m < 1440 ? `${m / 60} h` : say(`${m / 1440} d`, `${m / 1440} j`));
+
+  let cache = null;
+  const load = async () => (cache = await api("follows"));
+  const list = () => cache?.follows || [];
+  const byTmdb = (tmdb) => list().find((f) => f.tmdb === String(tmdb));
+  const libraryName = (id, options = cache?.options) => (id === "auto" ? say("Auto", "Auto") : options?.libraries.find((l) => l.id === id)?.label || id);
+  const posterNode = (f, cls = "") => {
+    const base = typeof environment !== "undefined" ? environment.app_base : "";
+    if (!f.poster || !base) return el("span", undefined, `follow-poster ${cls}`);
+    const img = el("img", undefined, `follow-poster ${cls}`); img.alt = ""; img.loading = "lazy"; img.src = new URL(f.poster, base).href; return img;
+  };
+
+  // ---- The follow's sheet (Modifier…) -------------------------------------------------------
+  function sheet(f) {
+    const o = cache.options, d = { library: f.library, delay: f.delay, profile: f.profile };
+    const dialog = el("dialog", undefined, "follow-dialog");
+    const head = el("div", undefined, "follow-head");
+    const title = el("div"); const h2 = el("h2", say("Follow of the film", "Suivi du film")); h2.append(" ", info(TEXT().follow));
+    const when = f.release_date && f.release_date > new Date().toISOString().slice(0, 10) ? say(` · out on ${dateText(f.release_date)}`, ` · sortie le ${dateText(f.release_date)}`) : "";
+    title.append(h2, el("p", `${f.title} (${f.year})${when}`, "follow-sub"));
+    head.append(posterNode(f), title); dialog.append(head);
+    const field = (label, tip, input) => { const l = el("label", undefined, "follow-field"); const t = el("span", label); t.append(" ", info(tip)); l.append(t, input); return l; };
+    const select = (options, value, on) => { const n = el("select"); for (const [v, t] of options) n.append(new Option(t, v)); n.value = value; n.onchange = () => on(n.value); return n; };
+    dialog.append(
+      field(say("Library", "Bibliothèque"), TEXT().library, select(o.libraries.map((l) => [l.id, libraryName(l.id)]), d.library, (v) => (d.library = v))),
+      field(say("Delay before choosing", "Délai avant de choisir"), TEXT().delay, select(o.delays.map((m) => [String(m), delayLabel(m)]), String(d.delay), (v) => (d.delay = Number(v)))),
+      field(say("ReleaseScore profile", "Profil ReleaseScore"), TEXT().profile, select([["", say(`Active profile (${o.profiles.active})`, `Profil actif (${o.profiles.active})`)], ...o.profiles.names.map((p) => [p, p])], d.profile, (v) => (d.profile = v))),
+    );
+    const actions = el("div", undefined, "follow-actions");
+    actions.append(
+      btn(say("Save", "Enregistrer"), async () => { await api(`follows/${f.id}`, d, "PATCH"); toast(say(`Follow saved: ${f.title}.`, `Suivi enregistré : ${f.title}.`)); dialog.close(); await changed(); }, "primary"),
+      btn(say("Cancel", "Annuler"), () => dialog.close()),
+      btn(say("Stop following", "Ne plus suivre"), async () => { await stop(f); dialog.close(); }, "follow-stop"),
+    );
+    dialog.append(actions);
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog); dialog.showModal();
+    return dialog;
+  }
+  async function stop(f) { await api(`follows/${f.id}`, undefined, "DELETE"); toast(say(`Follow stopped: ${f.title}.`, `Suivi arrêté : ${f.title}.`)); await changed(); }
+  async function changed() { await load(); document.dispatchEvent(new CustomEvent("follows-changed")); }
+
+  function switchNode(on, label, tip, onChange) {
+    const t = el("div", undefined, "media-replace-toggle follow-toggle");
+    t.setAttribute("role", "switch"); t.tabIndex = 0; t.setAttribute("aria-checked", String(!!on));
+    const text = el("span"); text.append(label, " ", info(tip));
+    t.append(el("span", undefined, "media-replace-switch"), text);
+    const flip = async () => {
+      const v = t.getAttribute("aria-checked") !== "true";
+      t.setAttribute("aria-checked", String(v));
+      try { await onChange(v); } catch (error) { t.setAttribute("aria-checked", String(!v)); TLToast.error?.(error); }
+    };
+    t.addEventListener("click", (e) => { if (e.target.closest(".info")) return; flip(); });
+    t.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && e.target === t) { e.preventDefault(); flip(); } });
+    return t;
+  }
+
+  // ---- Suivre on a film's panel (Médias) -----------------------------------------------------
+  function followable(row) {
+    const tmdb = String(row.tmdb || row.tmdb_id || "");
+    return /^\d{1,9}$/.test(tmdb) && row.kind === "video" && !row.series && !row.episode ? tmdb : "";
+  }
+  function actions(row, host) {
+    const tmdb = followable(row);
+    if (!tmdb || (typeof state !== "undefined" && state.setup?.owner === false)) return;
+    const box = el("div", undefined, "media-replace follow-line");
+    const tip = () => say(
+      "Follows this film with your default settings: library Auto, no delay, the active profile. Edit the details afterwards in RSS > Suivis.",
+      "Suit ce film avec vos réglages par défaut : bibliothèque Auto, délai aucun, profil actif. Détails modifiables ensuite dans RSS > Suivis.");
+    const node = switchNode(!!byTmdb(tmdb), say("Follow", "Suivre"), tip(), async (v) => {
+      if (v) {
+        const made = await api("follows", { tmdb, title: row.title, year: String(row.year || ""), client_id: typeof mediaClient === "function" ? mediaClient() : undefined });
+        toast(say(`Following: ${row.title}. Default settings, editable in RSS > Suivis.`, `Suivi : ${row.title}. Réglages par défaut, modifiables dans RSS > Suivis.`));
+        void made;
+      } else {
+        const f = byTmdb(tmdb);
+        if (f) { await api(`follows/${f.id}`, undefined, "DELETE"); toast(say(`Follow stopped: ${row.title}.`, `Suivi arrêté : ${row.title}.`)); }
+      }
+      await changed();
+    });
+    node.dataset.follow = tmdb;
+    box.append(node); host.append(box);
+    if (!cache) load().then(() => { node.setAttribute("aria-checked", String(!!byTmdb(tmdb))); }).catch(() => {});
+  }
+
+  // ---- A follow in the list -----------------------------------------------------------------
+  const foundLine = (f) => {
+    const r = f.found || f.sent;
+    if (!r) return null;
+    const line = el("div", undefined, "follow-release");
+    const name = el("span", r.name, "follow-release-name"); name.title = r.name;
+    const where = r.indexer === "c411" ? "c411" : (cache?.indexers?.[r.indexer] || r.indexer);
+    line.append(score(r), name, el("span", `${size(r.size)} · ${say(`${r.seeders} seeders`, `${r.seeders} sources`)} · ${where}`, "follow-release-facts"));
+    return line;
+  };
+  const stateNote = (f) => {
+    const date = f.release_date && f.release_date > new Date().toISOString().slice(0, 10) ? say(`Out on ${dateText(f.release_date)}. `, `Sortie le ${dateText(f.release_date)}. `) : "";
+    if (f.state === "library") return say("In the library", "Dans la bibliothèque");
+    if (f.state === "sent") {
+      const s = f.sent;
+      if (["refused", "failed", "uncertain"].includes(s.queue_status)) return say(`The send did not go through (${s.queue_status}). Check the download queue.`, `L’envoi n’a pas abouti (${s.queue_status}). Vérifiez la file de téléchargement.`);
+      return say(`Sent ${ago(s.at)}${s.auto ? " automatically" : ""}.`, `Envoyé ${ago(s.at)}${s.auto ? " automatiquement" : ""}.`);
+    }
+    if (f.state === "found") {
+      if (f.note === "blocked") return say(`Waiting: ${f.detail}`, `En attente : ${f.detail}`);
+      return f.note === "unverified" ? say("Only its title and year match: confirm it is the right film.", "Seuls son titre et son année correspondent : vérifiez que c’est le bon film.") : say("A release waits for your approval.", "Une release attend votre validation.");
+    }
+    if (f.note === "unreleased") return date + say("Not out yet.", "Pas encore sorti.");
+    if (f.note === "delay") { const at = new Date(Number(f.detail) * 1000).toLocaleString(say("en-GB", "fr-FR"), { dateStyle: "short", timeStyle: "short" }); return say(`A release was seen; the choice is made after the delay, ${at}.`, `Une release a été vue ; le choix se fait après le délai, ${at}.`); }
+    if (f.note === "ignored") return say("Release ignored; the search goes on.", "Release ignorée ; la recherche continue.");
+    return date + (f.detail ? say(`No release found (${f.detail}).`, `Aucune release trouvée (${f.detail}).`) : say("No release on the Indexers.", "Aucune release sur les Indexers."));
+  };
+  function review(f) {
+    const box = el("span", undefined, "follow-review");
+    box.append(
+      btn(say("Approve", "Valider"), async () => { const r = await api(`follows/${f.id}/validate`, {}); toast(say(`Sent: ${f.found?.name || f.title}.`, `Envoyé : ${f.found?.name || f.title}.`)); void r; await changed(); }, "primary follow-validate"),
+      btn(say("Ignore", "Ignorer"), async () => { await api(`follows/${f.id}/ignore`, {}); toast(say(`Release ignored: ${f.title}. The search goes on.`, `Release ignorée : ${f.title}. La recherche continue.`)); await changed(); }, "follow-ignore"),
+    );
+    return box;
+  }
+  function menuItems(f) {
+    return [
+      [say("Edit…", "Modifier…"), () => sheet(f)],
+      [say("Search now", "Chercher maintenant"), async () => { await api(`follows/${f.id}/search`, {}); toast(say(`Search done: ${f.title}.`, `Recherche faite : ${f.title}.`)); await changed(); }],
+      [say("Stop following", "Ne plus suivre"), () => stop(f)],
+    ];
+  }
+
+  window.TLFollow = { load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
+})();

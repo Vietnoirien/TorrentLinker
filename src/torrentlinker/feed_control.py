@@ -41,6 +41,9 @@ class FeedControl:
         )
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
+        from torrentlinker.follows import Follows
+
+        self.follows = Follows(self)
 
     def start(self):
         if self.thread is None:
@@ -60,6 +63,10 @@ class FeedControl:
                 self.tick()
             except Exception:
                 # Per-feed errors are persisted. Never log source URLs or keys.
+                pass
+            try:
+                self.follows.tick(self.stop)
+            except Exception:
                 continue
 
     def inventory(self, *, refresh: bool = False, client_ids: list[str] | None = None) -> dict:

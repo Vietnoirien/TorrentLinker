@@ -1,0 +1,65 @@
+/* The Owner's film follows (#245-#247): the Suivre switch, the Suivis tab, its header and the sheet. */
+.follow-line { margin-left: 14px; }
+.follow-dialog { background: #202932; color: #e2e9ed; border: 1px solid #33404b; border-radius: 14px; padding: 20px; width: min(460px, 92vw); font: 14px/1.4 system-ui, sans-serif; }
+.follow-dialog::backdrop { background: #0009; }
+.follow-head { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.follow-head .follow-poster { width: 52px; height: 78px; }
+.follow-head h2 { margin: 0; font-size: 19px; }
+.follow-sub { margin: 4px 0 0; opacity: .8; font-size: 13px; }
+.follow-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 11px 0; }
+.follow-field > span { display: inline-flex; align-items: center; gap: 4px; }
+.follow-field select { padding: 6px 8px; border-radius: 8px; border: 1px solid #33404b; background: #26323c; color: inherit; font: inherit; min-width: 150px; }
+.follow-actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+.follow-actions .follow-stop { margin-left: auto; }
+.follow-actions button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid #33404b; background: #26323c; color: #e2e9ed; cursor: pointer; }
+.follow-actions .primary { background: #80bdb6; color: #102a2b; border-color: #80bdb6; font-weight: 600; }
+.follow-poster { display: inline-block; flex: none; border-radius: 4px; object-fit: cover; background: #26323c; }
+.follow-state { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--text, #cdd8df); white-space: nowrap; }
+.follow-state.found { background: #fff3d6; border-color: #c98a1b; color: #7a4f00; }
+:root[data-theme="dark"] .follow-state.found { background: #3a2f12; border-color: #edbf73; color: #edbf73; }
+.follow-state.sent { background: #dcf6e8; border-color: #1f9d63; color: #11633f; }
+:root[data-theme="dark"] .follow-state.sent { background: #123a2a; border-color: #4ad394; color: #4ad394; }
+.follow-state.lib { background: #d6ece9; border-color: #3f9a90; color: #0f5b53; }
+:root[data-theme="dark"] .follow-state.lib { background: #263e43; border-color: #80bdb6; color: #80bdb6; }
+.follow-state.wait { color: var(--muted, #98aab7); }
+.follow-score { display: inline-block; min-width: 34px; text-align: center; padding: 1px 8px; border-radius: 999px; font-weight: 700; font-size: 12px; background: #d9f3e4; color: #11633f; }
+.follow-score.score-yellow { background: #fff3d6; color: #7a4f00; }
+.follow-score.score-grey { background: #e3e8ec; color: #4b5b66; }
+.follow-score.score-red { background: #fbdcdc; color: #8a1f1f; }
+.follow-release { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.follow-release-name { font-family: ui-monospace, monospace; font-size: 12px; max-width: 165px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.follow-release-facts { opacity: .75; flex-basis: 100%; font-size: 12px; }
+.follow-review { display: inline-flex; gap: 6px; margin-right: 6px; }
+.follow-review button { font: inherit; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--text, #e2e9ed); cursor: pointer; }
+.follow-review .primary { background: #80bdb6; color: #102a2b; border-color: #80bdb6; font-weight: 600; }
+.follow-global { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 10px 14px; border: 1px solid var(--line, #33404b); border-radius: 12px; background: var(--panel, #202932); margin: 0 0 14px; font-size: 14px; }
+.follow-limits { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.follow-limits-title { color: var(--muted, #98aab7); margin-left: 8px; }
+.follow-limits input { width: 70px; min-width: 0; }
+.follow-limits label { display: inline-flex; }
+.follow-global input { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--text, #e2e9ed); font: inherit; }
+.follow-toggle { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; user-select: none; }
+.follow-global .media-replace-switch, .follow-dialog .media-replace-switch { position: relative; flex: none; width: 36px; height: 20px; border-radius: 10px; background: #5a6a76; transition: background .15s; }
+.follow-global .media-replace-switch::after, .follow-dialog .media-replace-switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.follow-global [aria-checked="true"] .media-replace-switch, .follow-dialog [aria-checked="true"] .media-replace-switch { background: #80bdb6; }
+.follow-global [aria-checked="true"] .media-replace-switch::after, .follow-dialog [aria-checked="true"] .media-replace-switch::after { transform: translateX(16px); }
+.follow-global .follow-toggle { color: var(--text, #e2e9ed); }
+/* Onglets Abonnements | Suivis (RSS) */
+.follow-tabs { display: inline-flex; padding: 2px; border: 1px solid var(--line, #33404b); border-radius: 999px; background: var(--raised, #26323c); }
+.follow-tab { font: inherit; font-size: 13px; padding: 3px 12px; border: 0; border-radius: 999px; background: transparent; color: var(--muted, #98aab7); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.follow-tab[aria-selected="true"] { background: var(--accent, #80bdb6); color: var(--accent-text, #102a2b); font-weight: 600; }
+.follow-tab-count { background: var(--warning, #edbf73); color: #3a2f12; border-radius: 999px; padding: 0 6px; font-size: 11px; font-weight: 700; }
+.follow-film { display: flex; gap: 10px; align-items: center; }
+.follow-film > div { min-width: 0; }
+.follow-film strong, .follow-film .muted { display: block; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.follow-film .follow-poster { width: 34px; height: 51px; }
+.follow-last { font-size: 12px; margin-top: 3px; white-space: nowrap; }
+.follow-row-actions { white-space: nowrap; }
+.follow-row-actions > * { vertical-align: middle; }
+#follows-body table { width: 100%; }
+#follows-body td, #follows-body th { padding-left: 8px; padding-right: 8px; }
+.follows-body { padding: 0; }
+/* « Sur TMDb » sous la recherche de Médias */
+.follows-tmdb { margin-top: 18px; }
+.follows-note { font-weight: 600; }
+.media-poster-badge.followed { background: #263e43; color: #80bdb6; border: 1px solid #80bdb6; }
