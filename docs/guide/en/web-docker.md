@@ -138,6 +138,38 @@ Remove an old folder from Settings before disconnecting its storage. Folder remo
 
 Entering a path does not provide access. Missing storage is never treated as empty, and container free space is never substituted for seedbox capacity.
 
+### Disks mounted after Docker starts
+
+A container sees a host disk only if the disk was mounted before the container started. A disk listed with `nofail` in `/etc/fstab` can finish mounting after Docker has already started its containers, for example a large hard disk that spins up slowly. The container then sees the empty folder under the mount point. TorrentLinker finds no media there, and anything the Torrent Client writes to that folder lands on the system disk.
+
+To check, compare the disk the host sees with the one each container sees. Replace `/library` with your mount point and `qbittorrent` with your client's container name:
+
+```bash
+findmnt /library
+```
+
+```bash
+docker exec torrentlinker df -h /library
+```
+
+```bash
+docker exec qbittorrent df -h /library
+```
+
+All three should name the same device, such as `/dev/sdc1`. If a container shows the system disk instead, restart it. Downloads pause for a few seconds:
+
+```bash
+docker restart qbittorrent torrentlinker
+```
+
+To stop it happening at the next boot, make Docker wait for your disks. This drop-in names the systemd mount units of `/library`, `/saves` and `/windocs`. List yours with `systemctl list-units --type=mount`, then run:
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d && printf '[Unit]\nWants=library.mount saves.mount windocs.mount\nAfter=library.mount saves.mount windocs.mount\n' | sudo tee /etc/systemd/system/docker.service.d/wait-for-disks.conf && sudo systemctl daemon-reload
+```
+
+`systemctl show docker -p After` should now list the three units. If a disk fails to mount at all, Docker still starts so your other containers keep running, and that disk's folder is empty again in the containers. If you'd rather Docker not start without the disk, write `RequiresMountsFor=/library /saves /windocs` instead of the two lines. That also keeps every other container down until the disk is back.
+
 ## Client addresses
 
 Containers on one Docker network can use service names, such as `http://qbittorrent:8080`. Docker Desktop provides `host.docker.internal` for host services. Native Linux Docker Engine may need `extra_hosts: ["host.docker.internal:host-gateway"]`. The service must listen on a reachable interface and its firewall must allow the connection. `localhost` always means the TorrentLinker container in this deployment.

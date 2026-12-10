@@ -144,6 +144,38 @@ Une seedbox accessible en SFTP, FTPS ou FTP peut être montée sur l'hôte avec 
 
 Un chemin saisi ne rend pas les fichiers accessibles. Si le dossier n'est pas monté, TorrentLinker affiche ce qui manque et refuse l'opération concernée. Il ne prend pas l'espace libre du conteneur pour celui de la seedbox.
 
+### Disques montés après le démarrage de Docker
+
+Un conteneur ne voit un disque de l'hôte que s'il était monté avant son démarrage. Un disque déclaré avec `nofail` dans `/etc/fstab` peut finir de se monter après que Docker a lancé ses conteneurs, par exemple un gros disque dur lent à démarrer. Le conteneur voit alors le dossier vide qui se trouve sous le point de montage. TorrentLinker n'y trouve aucun média, et ce que le client torrent y écrit part sur le disque système.
+
+Pour vérifier, comparez le disque vu par l'hôte et celui vu par chaque conteneur. Remplacez `/library` par votre point de montage et `qbittorrent` par le nom du conteneur de votre client :
+
+```bash
+findmnt /library
+```
+
+```bash
+docker exec torrentlinker df -h /library
+```
+
+```bash
+docker exec qbittorrent df -h /library
+```
+
+Les trois doivent indiquer le même périphérique, par exemple `/dev/sdc1`. Si un conteneur affiche le disque système, redémarrez-le. Les téléchargements s'interrompent quelques secondes :
+
+```bash
+docker restart qbittorrent torrentlinker
+```
+
+Pour que cela ne se reproduise pas au prochain démarrage, faites attendre vos disques à Docker. Ce fichier nomme les unités de montage systemd de `/library`, `/saves` et `/windocs`. Listez les vôtres avec `systemctl list-units --type=mount`, puis lancez :
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d && printf '[Unit]\nWants=library.mount saves.mount windocs.mount\nAfter=library.mount saves.mount windocs.mount\n' | sudo tee /etc/systemd/system/docker.service.d/wait-for-disks.conf && sudo systemctl daemon-reload
+```
+
+`systemctl show docker -p After` doit maintenant lister les trois unités. Si un disque ne se monte pas du tout, Docker démarre quand même pour que vos autres conteneurs tournent, et le dossier de ce disque est de nouveau vide dans les conteneurs. Si vous préférez que Docker ne démarre pas sans le disque, écrivez `RequiresMountsFor=/library /saves /windocs` à la place des deux lignes. Tous les autres conteneurs restent alors arrêtés jusqu'au retour du disque.
+
 ## Clients sur le même hôte
 
 Deux services Docker sur un même réseau peuvent utiliser un nom de service, par exemple `http://qbittorrent:8080`. Pour un client exécuté sur l'hôte Docker Desktop, utilisez `host.docker.internal`. Avec Docker Engine sous Linux, une configuration `extra_hosts: ["host.docker.internal:host-gateway"]` peut être nécessaire. Le service doit écouter sur une interface accessible et le pare-feu doit autoriser la connexion.
