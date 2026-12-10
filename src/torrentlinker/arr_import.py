@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -24,6 +25,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from torrentlinker.arr_preview import BUCKETS, rows
 from torrentlinker.arr_sources import App, ArrConnections, ArrSource
@@ -125,6 +127,7 @@ class ArrImport:
             "records": journal["records"],
             "takeover": journal.get("takeover"),
             "waiting_for": "stop" if journal["status"] == "waiting" else "",
+            "stop_hint": journal.get("stop_hint", ""),
             "probe_failures": journal.get("probe_failures", 0),
             "deletable": journal.get("deletable", []) if journal.get("takeover") else [],
         }
@@ -179,6 +182,7 @@ class ArrImport:
         self._films(app, snapshot, journal)
         self._exclusions(app, snapshot, journal)
         journal["deletable"] = self._deletable(app, snapshot)
+        journal["stop_hint"] = self._stop_hint(app, snapshot)
         if (taken := self._taken(app)) and taken.get("url") == snapshot["status"]["url"]:
             journal["takeover"] = {"at": taken["at"], "how": taken["how"], "run_id": taken["run"]}
             journal["status"] = "taken_over"
@@ -367,7 +371,9 @@ class ArrImport:
             ).fetchone()
         follow = old["follow"] if old else ""
         if movie.get("monitored") and (not old or old["digest"] != digest or not follow):
-            follow = self._follow(movie, tmdb, library, held, bool(old and old["follow"]), follow)
+            follow = self._follow(
+                app, journal, movie, tmdb, library, held, bool(old and old["follow"])
+            )
         counts = journal["records"]
         with self.lock, self.db:
             if old is None:
@@ -393,7 +399,7 @@ class ArrImport:
                 )  # fmt: skip
                 counts["updated"] += 1
 
-    def _follow(self, movie, tmdb, library, held, ours, known) -> str:
+    def _follow(self, app, journal, movie, tmdb, library, held, ours) -> str:
         """The film's follow: created once, never duplicated, its library kept (#247)."""
         existing = self.follows.by_tmdb(tmdb)
         if existing is None:
@@ -403,6 +409,8 @@ class ArrImport:
                 "year": str(movie.get("year") or ""),
                 "library": library,
             }
+            if not self._taken(app):  # the Source still manages the film: inactive until takeover
+                body["held_by"] = f"{app}:{journal['run_id']}"
             if held:  # the Library has not scanned this film yet: nothing is downloaded for it
                 body["auto"] = False
             return str(self.follows.create(body)["id"])
@@ -460,6 +468,7 @@ class ArrImport:
                 taken = {}
             taken[app] = {"url": url, "at": at, "how": how, "run": journal["run_id"]}
             atomic_private(self.taken_path, json.dumps(taken).encode())
+        self.follows.release_holds(app)
         journal["takeover"] = {"at": at, "how": how, "run_id": journal["run_id"]}
         journal["status"] = "taken_over"
         self._save(journal)
@@ -486,6 +495,28 @@ class ArrImport:
                 self._take_over(app, url, journal, "stopped")
             else:
                 self._save(journal)
+
+    @staticmethod
+    def _stop_hint(app: str, snapshot: dict[str, Any]) -> str:
+        """How the Owner stops the Source: a Docker container is named by the host of the
+        address it was connected with, when that is a bare service name."""
+        host = urlsplit(snapshot["status"]["url"]).hostname or ""
+        if snapshot["system"].get("isDocker") is True and re.fullmatch(r"[A-Za-z][\w-]*", host):
+            if host.lower() != "localhost":
+                return f"docker stop {host}"
+        return f"Arrêtez {app.title()} depuis son service ou son application."
+
+    def download_clients(self, app: App) -> list[dict[str, Any]]:
+        """What the confirmation would disable: read live, nothing written."""
+        return [
+            {
+                "id": row["id"],
+                "name": row.get("name") or "",
+                "implementation": row.get("implementation") or "",
+                "enabled": row.get("enable") is not False,
+            }
+            for row in rows(self.make_source(app), "downloadclient")
+        ]
 
     # -- The last screen ---------------------------------------------------------------------
 

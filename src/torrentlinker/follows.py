@@ -100,6 +100,7 @@ class Follows:
                 ("cutoff", "INTEGER DEFAULT 90"),
                 ("upgrade_checked", "REAL DEFAULT 0"),
                 ("keep_library", "INTEGER DEFAULT 0"),
+                ("held_by", "TEXT DEFAULT ''"),
             ):
                 if column not in have:
                     self.db.execute(f"ALTER TABLE follow ADD COLUMN {column} {ddl}")
@@ -290,6 +291,8 @@ class Follows:
             "upgrade": row["upgrade"],
             "cutoff": row["cutoff"],
             "keep_library": row["keep_library"],
+            "held_until_takeover": bool(row["held_by"]),
+            "held_source": row["held_by"].partition(":")[0],
             "last_search": row["last_search"] or None,
             "next_search": row["next_search"] or None,
             "found": found,
@@ -523,7 +526,7 @@ class Follows:
             "imdb": facts.get("imdb", ""), "runtime": facts.get("runtime", 0), "poster": poster,
             "library": "auto", "delay": 0, "profile": "", "auto": auto, "retry": retry,
             "upgrade": upgrade, "cutoff": cutoff, "keep_library": keep,
-            "created": self.clock(), **fields,
+            "created": self.clock(), "held_by": str(body.get("held_by") or ""), **fields,
         }  # fmt: skip
         with self.lock, self.db:
             self.db.execute(
@@ -573,10 +576,26 @@ class Follows:
             self._note(identifier, "ignored", "")
             return self.follow(identifier)
 
+    @staticmethod
+    def _refuse_held(row: dict[str, Any]) -> None:
+        if row["held_by"]:
+            source = row["held_by"].partition(":")[0].title()
+            raise ValueError(
+                f"{source} gère encore ce film : le suivi démarre quand {source} s'arrête."
+            )
+
+    def release_holds(self, source: str) -> int:
+        """Takeover of a Source (#256): its imported follows start on the next tick."""
+        with self.lock, self.db:
+            return self.db.execute(
+                "UPDATE follow SET held_by='' WHERE held_by LIKE ?", (f"{source}:%",)
+            ).rowcount
+
     def validate(self, identifier: str) -> dict[str, Any]:
         """Send the proposed release through the download queue into its Download Folder."""
         with self._busy:
             row = self._row(identifier)
+            self._refuse_held(row)
             found = row["found"]
             if not found:
                 raise ValueError("No release is waiting for review.")
@@ -597,7 +616,7 @@ class Follows:
     def search_now(self, identifier: str) -> dict[str, Any]:
         """One paced search of every Indexer for this film."""
         with self._busy:
-            self._row(identifier)
+            self._refuse_held(self._row(identifier))
             self.refresh(identifier, live=True, force=True)
             return self.follow(identifier)
 
@@ -792,7 +811,7 @@ class Follows:
         choose the best release once the delay has passed, and send it when the follow does."""
         with self._busy:
             row = self._row(identifier)
-            if self._held(row) or row["sent"]:
+            if row["held_by"] or self._held(row) or row["sent"]:
                 return
             now = self.clock()
             known = {c["hash"]: c for c in row["candidates"]}
@@ -1012,6 +1031,8 @@ class Follows:
         due = []
         queue = self._queue_status()
         for row in self._rows():
+            if row["held_by"]:  # a Source still manages this film (#256)
+                continue
             if self._held(row):
                 if row["upgrade"]:
                     self._upgrade(row, now)

@@ -1395,6 +1395,10 @@ def create_app(
     def import_arr_status(source: ArrApp) -> dict:
         return arr_import.status(source)
 
+    @app.get("/api/arr/{source}/download-clients")
+    def arr_download_clients(source: ArrApp) -> list:
+        return arr_import.download_clients(source)
+
     @app.get("/api/arr/{source}/import/{run_id}")
     def import_arr_run(source: ArrApp, run_id: str) -> dict:
         return arr_import.status(source, run_id)

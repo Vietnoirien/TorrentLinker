@@ -321,3 +321,57 @@ def test_a_confirmation_cannot_widen_what_the_connector_writes(radarr):
     with pytest.raises(ValueError):
         source.disable_download_client({"id": "1/../../movie/1"})
     assert radarr.radarr.writes == []
+
+
+def searches(w):
+    return len(w.indexers.searched("nebula.example"))
+
+
+def test_imported_follows_stay_inactive_until_takeover(radarr):
+    run(radarr)
+    followed = {f["tmdb"]: f for f in radarr.browser.get("/api/follows").json()["follows"]}
+    assert all(f["held_until_takeover"] and f["held_source"] == "radarr" for f in followed.values())
+    assert radarr.follows.tick() == 0 and searches(radarr) == 0
+    for action in (radarr.follows.search_now, radarr.follows.validate):
+        with pytest.raises(ValueError, match="Radarr"):
+            action(followed[FURIOSA]["id"])
+    assert radarr.client.downloads == []
+    radarr.radarr.up = False  # Radarr stops answering: the hold ends
+    for _ in range(STOPPED_AFTER):
+        radarr.clock_now[0] += PROBE_EVERY
+        radarr.importer.watch()
+    after = {f["tmdb"]: f for f in radarr.browser.get("/api/follows").json()["follows"]}
+    assert not any(f["held_until_takeover"] for f in after.values())
+    assert radarr.follows.tick() >= 1 and searches(radarr) >= 1
+
+
+def test_the_confirmed_takeover_releases_the_holds_too(radarr):
+    run(radarr)
+    radarr.radarr.allow_write = True
+    run(radarr, confirm_disable_clients=True)
+    follows = radarr.browser.get("/api/follows").json()["follows"]
+    assert follows and not any(f["held_until_takeover"] for f in follows)
+
+
+def test_a_follow_the_owner_made_before_the_import_is_not_held(radarr):
+    mine = radarr.browser.post("/api/follows", json={"tmdb": FURIOSA}).json()
+    run(radarr)
+    follows = {f["tmdb"]: f for f in radarr.browser.get("/api/follows").json()["follows"]}
+    assert follows[FURIOSA]["id"] == mine["id"] and not follows[FURIOSA]["held_until_takeover"]
+    assert follows[DUNE]["held_until_takeover"]
+
+
+def test_the_confirm_dialog_lists_the_download_clients_and_the_stop_hint(radarr):
+    listed = radarr.browser.get("/api/arr/radarr/download-clients").json()
+    assert listed == [
+        {"id": 1, "name": "qBittorrent", "implementation": "QBittorrent", "enabled": True},
+        {"id": 2, "name": "Usenet", "implementation": "", "enabled": False},
+    ]
+    assert "PRIVATE" not in json.dumps(listed) and radarr.radarr.writes == []
+    assert run(radarr)["stop_hint"] == "Arrêtez Radarr depuis son service ou son application."
+    from torrentlinker.arr_import import ArrImport
+
+    docker = {"system": {"isDocker": True}, "status": {"url": "http://radarr:7878"}}
+    assert ArrImport._stop_hint("radarr", docker) == "docker stop radarr"
+    docker["status"]["url"] = "http://192.168.1.4:7878"
+    assert ArrImport._stop_hint("radarr", docker).startswith("Arrêtez Radarr")
