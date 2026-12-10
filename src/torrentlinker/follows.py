@@ -35,7 +35,8 @@ DEFAULTS = {
     "retry": False,
 }  # fmt: skip
 STALL_HOURS = 72  # a sent release whose progress has not moved this long has failed (#251)
-FAILED_STATES = {"error", "missingFiles"}  # the client's own verdict: its check or its disk failed
+# The client's error and missingFiles states come from its disk (unmounted, full, no right):
+# never the release's fault, so they never reject it; the Owner sees them in the client.
 DOWNLOADING_STATES = ("downloading", "stalledDL", "metaDL", "forcedDL", "queuedDL")
 GB = 1024**3
 FILM_CATEGORY = 2000
@@ -956,10 +957,10 @@ class Follows:
         due = []
         queue = self._queue_status()
         for row in self._rows():
+            if self._held(row):
+                continue
             if row["sent"]:
                 self._review_sent(row, queue)
-                continue
-            if self._held(row):
                 continue
             self.refresh(row["id"])
             if row["next_search"] <= now and self._released(row, now):
@@ -989,11 +990,12 @@ class Follows:
             return ""
         if torrent is None:
             return ""
-        if torrent.state in FAILED_STATES:
-            return f"The client reports {torrent.state}: its check of the download failed."
         now = self.clock()
         watch = json.loads(row["watch"]) if row["watch"] else {}
-        if torrent.progress >= 1 or not torrent.state.startswith(DOWNLOADING_STATES):
+        if torrent.progress >= 1:
+            self._write(row["id"], {"watch": json.dumps({"done": True})})
+            return ""  # complete: never looked at again
+        if not torrent.state.startswith(DOWNLOADING_STATES):
             moving = True
         else:
             moving = watch.get("progress") != torrent.progress
@@ -1011,7 +1013,7 @@ class Follows:
         follow's switch is on; off, the failure waits for the Owner."""
         with self._busy:
             row = self._row(row["id"])
-            if not row["sent"]:
+            if not row["sent"] or '"done"' in (row["watch"] or ""):
                 return
             reason = self._failure(row, queue)
             if not reason:

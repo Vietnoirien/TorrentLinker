@@ -44,10 +44,10 @@ def sent_by_hand(world, **body):
     return made["id"]
 
 
-def fail(world, state="error"):
-    world.client.by_hash[world.hash] = dataclasses.replace(
-        world.client.by_hash[world.hash], state=state
-    )
+def fail(world):
+    """The sent release stalls past the limit: a clean failure."""
+    world.follows.tick()  # the first look starts the watch
+    world.clock.advance(80 * HOUR)
 
 
 def test_the_switch_is_off_by_default_with_a_header_default_and_a_follow_override(world):
@@ -97,7 +97,8 @@ def test_a_blocked_release_is_never_proposed_again(world):
 def test_a_torrent_not_added_by_torrentlinker_stays_in_the_client(world):
     sent_by_hand(world, retry=True)
     mine = world.client.by_hash[world.hash]
-    world.client.by_hash[world.hash] = dataclasses.replace(mine, state="error", tags=frozenset())
+    world.client.by_hash[world.hash] = dataclasses.replace(mine, tags=frozenset())
+    fail(world)
     world.follows.tick()
     assert listed(world)["found"]["hash"] == OTHER
     assert world.client.removed == []
@@ -130,3 +131,27 @@ def test_an_uncertain_send_is_never_retried_with_the_switch_on_or_off(world, ret
         world.follows.tick()
     found = listed(world)
     assert found["state"] == "sent" and found["sent"]["hash"] == world.hash
+
+
+@pytest.mark.parametrize("state", ["error", "missingFiles"])
+def test_a_disk_error_in_the_client_never_rejects_the_release(world, state):
+    sent_by_hand(world, retry=True)
+    mine = world.client.by_hash[world.hash]
+    world.client.by_hash[world.hash] = dataclasses.replace(mine, state=state)
+    for _ in range(3):
+        world.clock.advance(100 * HOUR)
+        world.follows.tick()
+    row = listed(world)
+    assert row["state"] == "sent" and row["note"] != "failed" and world.client.removed == []
+
+
+def test_a_completed_download_is_never_judged_again(world):
+    sent_by_hand(world, retry=True)
+    mine = world.client.by_hash[world.hash]
+    world.client.by_hash[world.hash] = dataclasses.replace(mine, progress=1.0)
+    world.follows.tick()
+    world.client.by_hash[world.hash] = dataclasses.replace(mine, progress=0.5)
+    world.follows.tick()
+    world.clock.advance(100 * HOUR)
+    world.follows.tick()
+    assert listed(world)["state"] == "sent" and world.client.removed == []
