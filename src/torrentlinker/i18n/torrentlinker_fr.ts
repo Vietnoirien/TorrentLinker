@@ -3237,6 +3237,10 @@ Désactiver « Ajouter .part aux noms des fichiers incomplets » dans Transmissi
 <context>
     <name>LibraryModel</name>
     <message>
+        <source>Hard link</source>
+        <translation>Lien physique</translation>
+    </message>
+    <message>
         <source>Orphan · in seeded pack</source>
         <translation>Orphelin · dans un pack en seed</translation>
     </message>
