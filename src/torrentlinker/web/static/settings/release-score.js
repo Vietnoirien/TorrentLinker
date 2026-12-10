@@ -51,6 +51,9 @@ function settingsReleaseScore(form) {
     "Media's tracker rows show films whose best c411 release scores at least this much.",
     "Les rangées du tracker dans Médias montrent les films dont la meilleure release c411 atteint ce score.",
   );
+  // Faire confiance aux noms des releases.
+  const trust = field(fields, say("Trust release names", "Faire confiance aux noms des releases"), data, "trust_names", "checkbox");
+  { const tip = document.createElement("span"); tip.innerHTML = TLInfo.html(say("Off: a quality read only from a release name is no proof. On: resolution, source, codec and language may be read from the name, and marked “name” where they count. A work’s identity still needs a verified id.", "Désactivé : une qualité lue seulement dans le nom d’une release ne prouve rien. Activé : la résolution, la source, le codec et la langue peuvent être lus dans le nom, et sont marqués « nom » là où ils comptent. L’identité d’une œuvre exige toujours un identifiant vérifié."), say("More info", "Plus d’infos")); trust.parentElement.append(" ", tip.firstChild); trust.parentElement.style.gridColumn = "1 / -1"; }
   const edit = field(
     fields,
     say("Edit profile", "Modifier le profil"),

@@ -64,3 +64,21 @@
 .follows-tmdb { margin-top: 18px; }
 .follows-note { font-weight: 600; }
 .media-poster-badge.followed { background: #263e43; color: #80bdb6; border: 1px solid #80bdb6; }
+
+/* the three switches (#247, #250, #251) */
+.follow-defaults { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding-top: 10px; border-top: 1px solid var(--line, #33404b); }
+.follow-defaults .follow-limits-title { margin-left: 0; }
+.follow-upgrade-group { display: inline-flex; align-items: center; gap: 10px; }
+.follow-cutoff-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted, #98aab7); }
+.follow-cutoff { width: 64px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--text, #e2e9ed); font: inherit; }
+.follow-sheet-rule { border-top: 1px solid var(--line, #33404b); margin: 14px 0 4px; }
+.follow-cutoff-row { margin-left: 44px; }
+.follow-cutoff-row[hidden] { display: none; }
+.follow-settings { flex-direction: column; align-items: flex-start; max-width: 560px; }
+.follow-settings p { margin: 0; }
+
+.follow-global.folded { flex-wrap: nowrap; gap: 6px 14px; padding: 8px 14px; font-size: 13px; }
+.follow-global.folded > .muted { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.follow-sum-main { font-weight: 600; white-space: nowrap; }
+.follow-fold { margin-left: auto; font: inherit; padding: 2px 9px; border: 1px solid var(--line, #33404b); border-radius: 8px; background: var(--raised, #26323c); color: inherit; cursor: pointer; }
+.follow-spacer { flex: 1; }

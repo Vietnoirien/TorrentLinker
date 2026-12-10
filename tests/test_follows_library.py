@@ -66,9 +66,10 @@ def tidy_with(w, kept=None):
 def test_a_follow_remembers_its_library_and_auto_forgets_it(world):  # noqa: F811
     library = str(world.films)
     world.follows.libraries = lambda: [{"path": library}]
-    made = follow(world, library=library)
     assert world.follows.settings()["keep_library"] is False
     world.follows.set_settings({"keep_library": True})
+    made = follow(world, library=library)
+    assert made["keep_library"] is True  # a new follow starts from the setting
     assert world.follows.kept_library(world.hash, {}) == ""  # no release sent yet
     row = {"id": made["id"]}
     sent = json.dumps({"hash": world.hash})
@@ -78,9 +79,27 @@ def test_a_follow_remembers_its_library_and_auto_forgets_it(world):  # noqa: F81
     assert world.follows.kept_library("f" * 40, {"tmdbId": DUNE, "tmdbType": "movie"}) == library
     world.browser.patch(f"/api/follows/{row['id']}", json={"library": "auto"})
     assert world.follows.kept_library(world.hash, {}) == ""
-    world.follows.set_settings({"keep_library": False})
     world.follows.remember_library("film", DUNE, library)
-    assert world.follows.kept_library(world.hash, {}) == ""  # switch off
+    world.browser.patch(f"/api/follows/{row['id']}", json={"keep_library": False})
+    assert world.follows.kept_library(world.hash, {}) == ""  # the follow's switch is off
+
+
+def test_a_follows_own_switch_overrides_the_setting(world):  # noqa: F811
+    library = str(world.films)
+    world.follows.libraries = lambda: [{"path": library}]
+    made = follow(world, library=library)
+    assert made["keep_library"] is False
+    world.follows._write(made["id"], {"sent": json.dumps({"hash": world.hash})})
+    assert world.follows.kept_library(world.hash, {}) == ""
+    world.browser.patch(f"/api/follows/{made['id']}", json={"keep_library": True})
+    assert world.follows.kept_library(world.hash, {}) == library  # on for this follow only
+    world.follows.set_settings({"keep_library": True})
+    world.browser.patch(f"/api/follows/{made['id']}", json={"keep_library": False})
+    assert world.follows.kept_library(world.hash, {}) == ""  # off for this follow only
+    # A title found by TMDb id has no follow: the setting stays its default.
+    assert world.follows.kept_library("f" * 40, {"tmdbId": DUNE, "tmdbType": "movie"}) == library
+    world.follows.set_settings({"keep_library": False})
+    assert world.follows.kept_library("f" * 40, {"tmdbId": DUNE, "tmdbType": "movie"}) == ""
 
 
 def test_switch_off_routes_by_kind_and_placement_rule(tmp_path):

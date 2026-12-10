@@ -1652,13 +1652,20 @@ async function editFeed(existing = null, query = "") {
           `${noGenre} wait in review: genre unknown`,
           `${noGenre} en attente de revue : genre inconnu`,
         );
-    showStrip(
-      message,
-      matching
-        .slice(0, 3)
-        .map(([r]) => r.title)
-        .join("\n"),
-    );
+    const named = matching.filter(([, e]) => e.from_name?.length).length;
+    if (named)
+      message += " · " + feedText(`${named} read from the name`, `${named} lues dans le nom`);
+    showStrip(message, "");
+    stripTitles.hidden = false; stripTitles.replaceChildren(); // the “name” mark on the facts read from a name
+    for (const [r, e] of matching.slice(0, 3)) {
+      const line = element("span"); line.style.cssText = "display:flex;align-items:center;gap:6px;max-width:440px"; const label = element("span", r.title); label.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0"; line.append(label);
+      if (e.from_name?.length) {
+        const mark = element("span", feedText("name", "nom"), "tracker-badge feed-from-name");
+        const tip = element("span"); tip.innerHTML = TLInfo.html(feedText(`Read from the release name: ${e.from_name.join(", ")}.`, `Lu dans le nom de la release : ${e.from_name.join(", ")}.`), feedText("More info", "Plus d’infos"));
+        line.append(mark, tip.firstChild);
+      }
+      stripTitles.append(line);
+    }
   }
   let judgeTimer, sourceTimer;
   function judge() {

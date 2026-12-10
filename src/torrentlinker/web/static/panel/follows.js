@@ -34,6 +34,14 @@
     delay: say("Wait before choosing, to let better releases arrive. None: the first accepted release is taken.", "Attente avant de choisir, pour laisser arriver de meilleures releases. Aucun : la première release acceptée est prise."),
     profile: say("The rules that choose the release come from this ReleaseScore profile.", "Les règles de choix de la release viennent de ce profil ReleaseScore."),
   });
+  // the three switches (#247, #250, #251) and the upgrade cutoff.
+  const SW = () => ({
+    keep: [say("Each title keeps its library", "Chaque titre garde sa bibliothèque"), say("When a followed title finishes downloading in a shared Download Folder, Auto puts it in the follow’s library.", "Quand un titre suivi finit de télécharger dans un dossier de téléchargement partagé, Auto le range dans la bibliothèque du suivi.")],
+    upgrade: [say("Upgrade automatically", "Mise à niveau automatique"), say("When a Catalogue release beats the film’s file and the cutoff is not met yet, Better versions replaces the file by itself. The old release keeps seeding.", "Quand une release du Catalogue bat le fichier du film et que le seuil n’est pas atteint, Meilleures versions remplace le fichier toute seule. L’ancienne release reste en partage.")],
+    cutoff: [say("Cutoff", "Seuil"), say("A ReleaseScore score. Once the film’s file reaches it, it is no longer replaced.", "Un score ReleaseScore. Dès que le fichier du film l’atteint, il n’est plus remplacé.")],
+    retry: [say("Try another release", "Essayer une autre release"), say("A download that fails cleanly (client error, failed Verification, stalled too long) is blocked, and the follow picks the next release. An uncertain send still waits for your review.", "Un téléchargement qui échoue nettement (erreur du client, Vérification échouée, bloqué trop longtemps) est bloqué, et le suivi prend la release suivante. Un envoi incertain attend toujours votre validation.")],
+  });
+  const cutoffInput = (get, on) => { const i = el("input"); i.type = "number"; i.min = 0; i.max = 100; i.value = get(); i.setAttribute("aria-label", SW().cutoff[0]); i.className = "follow-cutoff"; i.onchange = () => on(Number(i.value)); return i; };
   const GLOBAL_TIP = () => ({
     auto: say("Starting value of new follows; each one can change it. Off: a release found waits for your approval.", "Valeur de départ des nouveaux suivis ; chacun peut la changer. Désactivé : une release trouvée attend votre validation."),
     limits: say("Daily caps on everything follows send on their own. Beyond them the release waits for your approval. The disk reserve always applies.", "Plafonds journaliers de tous les envois automatiques des suivis. Au-delà, la release attend votre validation. La réserve disque s’applique toujours."),
@@ -53,7 +61,7 @@
 
   // ---- The follow's sheet (Modifier…) -------------------------------------------------------
   function sheet(f) {
-    const o = cache.options, d = { library: f.library, auto: f.auto, delay: f.delay, profile: f.profile };
+    const o = cache.options, d = { library: f.library, auto: f.auto, delay: f.delay, profile: f.profile, keep_library: f.keep_library, upgrade: f.upgrade, cutoff: f.cutoff, retry: f.retry };
     const dialog = el("dialog", undefined, "follow-dialog");
     const head = el("div", undefined, "follow-head");
     const title = el("div"); const h2 = el("h2", say("Follow of the film", "Suivi du film")); h2.append(" ", info(TEXT().follow));
@@ -68,6 +76,11 @@
       field(say("Delay before choosing", "Délai avant de choisir"), TEXT().delay, select(o.delays.map((m) => [String(m), delayLabel(m)]), String(d.delay), (v) => (d.delay = Number(v)))),
       field(say("ReleaseScore profile", "Profil ReleaseScore"), TEXT().profile, select([["", say(`Active profile (${o.profiles.active})`, `Profil actif (${o.profiles.active})`)], ...o.profiles.names.map((p) => [p, p])], d.profile, (v) => (d.profile = v))),
     );
+    // the three switches of this follow (they start from the defaults).
+    const own = (label, tip, key) => { const box = el("div", undefined, "follow-field follow-switch"); box.append(switchNode(d[key], label, tip, (v) => { d[key] = v; if (key === "upgrade") cutoffRow.hidden = !v; })); return box; };
+    const cutoffRow = el("label", undefined, "follow-field follow-cutoff-row"); cutoffRow.hidden = !d.upgrade;
+    { const t = el("span", SW().cutoff[0] + " ReleaseScore"); t.append(" ", info(SW().cutoff[1])); cutoffRow.append(t, cutoffInput(() => d.cutoff, (v) => (d.cutoff = v))); }
+    dialog.append(el("div", undefined, "follow-sheet-rule"), own(SW().keep[0], SW().keep[1], "keep_library"), own(SW().upgrade[0], SW().upgrade[1], "upgrade"), cutoffRow, own(SW().retry[0], SW().retry[1], "retry"));
     const actions = el("div", undefined, "follow-actions");
     actions.append(
       btn(say("Save", "Enregistrer"), async () => { await api(`follows/${f.id}`, d, "PATCH"); toast(say(`Follow saved: ${f.title}.`, `Suivi enregistré : ${f.title}.`)); dialog.close(); await changed(); }, "primary"),
@@ -128,8 +141,28 @@
   // ---- The Suivis tab's header (D3 variante B) ------------------------------------------------
   function numberInput(value, on, label, step = 1) { const i = el("input"); i.type = "number"; i.min = 0; i.step = step; i.value = value; i.setAttribute("aria-label", label); i.onchange = () => guard(async () => { await on(Number(i.value)); }, i); return i; }
   const setSettings = async (patch) => { await api("follows/settings", patch, "PUT"); await load(); };
+  // the header folds to one line; the state is remembered in this browser.
+  const folded = () => { try { return localStorage.getItem("tl-follow-header") === "folded"; } catch { return false; } };
+  const fold = (v) => { try { localStorage.setItem("tl-follow-header", v ? "folded" : "open"); } catch { /* not remembered */ } };
+  const chevron = (isFolded, bar) => {
+    const b = el("button", isFolded ? "▸" : "▾", "follow-fold"); b.type = "button";
+    b.setAttribute("aria-expanded", String(!isFolded)); b.title = isFolded ? say("Show the settings", "Afficher les réglages") : say("Fold the settings", "Replier les réglages");
+    b.setAttribute("aria-label", b.title);
+    b.onclick = () => { fold(!isFolded); bar.replaceWith(globalBar()); };
+    return b;
+  };
   function globalBar() {
     const o = cache.settings, bar = el("div", undefined, "follow-global");
+    if (folded()) {
+      bar.classList.add("folded");
+      const on = [o.keep_library, o.upgrade, o.retry].filter(Boolean).length;
+      bar.append(
+        el("span", say(`Auto download: ${o.auto ? "on" : "off"}`, `Téléchargement auto : ${o.auto ? "activé" : "désactivé"}`), "follow-sum-main"),
+        el("span", say(`${o.daily_gb} GB · ${o.daily_torrents} torrents a day · reserve ${o.reserve_gb} GB`, `${o.daily_gb} Go · ${o.daily_torrents} torrents/jour · réserve ${o.reserve_gb} Go`), "muted"),
+        el("span", say(`New follows: ${on}/3 options`, `Nouveaux suivis : ${on}/3 options`), "muted"),
+        chevron(true, bar));
+      return bar;
+    }
     bar.append(switchNode(o.auto, say("Download automatically", "Télécharger automatiquement"), GLOBAL_TIP().auto, (v) => setSettings({ auto: v })));
     const limits = el("div", undefined, "follow-limits");
     const part = (input) => { const l = el("label"); l.append(input); return l; };
@@ -141,6 +174,17 @@
       part(numberInput(o.reserve_gb, (v) => setSettings({ reserve_gb: v }), say("Disk reserve in GB", "Réserve disque en Go"))), el("span", say("GB", "Go")),
       info(GLOBAL_TIP().limits));
     bar.append(limits);
+    bar.firstChild.after(el("span", undefined, "follow-spacer")); bar.firstChild.nextSibling.after(chevron(false, bar));
+    {
+      // The defaults of the three switches, in their own row.
+      const row = el("div", undefined, "follow-defaults");
+      const sw = (k, key) => switchNode(o[key], SW()[k][0], SW()[k][1], (v) => setSettings({ [key]: v }));
+      const up = el("span", undefined, "follow-upgrade-group");
+      const cut = el("label", undefined, "follow-cutoff-label"); cut.append(el("span", say("up to score", "jusqu’au score")), cutoffInput(() => o.upgrade_cutoff, (v) => setSettings({ upgrade_cutoff: v })));
+      up.append(sw("upgrade", "upgrade"), cut);
+      row.append(el("span", say("For new follows", "Pour les nouveaux suivis"), "follow-limits-title"), sw("keep", "keep_library"), up, sw("retry", "retry"));
+      bar.append(row);
+    }
     return bar;
   }
 
@@ -187,5 +231,5 @@
     ];
   }
 
-  window.TLFollow = { load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, globalBar, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
+  window.TLFollow = { SW, cutoffInput, load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, globalBar, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
 })();

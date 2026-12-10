@@ -83,7 +83,7 @@ class Follows:
                     found TEXT DEFAULT '', sent TEXT DEFAULT '', note TEXT DEFAULT '',
                     detail TEXT DEFAULT '', retry INTEGER DEFAULT 0, watch TEXT DEFAULT '',
                     upgrade INTEGER DEFAULT 0, cutoff INTEGER DEFAULT 90,
-                    upgrade_checked REAL DEFAULT 0);
+                    upgrade_checked REAL DEFAULT 0, keep_library INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS follow_rejected (
                     follow TEXT, infohash TEXT, PRIMARY KEY(follow, infohash));
                 CREATE TABLE IF NOT EXISTS follow_setting (key TEXT PRIMARY KEY, value TEXT);
@@ -99,9 +99,16 @@ class Follows:
                 ("upgrade", "INTEGER DEFAULT 0"),
                 ("cutoff", "INTEGER DEFAULT 90"),
                 ("upgrade_checked", "REAL DEFAULT 0"),
+                ("keep_library", "INTEGER DEFAULT 0"),
             ):
                 if column not in have:
                     self.db.execute(f"ALTER TABLE follow ADD COLUMN {column} {ddl}")
+                    if column == "keep_library":  # existing follows keep what the setting said
+                        saved = self.db.execute(
+                            "SELECT value FROM follow_setting WHERE key='keep_library'"
+                        ).fetchone()
+                        if saved and json.loads(saved["value"]):
+                            self.db.execute("UPDATE follow SET keep_library=1")
 
     # -- Settings ---------------------------------------------------------------------------
 
@@ -157,16 +164,18 @@ class Follows:
         """The library a completed release goes to: its title's remembered one, when the switch
         is on. The title is the follow that sent this infohash, else the TMDb id Auto already
         knows for the release; never a guess from its name."""
-        if not self.settings()["keep_library"]:
-            return ""
         key = infohash.lower()
         title: tuple[str, str] | None = None
+        keeps = bool(self.settings()["keep_library"])
         with self.lock:
-            sent = self.db.execute("SELECT tmdb, sent FROM follow WHERE sent != ''").fetchall()
+            sent = self.db.execute(
+                "SELECT tmdb, sent, keep_library FROM follow WHERE sent != ''"
+            ).fetchall()
         for row in sent:
             try:
                 if str(json.loads(row["sent"]).get("hash") or "").lower() == key:
                     title = ("film", row["tmdb"])
+                    keeps = bool(row["keep_library"])  # the follow's own switch
                     break
             except (ValueError, AttributeError):
                 continue
@@ -175,7 +184,7 @@ class Follows:
             tmdb = str(media.get("tmdbId") or "")
             if kind and tmdb:
                 title = (kind, tmdb)
-        if title is None:
+        if title is None or not keeps:
             return ""
         with self.lock:
             found = self.db.execute(
@@ -228,6 +237,7 @@ class Follows:
         found["auto"] = bool(found["auto"])
         found["retry"] = bool(found["retry"])
         found["upgrade"] = bool(found["upgrade"])
+        found["keep_library"] = bool(found["keep_library"])
         return found
 
     def _rows(self) -> list[dict[str, Any]]:
@@ -279,6 +289,7 @@ class Follows:
             "retry": row["retry"],
             "upgrade": row["upgrade"],
             "cutoff": row["cutoff"],
+            "keep_library": row["keep_library"],
             "last_search": row["last_search"] or None,
             "next_search": row["next_search"] or None,
             "found": found,
@@ -476,6 +487,8 @@ class Follows:
             out["retry"] = int(bool(body["retry"]))
         if "upgrade" in body:
             out["upgrade"] = int(bool(body["upgrade"]))
+        if "keep_library" in body:
+            out["keep_library"] = int(bool(body["keep_library"]))
         if "cutoff" in body:
             out["cutoff"] = self._cutoff(body["cutoff"])
         return out
@@ -498,6 +511,7 @@ class Follows:
         retry = fields.pop("retry", int(self.settings()["retry"]))
         upgrade = fields.pop("upgrade", int(self.settings()["upgrade"]))
         cutoff = fields.pop("cutoff", self.settings()["upgrade_cutoff"])
+        keep = fields.pop("keep_library", int(self.settings()["keep_library"]))
         poster = facts.get("poster") or str(body.get("poster") or "")
         if poster and not re.fullmatch(r"/[A-Za-z0-9_-]{8,60}\.(jpg|png|webp)", poster):
             poster = ""
@@ -508,7 +522,7 @@ class Follows:
             "release_date": facts.get("release_date") or str(body.get("release_date") or ""),
             "imdb": facts.get("imdb", ""), "runtime": facts.get("runtime", 0), "poster": poster,
             "library": "auto", "delay": 0, "profile": "", "auto": auto, "retry": retry,
-            "upgrade": upgrade, "cutoff": cutoff,
+            "upgrade": upgrade, "cutoff": cutoff, "keep_library": keep,
             "created": self.clock(), **fields,
         }  # fmt: skip
         with self.lock, self.db:

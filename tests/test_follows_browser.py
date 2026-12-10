@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import threading
 from pathlib import Path
@@ -27,6 +28,7 @@ from tests.test_send import release
 from torrentlinker import net
 from torrentlinker.config import IndexerSettings
 from torrentlinker.domain import Torrent
+from torrentlinker.downloads import IndexerCategory
 from torrentlinker.torrent_meta import read_torrent
 
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
@@ -323,5 +325,157 @@ def test_suivre_on_the_film_panels_under_a_search_and_the_suivis_tab(served):
         shot(page, "D2-A-modifier")
         dialog.get_by_role("button", name="Enregistrer").click()
         until(lambda: next(f for f in follows._rows() if f["tmdb"] == FURIOSA)["delay"] == 360)
+        assert errors == []
+        browser.close()
+
+
+def open_suivis(page, base):
+    page.goto(base)
+    page.locator("#login-password, #workspace").locator("visible=true").first.wait_for()
+    if page.locator("#login-password").is_visible():  # a reload keeps the session
+        page.locator("#login-password").fill("test-password-long")
+        page.locator("#login-form button").click()
+    shell_navigate(page, "feeds")
+    rss = page.frame_locator("#feeds-frame")
+    rss.get_by_role("tab", name="Suivis").click()
+    return rss
+
+
+def test_the_three_switches_in_the_header_and_the_sheet_of_a_follow(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, base, service, indexers, infohash, library = served
+    seed_follows(service, indexers, infohash, library)
+    follows = service.feed_control.follows
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        rss = open_suivis(page, base)
+        header = rss.locator(".follow-global")
+        defaults = header.locator(".follow-defaults")
+        expect(defaults).to_contain_text("Pour les nouveaux suivis")
+        keep = defaults.get_by_role("switch", name="Chaque titre garde sa bibliothèque")
+        upgrade = defaults.get_by_role("switch", name="Mise à niveau automatique")
+        retry = defaults.get_by_role("switch", name="Essayer une autre release")
+        for switch in (keep, upgrade, retry):
+            expect(switch).to_have_attribute("aria-checked", "false")
+        assert defaults.get_by_role("button", name="Plus d’infos").count() == 3
+        keep.click()
+        until(lambda: follows.settings()["keep_library"] is True)
+        upgrade.click()
+        until(lambda: follows.settings()["upgrade"] is True)
+        retry.click()
+        until(lambda: follows.settings()["retry"] is True)
+        cutoff = defaults.get_by_label("Seuil", exact=True)
+        expect(cutoff).to_have_value("90")
+        cutoff.fill("80")
+        cutoff.dispatch_event("change")
+        until(lambda: follows.settings()["upgrade_cutoff"] == 80)
+        expect(defaults.get_by_role("switch", name="Retry")).to_have_count(0)
+        shot(page, "A-suivis-entete")
+
+        # -- the header folds to one line, and the state is remembered after a reload -----------
+        header.get_by_role("button", name="Replier les réglages").click()
+        expect(header).to_have_class(re.compile("folded"))
+        expect(header).to_contain_text("Nouveaux suivis : 3/3 options")
+        expect(defaults).to_have_count(0)
+        shot(page, "A-entete-replie")
+        rss = open_suivis(page, base)
+        header = rss.locator(".follow-global")
+        expect(header).to_have_class(re.compile("folded"))
+        header.get_by_role("button", name="Afficher les réglages").click()
+        expect(rss.locator(".follow-defaults")).to_be_visible()
+        shot(page, "A-entete-deplie")
+        rss = open_suivis(page, base)
+        expect(rss.locator(".follow-defaults")).to_be_visible()  # open: remembered as such
+
+        # -- the sheet of one follow: its own switches and cutoff --------------------------------
+        rows = rss.locator("#follows-body tbody tr")
+        row = rows.filter(has_text="Furiosa")
+        row.get_by_role("button", name="Plus").click()
+        rss.get_by_role("menuitem", name="Modifier…").click()
+        dialog = rss.locator("dialog.follow-dialog")
+        expect(dialog).to_be_visible()
+        # the follow was made before the defaults changed: it keeps its own values
+        own_upgrade = dialog.get_by_role("switch", name="Mise à niveau automatique")
+        expect(own_upgrade).to_have_attribute("aria-checked", "false")
+        expect(dialog.get_by_label("Seuil", exact=True)).to_be_hidden()
+        own_upgrade.click()
+        threshold = dialog.get_by_label("Seuil", exact=True)
+        expect(threshold).to_be_visible()
+        expect(threshold).to_have_value("90")
+        threshold.fill("70")
+        threshold.dispatch_event("change")
+        dialog.get_by_role("switch", name="Chaque titre garde sa bibliothèque").click()
+        dialog.get_by_role("switch", name="Essayer une autre release").click()
+        shot(page, "A-feuille-modifier")
+        dialog.get_by_role("button", name="Enregistrer").click()
+        until(
+            lambda: (
+                (f := next(r for r in follows._rows() if r["tmdb"] == FURIOSA))["upgrade"]
+                and f["cutoff"] == 70
+                and f["retry"]
+                and f["keep_library"]
+            )
+        )
+        other = next(r for r in follows._rows() if r["tmdb"] == MICKEY)
+        assert not (other["upgrade"] or other["retry"] or other["keep_library"])
+        assert errors == []
+        browser.close()
+
+
+def test_release_score_trusts_names_and_the_rule_editor_marks_them(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.test_feeds import Source
+    from tests.test_feeds import release as feed_release
+
+    app, base, service, indexers, infohash, library = served
+    source = Source()
+    source.rows = [
+        feed_release("a", title="Dune.Deuxieme.Partie.2024.MULTi.1080p.BluRay.x264-TEAM"),
+        feed_release("b", title="Oppenheimer.2023.MULTi.1080p.WEB.H265-TEAM"),
+        feed_release("c", title="Severance.S02E04.MULTi.720p.WEB.H264-TEAM"),
+    ]
+    app.state.agent_service.feed_control.feeds.indexer = lambda: source
+    service.setup.settings.indexer_categories = {2030: IndexerCategory("Films")}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(base)
+        page.locator("#login-password").fill("test-password-long")
+        page.locator("#login-form button").click()
+        shell_navigate(page, "setup")
+        settings = page.frame_locator("#settings-frame")
+        settings.get_by_role("button", name="ReleaseScore", exact=True).click()
+        trust = settings.get_by_label("Faire confiance aux noms des releases")
+        expect(trust).not_to_be_checked()
+        assert service.setup.settings.release_score.get("trust_names") in (None, False)
+        trust.check()
+        shot(page, "C-releasescore-noms")
+        settings.get_by_role("button", name="Enregistrer ReleaseScore", exact=True).click()
+        until(lambda: service.setup.settings.release_score.get("trust_names") is True)
+
+        shell_navigate(page, "feeds")
+        rss = page.frame_locator("#feeds-frame")
+        rss.locator("#feeds-empty").get_by_role("button", name="Nouvel abonnement").click()
+        editor = rss.locator("#dialog-content")
+        page.wait_for_timeout(1500)  # includes the source debounce interval
+        editor.get_by_role("button", name="Films", exact=True).click()
+        chip = editor.locator(".feed-chip").filter(has_text="1080p")
+        chip.click()
+        editor.locator(".feed-chip.prefer").click()  # prefer -> required
+        editor.get_by_role("button", name="Vérifier à nouveau", exact=True).click()
+        strip = editor.locator(".feed-strip")
+        expect(strip).to_contain_text("2 lues dans le nom")
+        marks = editor.locator(".feed-strip-titles .feed-from-name")
+        expect(marks).to_have_count(2)
+        expect(marks.first).to_have_text("nom")
+        editor.locator(".feed-strip-titles .info").first.hover()
+        shot(page, "C-rss-fait-du-nom")
         assert errors == []
         browser.close()
