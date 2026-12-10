@@ -289,12 +289,16 @@ function mediaRenderFeature(opening = false) {
     if (state.setup?.owner === false) { mediaRequestActions(row, description, actions); content.append(actions); return; }
     const queue = button(say("Download", "Télécharger"), () => guard(async () => {
       queue.disabled = true;
-      try {
-        const upgrade = row.tracker.own_score !== undefined;
-        await api(`media/tracker/${encodeURIComponent(row.tracker.hash)}/download`, upgrade ? mediaReplaceBody() : {});
-        toast(say(`Sending ${row.tracker.name} to the client.`, `Envoi de ${row.tracker.name} au client.`));
-        if (upgrade) await mediaReplaceRefresh?.();
-      } finally { queue.disabled = false; }
+      const upgrade = row.tracker.own_score !== undefined;
+      // A refusal "… manages this folder" offers to replace once anyway (override: true).
+      const send = async (override) => {
+        try {
+          await api(`media/tracker/${encodeURIComponent(row.tracker.hash)}/download`, upgrade ? {...mediaReplaceBody(), ...(override ? {override: true} : {})} : {});
+          toast(say(`Sending ${row.tracker.name} to the client.`, `Envoi de ${row.tracker.name} au client.`));
+          if (upgrade) await mediaReplaceRefresh?.();
+        } catch (error) { if (upgrade && TLOverride.offer(error, () => guard(() => send(true)))) return; throw error; }
+      };
+      try { await send(false); } finally { queue.disabled = false; }
     }), "media-primary");
     actions.append(queue); content.append(actions);
     // A better version of a library film: the Owner may replace the old one (replace.js).

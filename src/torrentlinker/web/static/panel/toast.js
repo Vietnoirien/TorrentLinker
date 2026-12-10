@@ -88,6 +88,7 @@ const TLToast = (() => {
   };
   // Sentences that carry a name or a number.
   const patterns = [
+    [/^(.+) manages this folder\.$/, (name) => `${name} gère ce dossier.`],
     [/^(.+) provided only a magnet link\. A \.torrent file is required to verify local files\.$/, (name) => `${name} ne fournit qu’un lien magnet. Le fichier .torrent est nécessaire pour vérifier les fichiers locaux.`],
     [/^C411 rejected the free-download request \(HTTP (\d+)\)\. The torrent was not sent\.$/, code => `C411 a refusé la demande de DL gratuit (HTTP ${code}). Le torrent n’a pas été envoyé au client.`],
     [/^the Indexer refused the API key \(HTTP (\d+)\).*DL gratuits \(dépense\) scope$/, code => `C411 a refusé la demande de DL gratuit (HTTP ${code}). Le torrent n’a pas été envoyé au client.`],

@@ -259,8 +259,9 @@ function operate(f, drop) {
   ask(`<h2>${f === "move" ? say("Move", "Déplacer") : say("Copy", "Copier")} ${from.length} ${say("item(s) to", "élément(s) vers")} ${esc(there.path)}</h2><div class="dlg-list">${list}</div><div class="note row">${note}</div>${seedNotes(f, from, crossing)}
     <p class="muted">${say("If a name is already taken:", "Si un nom existe déjà :")}</p>${choices.map(([v, french, en], n) => `<label class="row"><input type="radio" name="c" value="${v}" ${n === 0 ? "checked" : ""}> ${say(en, french)}</label>`).join("")}`, ({ conflict }) => submit(f, from.map((x) => ({ from: x, to: there.path })), conflict));
 }
-async function submit(kind, items, conflict = "skip") {
-  try { await api("tasks", { kind, items, conflict }); TLToast.show(say("Started: follow it in Tasks.", "Lancé : suivez-le dans Tâches.")); } catch (e) { fail(e); }
+async function submit(kind, items, conflict = "skip", override = false) {
+  // A refusal "… manages this folder" offers to do it once anyway (override: true).
+  try { await api("tasks", { kind, items, conflict, ...(override ? { override: true } : {}) }); TLToast.show(say("Started: follow it in Tasks.", "Lancé : suivez-le dans Tâches.")); } catch (e) { if (!TLOverride.offer(e, () => submit(kind, items, conflict, true))) fail(e); }
   setTimeout(async () => { await Promise.all([0, 1].map((i) => S.panes[i].path && openPane(i, S.panes[i].path))); }, 800);
 }
 

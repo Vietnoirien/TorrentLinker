@@ -192,7 +192,11 @@ document.addEventListener("click", async (e) => {
     O.paths = k === "rangerall" ? JSON.parse(el.dataset.ps) : [p];
     try { O.summary = await api("organisation/summary", { paths: O.paths }); openSheet(summarySheet); } catch (x) { ofail(x); }
   } else if (k === "launch") {
-    try { const r = await api("organisation/ranger", { paths: O.paths }); $("dialog").close(); TLToast.show(say(`${r.queued} item(s) queued: follow them in Tasks.`, `${r.queued} élément(s) lancé(s) : suivez-les dans Tâches.`)); S.tab = "tasks"; render(); load(); } catch (x) { ofail(x); }
+    // A refusal "… manages this folder" offers to Ranger once anyway (override: true).
+    const go = async (override) => {
+      try { const r = await api("organisation/ranger", { paths: O.paths, ...(override ? { override: true } : {}) }); if ($("dialog").open) $("dialog").close(); TLToast.show(say(`${r.queued} item(s) queued: follow them in Tasks.`, `${r.queued} élément(s) lancé(s) : suivez-les dans Tâches.`)); S.tab = "tasks"; render(); load(); } catch (x) { if (TLOverride.refused(x) && $("dialog").open) $("dialog").close(); /* the sheet is modal: it would sit over the confirm */ if (!TLOverride.offer(x, () => go(true))) ofail(x); }
+    };
+    go(false);
   } else if (k === "revtoggle") { O.reviewOpen = !O.reviewOpen; render(); }
   else if (k === "gorev") { e.preventDefault(); O.reviewOpen = true; render(); document.getElementById("og-review")?.scrollIntoView({ behavior: "smooth", block: "start" }); }
   else if (k === "fix") {
