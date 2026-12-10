@@ -336,6 +336,7 @@ const connectionTabs = () => [
   ["c411", "c411"],
   ["tr4ker", "tr4ker"],
   ["indexers", say("Indexers", "Indexeurs")],
+  ["arr", "Sonarr / Radarr"],
   ["clients", "Clients"],
   ["companion", say("Companion", "Compagnon")],
   ["services", "Services"],
@@ -383,6 +384,12 @@ function saveBar(form, group) {
 }
 function connections(form) {
   connectionTabBar(form);
+  if (connectionTab === "arr") {
+    const root = element("div");
+    form.append(root);
+    queueMicrotask(() => guard(() => arrConnections(root)));
+    return;
+  }
   if (connectionTab === "indexers") {
     const root = element("div");
     form.append(root);
@@ -1651,7 +1658,7 @@ function render() {
   if (!snapshot) return;
   const form = element(
     ["agents", "assistant", "users", "account", "notifications", "community_site"].includes(section) ||
-      (section === "connections" && ["indexers", "companion"].includes(connectionTab))
+      (section === "connections" && ["indexers", "companion", "arr"].includes(connectionTab))
       ? "section"
       : "form",
     undefined,

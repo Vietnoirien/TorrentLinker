@@ -35,6 +35,8 @@ from torrentlinker.accounts import (
     Actor,
     Permission,
 )
+from torrentlinker.arr_sources import App as ArrApp
+from torrentlinker.arr_sources import ArrConnections, SourceConnection
 from torrentlinker.clients import connect
 from torrentlinker.crossseed import STATES as CROSS_SEED_STATES
 from torrentlinker.crossseed import CrossSeed, CrossSeedRunner
@@ -1377,6 +1379,24 @@ def create_app(
             result = service.test_indexer(body, save=True)
             reset_clients()
             return result
+
+    arr_connections = ArrConnections(service)
+
+    @app.get("/api/arr")
+    def arr_state() -> dict:
+        return arr_connections.state()
+
+    @app.post("/api/arr/{source}/test")
+    def test_arr(source: ArrApp, body: SourceConnection) -> dict:
+        return arr_connections.connect(source, body, save=False)
+
+    @app.post("/api/arr/{source}/connect")
+    def connect_arr(source: ArrApp, body: SourceConnection) -> dict:
+        return arr_connections.connect(source, body, save=True)
+
+    @app.post("/api/arr/{source}/disconnect")
+    def disconnect_arr(source: ArrApp) -> dict:
+        return arr_connections.disconnect(source)
 
     # The Indexers Cross-seed searches. No declaration: the Owner's alone (ADR-0022, 0024).
     @app.get("/api/indexers")

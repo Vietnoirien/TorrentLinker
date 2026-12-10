@@ -1,0 +1,135 @@
+"""Owner-configured Sonarr and Radarr sources for read-only migration."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Literal
+from urllib.parse import urlsplit
+
+import httpx
+from pydantic import BaseModel, Field, SecretStr
+
+from torrentlinker import net
+from torrentlinker.web.security import atomic_private
+
+App = Literal["sonarr", "radarr"]
+SUPPORTED = {"sonarr": (4, 5), "radarr": (5, 6, 7)}
+RESOURCES = frozenset(
+    "system/status rootfolder remotepathmapping downloadclient series movie episode episodefile "
+    "moviefile qualityprofile customformat qualitydefinition tag importlistexclusion exclusions "
+    "importlist history queue blocklist config/mediamanagement config/naming indexer".split()
+)
+
+
+class SourceConnection(BaseModel):
+    url: str = Field(max_length=2048)
+    api_key: SecretStr | None = None
+
+
+def source_url(value: str) -> str:
+    """Only the origin and optional reverse-proxy base path belong in an instance address."""
+    value = value.strip().rstrip("/")
+    try:
+        parts = urlsplit(value)
+        valid = (
+            parts.scheme in {"http", "https"}
+            and parts.hostname
+            and parts.username is None
+            and parts.port != 0
+            and not parts.query
+            and not parts.fragment
+            and re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", parts.path)
+            and not {".", ".."}.intersection(parts.path.split("/"))
+            and not any(c.isspace() or c in "\\%@" for c in parts.netloc)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("Enter the instance HTTP(S) address without credentials or a query.")
+    return value
+
+
+class ArrSource:
+    def __init__(self, base: str, key: str):
+        self.base = source_url(base)
+        if not key or key in self.base:
+            raise ValueError("Enter the API key separately from the instance address.")
+        self._key = key
+
+    def request(self, method: str, resource: str):
+        """Refuse everything outside the inventory API, including redirects, before following it."""
+        if method != "GET" or resource not in RESOURCES:
+            raise ValueError("Unsupported read-only inventory operation.")
+        try:
+            with net.client(torrent_client=True, timeout=15, follow_redirects=False) as http:
+                response = http.get(
+                    f"{self.base}/api/v3/{resource}", headers={"X-Api-Key": self._key}
+                )
+                response.raise_for_status()
+                return response.json()
+        except httpx.HTTPStatusError as error:
+            raise ValueError(f"The instance returned HTTP {error.response.status_code}.") from None
+        except (ValueError, httpx.HTTPError):
+            raise ValueError("Could not read the instance API response.") from None
+
+    def status(self, app: App) -> dict[str, str]:
+        row = self.request("GET", "system/status")
+        if not isinstance(row, dict) or str(row.get("appName", "")).lower() != app:
+            raise ValueError(f"This address did not identify itself as {app.title()}.")
+        version = str(row.get("version", ""))
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:[-+][\w.-]+)?", version):
+            raise ValueError("The instance did not report a valid version.")
+        major = int(version.split(".")[0])
+        if major not in SUPPORTED[app]:
+            raise ValueError(f"Unsupported {app.title()} major version {major}.")
+        name = row.get("instanceName") or app.title()
+        if not isinstance(name, str) or any(self._key in s for s in (name, version)):
+            raise ValueError("The instance returned invalid status details.")
+        return {"app": app, "version": version, "instance_name": name, "url": self.base}
+
+
+class ArrConnections:
+    """Shared by the Settings hosts. Only connection metadata is written outside the vault."""
+
+    def __init__(self, setup):
+        self.setup = setup._root or setup
+        self.path = self.setup.path.parent / "arr-connections.json"
+
+    def state(self) -> dict:
+        with self.setup.lock:
+            return json.loads(self.path.read_text()) if self.path.exists() else {}
+
+    @staticmethod
+    def _credential(app: App, url: str) -> str:
+        # A saved key can only be reused for the same instance and proxy path.
+        return f"{app}-key-{hashlib.sha256(url.encode()).hexdigest()}"
+
+    def connect(self, app: App, body: SourceConnection, *, save: bool) -> dict:
+        url = source_url(body.url)
+        with self.setup.lock:
+            state = self.state()
+            old_url = state.get(app, {}).get("url")
+            slot = self._credential(app, url)
+            typed = body.api_key.get_secret_value().strip() if body.api_key else ""
+            key = typed or (self.setup.secrets.get(slot) if old_url == url else "")
+            if not key:
+                raise ValueError(f"Enter the API key for this {app.title()} instance.")
+            details = ArrSource(url, key).status(app)
+            if save:
+                if typed:
+                    self.setup.secrets.update({slot: typed})
+                state[app] = details
+                atomic_private(self.path, json.dumps(state).encode())
+                if old_url and old_url != url:
+                    self.setup.secrets.update({self._credential(app, old_url): ""})
+            return details
+
+    def disconnect(self, app: App) -> dict:
+        with self.setup.lock:
+            state = self.state()
+            if old := state.pop(app, None):
+                atomic_private(self.path, json.dumps(state).encode())
+                self.setup.secrets.update({self._credential(app, old["url"]): ""})
+            return state

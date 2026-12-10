@@ -158,6 +158,7 @@ class BundledView(QWidget):
                             "results.js",
                             "release-score.js",
                             "indexers.js",
+                            "arr.js",
                             "indexers.css",
                             "secrets.js",
                             "secrets.css",

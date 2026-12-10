@@ -103,6 +103,14 @@ window.addEventListener("message", async (event) => {
       if (!/^account(?:\/[a-zA-Z0-9_-]+){0,3}$/.test(body.path))
         throw Error("Unknown account operation.");
       value = await api(body.path, body.body, body.method);
+    } else if (message.path === "arr") {
+      if (body.action === "state") value = await api("arr");
+      else {
+        if (!["sonarr", "radarr"].includes(body.app) ||
+            !["test", "connect", "disconnect"].includes(body.action))
+          throw Error("Unknown source operation.");
+        value = await api(`arr/${body.app}/${body.action}`, body.value || {});
+      }
     } else if (message.path === "indexers") {
       if (!/^(indexers(\/[a-zA-Z0-9_-]+){0,2}|cross-seed\/(settings|pause|resume))$/.test(body.path))
         throw Error("Unknown Indexers operation.");

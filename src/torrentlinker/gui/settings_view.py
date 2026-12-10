@@ -167,6 +167,24 @@ class SettingsBridge(ViewBridge):
                             body["path"], body.get("body"), body.get("method", "GET")
                         )
                     )
+            elif action == "arr":
+                from torrentlinker.arr_sources import ArrConnections, SourceConnection
+
+                def work():
+                    connections = ArrConnections(workspace.setup)
+                    operation = body.get("action")
+                    if operation == "state":
+                        return connections.state()
+                    app = body.get("app")
+                    if app not in {"sonarr", "radarr"}:
+                        raise ValueError("Unknown source application.")
+                    if operation == "disconnect":
+                        return connections.disconnect(app)
+                    if operation in {"test", "connect"}:
+                        return connections.connect(
+                            app, SourceConnection(**body["value"]), save=operation == "connect"
+                        )
+                    raise ValueError("Unknown source operation.")
             elif action == "indexers":
                 from torrentlinker.indexers_panel import IndexersPanel
 
