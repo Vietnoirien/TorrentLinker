@@ -9,6 +9,7 @@ import json
 import os
 import socket
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -142,7 +143,7 @@ def dry_run(panel):
 
 def stop_radarr(app, fake):
     """Radarr stops answering: the watcher counts the missed probes, as it does every 5 minutes."""
-    now = [5_000.0]
+    now = [time.time() + 5_000]
     importer = app.state.arr_import
     importer.clock = lambda: now[0]
     fake.up = False
@@ -178,7 +179,10 @@ def test_import_waits_for_radarr_to_stop_then_hands_over(served):
         expect(sheet.locator(".ai-badge")).to_have_text(
             "En attente de l’arrêt de Radarr", timeout=15000
         )
-        expect(sheet.get_by_text("Radarr répond encore")).to_be_visible()
+        app.state.arr_import.watch()  # the 5-minute probe: Radarr answered
+        expect(sheet.get_by_text("Radarr répond encore · vérifié il y a")).to_be_visible(
+            timeout=15000
+        )
         # The stop hint of the run: a docker command in a code chip with its Copier button.
         expect(sheet.locator(".ai-hint code")).to_have_text("docker stop radarr")
         expect(sheet.locator(".ai-hint").get_by_role("button", name="Copier")).to_be_visible()
@@ -198,11 +202,13 @@ def test_import_waits_for_radarr_to_stop_then_hands_over(served):
         expect(rows.first).to_be_visible(timeout=15000)
         dune = rows.filter(has_text="Dune")
         expect(dune.locator(".follow-state")).to_have_text("Démarre quand Radarr s’arrête")
+        expect(rss.locator("#follows-body thead th").first).to_have_text("Film")
+        shot(page, "B-suivis-held")
         dune.get_by_role("button", name="Plus").click()
         search = rss.get_by_role("menuitem", name="Chercher maintenant")
         expect(search).to_be_disabled()
         expect(search).to_have_attribute("title", "Démarre quand Radarr s’arrête")
-        shot(page, "B-suivis-held")
+        shot(page, "B-suivis-held-menu")
 
         stop_radarr(app, fake)
         shell_navigate(page, "setup")
@@ -236,6 +242,8 @@ def test_disabling_the_clients_lists_them_and_sends_exactly_the_confirmed_write(
         importer.click()
         dialog = panel.locator("dialog.ai-confirm")
         expect(dialog).to_be_visible()
+        expect(importer).to_be_enabled()
+        expect(importer).to_have_text("Importer")
         # Only the enabled clients are listed: qBittorrent, not the disabled Usenet one.
         expect(dialog.locator(".ai-clients li")).to_have_count(1)
         expect(dialog.locator(".ai-clients li")).to_contain_text("qBittorrent")

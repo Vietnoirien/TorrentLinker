@@ -129,6 +129,7 @@ class ArrImport:
             "waiting_for": "stop" if journal["status"] == "waiting" else "",
             "stop_hint": journal.get("stop_hint", ""),
             "probe_failures": journal.get("probe_failures", 0),
+            "last_probe": journal.get("last_probe"),
             "deletable": journal.get("deletable", []) if journal.get("takeover") else [],
         }
 
@@ -487,6 +488,7 @@ class ArrImport:
                 source = self.make_source(app)
             except ValueError:
                 continue
+            journal["last_probe"] = now
             journal["probe_failures"] = (
                 0 if source.reachable() else journal.get("probe_failures", 0) + 1
             )

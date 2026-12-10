@@ -56,13 +56,24 @@ function arrHeading(text, tip) {
 function arrControls(onImport) {
   const root = element("div", undefined, "ai-controls");
   let takeover = "wait";
-  const go = button(say("Import", "Importer"), async () => {
+  // Busy only once the Owner has confirmed: the dialog opens on a button that is still itself.
+  const client = environment.client_id;
+  const go = element("button", say("Import", "Importer"), "primary");
+  go.type = "button";
+  go.onclick = async () => {
+    if (go.disabled) return;
     if (takeover === "disable") {
-      const clients = (await request("arr", { action: "download-clients", app: "radarr" })).filter((c) => c.enabled);
-      if (!(await arrConfirmDisable(clients))) return;
+      try {
+        const clients = (await request("arr", { action: "download-clients", app: "radarr" })).filter((c) => c.enabled);
+        if (!(await arrConfirmDisable(clients))) return;
+      } catch (problem) { TLToast.error(problem); return; }
     }
-    await onImport(takeover === "disable");
-  }, "primary");
+    await TLToast.busy(go, () => guard(() => {
+      if (client !== environment.client_id)
+        throw Error(say("Wait for the selected client's settings.", "Attendez les paramètres du client sélectionné."));
+      return onImport(takeover === "disable");
+    }));
+  };
   const why = arrInfo(say("Reads films, follows and settings from Radarr. Asks nothing.", "Lit les films, les suivis et les réglages de Radarr. Ne demande rien."));
   const row = element("div", undefined, "ai-go");
   row.append(go, why);
@@ -116,6 +127,12 @@ function arrConfirmDisable(clients) {
 }
 
 // ---- The run: status, what to delete, buckets, what was ticked -----------------------------------------
+function arrAgo(epoch) {
+  const s = Math.max(1, Math.round(Date.now() / 1000 - epoch));
+  if (s < 90) return say(`${s} s ago`, `il y a ${s} s`);
+  if (s < 5400) return say(`${Math.round(s / 60)} min ago`, `il y a ${Math.round(s / 60)} min`);
+  return say(`${Math.round(s / 3600)} h ago`, `il y a ${Math.round(s / 3600)} h`);
+}
 const arrState = (imp) => ({ running: "running", interrupted: "running", waiting: "waiting", taken_over: "done" }[imp.status] || "running");
 const arrStateLabel = (imp) => ({
   running: say("In progress", "En cours"),
@@ -138,7 +155,8 @@ function arrStage(imp) {
   } else if (state === "waiting") {
     title.append(element("span", undefined, "ai-dot"), say("Waiting for Radarr to stop", "En attente de l’arrêt de Radarr"), " ",
       arrInfo(say("Your films are imported. TorrentLinker leaves Radarr’s folders alone as long as Radarr answers, so two organisers never run together. Stop the Radarr container, or disable its download clients: TorrentLinker takes over by itself, with no further click.", "Vos films sont importés. TorrentLinker ne touche pas aux dossiers de Radarr tant qu’il répond : deux organisateurs ne tournent jamais ensemble. Arrêtez le conteneur Radarr, ou désactivez ses clients de téléchargement : TorrentLinker prend la main seul, sans autre clic.")));
-    line.textContent = say("Radarr still answers", "Radarr répond encore");
+    line.textContent = say("Radarr still answers", "Radarr répond encore") +
+      (imp.last_probe ? " · " + say("checked ", "vérifié ") + arrAgo(imp.last_probe) : "");
     box.append(title, line, element("p", say("TorrentLinker does not touch Radarr’s folders yet.", "TorrentLinker ne touche pas encore aux dossiers de Radarr."), "ai-lead"));
     if (imp.stop_hint) {
       const hint = element("div", undefined, "ai-hint");

@@ -196,6 +196,14 @@ class SettingsBridge(ViewBridge):
                     app = body.get("app")
                     if app not in {"sonarr", "radarr"}:
                         raise ValueError("Unknown source application.")
+                    if operation in {"import", "import-status", "download-clients"}:
+                        importer = view.arr_importer()
+                        if operation == "import":
+                            confirm = bool(body.get("value", {}).get("confirm_disable_clients"))
+                            return importer.run(app, confirm_disable_clients=confirm)
+                        if operation == "import-status":
+                            return importer.status(app)
+                        return importer.download_clients(app)
                     if operation == "preview":
                         return connections.preview(app)
                     if operation == "disconnect":
@@ -279,6 +287,21 @@ class SettingsView(BundledView):
     changed = Signal()
     diagnostics_requested = Signal()
 
+    def arr_importer(self):
+        """The Radarr import of the current client, over the Follows of the agent service and the
+        Files storage of the configuration folder (one importer, so one run at a time)."""
+        setup = self.workspace.setup
+        if self._arr_importer is None or self._arr_importer.setup is not setup:
+            from torrentlinker.arr_import import ArrImport
+            from torrentlinker.file_storage import FileStorage
+
+            if self.agent_service is None:
+                raise ValueError("The import is unavailable.")
+            follows = self.agent_service().feed_control.follows
+            storage = FileStorage(setup.path.parent, getattr(setup, "roots", ()))
+            self._arr_importer = ArrImport(setup, follows, storage)
+        return self._arr_importer
+
     def __init__(
         self,
         workspace: SettingsWorkspace,
@@ -292,6 +315,7 @@ class SettingsView(BundledView):
     ):
         self.workspace = workspace
         self.pending = 0
+        self._arr_importer = None
         self.assistant_service = assistant_service
         self.companion_action = companion_action
         self.agent_service = agent_service

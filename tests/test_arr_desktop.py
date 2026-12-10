@@ -51,3 +51,47 @@ def test_cancelling_the_desktop_save_writes_nothing(qtbot, tmp_path, monkeypatch
         ),
     )
     assert list(tmp_path.glob("*.json")) == []
+
+
+def test_the_desktop_bridges_the_radarr_import(qtbot, tmp_path):
+    from tests.settings_support import settings_page
+
+    calls = []
+
+    class Importer:
+        def run(self, app, *, confirm_disable_clients=False):
+            calls.append(("run", app, confirm_disable_clients))
+            return {"status": "waiting"}
+
+        def status(self, app):
+            calls.append(("status", app))
+            return {"status": "waiting"}
+
+        def download_clients(self, app):
+            calls.append(("clients", app))
+            return [{"id": 1, "name": "qBittorrent", "implementation": "", "enabled": True}]
+
+    dialog = settings_page(qtbot, tmp_path)
+    dialog.view.arr_importer = lambda: Importer()
+    answers = []
+    dialog.view.bridge.response.connect(lambda _, value: answers.append(json.loads(value)))
+    client = dialog.setup.settings.active_client_id
+    steps = [
+        ("import", {"confirm_disable_clients": True}),
+        ("import", {}),
+        ("import-status", None),
+        ("download-clients", None),
+    ]
+    for number, (action, value) in enumerate(steps, 1):
+        message = {"_client": client, "action": action, "app": "radarr"}
+        if value is not None:
+            message["value"] = value
+        dialog.view.bridge.requestAsync(number, "arr", json.dumps(message))
+    qtbot.waitUntil(lambda: len(answers) == 4, timeout=10000)
+    assert sorted(calls) == [
+        ("clients", "radarr"),
+        ("run", "radarr", False),
+        ("run", "radarr", True),
+        ("status", "radarr"),
+    ]
+    assert all("error" not in answer for answer in answers)

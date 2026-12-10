@@ -243,10 +243,12 @@ def test_nothing_acts_on_radarrs_files_until_it_stops_answering(radarr):
     run(radarr)
     assert "Radarr" in (owner(radarr) or "")  # Ranger, Auto and Replace share this refusal
     clock = radarr.clock_now
+    assert radarr.browser.get("/api/arr/radarr/import").json()["last_probe"] is None
     radarr.radarr.up = False
     for _ in range(STOPPED_AFTER - 1):
         clock[0] += PROBE_EVERY
         radarr.importer.watch()
+        assert radarr.browser.get("/api/arr/radarr/import").json()["last_probe"] == clock[0]
         assert "Radarr" in (owner(radarr) or "")  # a hiccup is not a stop
     clock[0] += PROBE_EVERY / 2
     radarr.importer.watch()  # too soon to count as a new probe
