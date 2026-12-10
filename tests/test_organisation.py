@@ -110,3 +110,30 @@ def test_the_jellyfin_defaults_are_unchanged_by_the_other_tokens():
         example(DEFAULTS["film"], "film")
         == "Dune (2021) [tmdbid-438631] / Dune (2021) [tmdbid-438631].mkv"
     )
+
+
+def test_an_empty_token_leaves_no_dangling_separator():
+    untitled = {**SAMPLE_EPISODE, "titre_épisode": "", "qualité_complète": ""}
+    assert fill(SONARR_EPISODE, untitled)[2] == "Severance - S01E03"
+    no_quality = {**SAMPLE_EPISODE, "qualité_complète": ""}
+    assert fill(SONARR_EPISODE, no_quality)[2] == "Severance - S01E03 - Who Is Alive"
+    no_title = {**SAMPLE_EPISODE, "titre_épisode": ""}
+    assert fill(SONARR_EPISODE, no_title)[2] == "Severance - S01E03 - WEBDL-1080p Proper"
+
+
+ANIME = (
+    "{Series TitleYear} - S{season:00}E{episode:00} - {absolute:000} - "
+    "{Episode CleanTitle} {Quality Full}"
+)
+
+
+def test_sonarr_anime_format_with_and_without_an_absolute_number():
+    assert template_error(ANIME) == ""
+    facts = {**SAMPLE_EPISODE, "absolu": "7"}
+    assert fill(ANIME, facts) == [
+        "Severance (2022) - S01E03 - 007 - Who Is Alive WEBDL-1080p Proper"
+    ]
+    assert fill(ANIME, {**facts, "absolu": ""}) == [
+        "Severance (2022) - S01E03 - Who Is Alive WEBDL-1080p Proper"
+    ]
+    assert fill("{absolute:0}-{Series Title}", facts) == ["7-Severance"]

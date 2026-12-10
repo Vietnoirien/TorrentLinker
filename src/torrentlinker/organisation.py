@@ -95,6 +95,9 @@ def resolve(token: str, facts: dict[str, str]) -> str | None:
     if token in TOKENS:
         return str(facts.get(token[1:-1], ""))
     name, _, spec = _name(token).partition(":")
+    if name == "absolute" and re.fullmatch(r"0+", spec):
+        value = str(facts.get("absolu", ""))
+        return _padded(value, spec) if value else ""
     if name in _SEASON_EPISODE and (not spec or re.fullmatch(r"0+", spec)):
         value = str(facts.get(_SEASON_EPISODE[name], ""))
         return _padded(value, spec) if value else ""
@@ -124,7 +127,9 @@ def template_error(template: str) -> str:
 
 def clean(segment: str) -> str:
     segment = re.sub(r"\s*:\s*", " - ", segment)
-    return re.sub(r"\s+", " ", re.sub(r'[<>"\\|?*]', "", segment)).strip(" .")
+    segment = re.sub(r"\s+", " ", re.sub(r'[<>"\\|?*]', "", segment))
+    segment = re.sub(r"(?: -)+(?= -(?: |$))", "", segment)  # an empty token between two dashes
+    return segment.strip(" .-")
 
 
 def fill(template: str, facts: dict[str, str]) -> list[str]:
@@ -227,8 +232,11 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         "titre_épisode": str(guessed.get("episode_title") or "") if series else "",
         "qualité": quality,
         "qualité_complète": " ".join(
-            [quality, *(["Proper"] if "Proper" in _listed(guessed.get("other")) else [])]
+            [quality, *(m for m in ("Proper", "Repack") if m in _listed(guessed.get("other")))]
         ).strip(),
+        "absolu": str(
+            first(body.get("absolute_episode"), guessed.get("absolute_episode")) or ""
+        ) if series else "",
         "imdbid": str(body.get("imdb_id") or ""),
         "tvdbid": str(body.get("tvdb_id") or ""),
         "édition": " ".join(_listed(edition)),
