@@ -42,6 +42,7 @@ class ArrGuard:
         self.setup, self.connections = setup, ArrConnections(setup)
         self.make_source, self.ttl, self.clock = make_source, ttl, clock
         self.path = self.connections.path.parent / "arr-owned.json"
+        self.taken_path = self.connections.path.parent / "arr-takeover.json"
         self._lock = threading.Lock()
         self._cache: tuple[str, float, list[tuple[str, Path]]] | None = None
         self._warned: set[str] = set()
@@ -52,9 +53,21 @@ class ArrGuard:
         except (OSError, ValueError):
             return {}
 
+    def taken(self) -> dict:
+        """Sources this app took over (#256): their folders are no longer guarded."""
+        try:
+            return json.loads(self.taken_path.read_text())
+        except (OSError, ValueError):
+            return {}
+
     def folders(self) -> list[tuple[str, Path]]:
         """Every owned folder in this app's paths, with its owner's name."""
-        state = self.connections.state()
+        taken = self.taken()
+        state = {
+            a: d
+            for a, d in self.connections.state().items()
+            if taken.get(a, {}).get("url") != d.get("url")
+        }
         stamp = json.dumps(state, sort_keys=True)
         with self._lock:
             if self._cache and self._cache[0] == stamp and self.clock() - self._cache[1] < self.ttl:

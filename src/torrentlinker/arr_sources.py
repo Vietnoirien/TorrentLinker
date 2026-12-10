@@ -88,6 +88,37 @@ class ArrSource:
         except (ValueError, httpx.HTTPError):
             raise ValueError("Could not read the instance API response.") from None
 
+    def reachable(self) -> bool:
+        """Whether the instance answers at all. Any HTTP answer but a proxy's 502, 503 or 504
+        counts; a refused connection or a timeout does not."""
+        try:
+            with net.client(torrent_client=True, timeout=10, follow_redirects=False) as http:
+                response = http.get(
+                    f"{self.base}/api/v3/system/status", headers={"X-Api-Key": self._key}
+                )
+        except httpx.TransportError:
+            return False
+        return response.status_code not in (502, 503, 504)
+
+    def disable_download_client(self, row: dict) -> None:
+        """The only write this connector makes, and only after the Owner confirms it at
+        takeover (ADR-0036): the same download client, sent back with `enable` false."""
+        identifier = row.get("id")
+        if type(identifier) is not int or identifier < 1:
+            raise ValueError("Unsupported download client.")
+        try:
+            with net.client(torrent_client=True, timeout=15, follow_redirects=False) as http:
+                response = http.put(
+                    f"{self.base}/api/v3/downloadclient/{identifier}",
+                    headers={"X-Api-Key": self._key},
+                    json={**row, "enable": False},
+                )
+                response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            raise ValueError(f"The instance returned HTTP {error.response.status_code}.") from None
+        except httpx.HTTPError:
+            raise ValueError("Could not disable the instance's download client.") from None
+
     def status(self, app: App) -> dict[str, str]:
         row = self.request("GET", "system/status")
         if not isinstance(row, dict) or str(row.get("appName", "")).lower() != app:
@@ -154,15 +185,18 @@ class ArrConnections:
                 self.setup.secrets.update({self._credential(app, old_url): ""})
         return details
 
-    def preview(self, app: App) -> dict:
-        from torrentlinker.arr_preview import preview
-
+    def source(self, app: App) -> ArrSource:
         with self.setup.lock:
             url = self.state().get(app, {}).get("url")
             key = self.setup.secrets.get(self._credential(app, url)) if url else ""
             if not key:
-                raise ValueError(f"Connect {app.title()} before previewing its inventory.")
-        return preview(self.setup, ArrSource(url, key), app)
+                raise ValueError(f"Connect {app.title()} before reading its inventory.")
+        return ArrSource(url, key)
+
+    def preview(self, app: App) -> dict:
+        from torrentlinker.arr_preview import preview
+
+        return preview(self.setup, self.source(app), app)
 
     def disconnect(self, app: App) -> dict:
         with self.setup.lock:

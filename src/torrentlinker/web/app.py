@@ -118,6 +118,11 @@ SLOW_REQUEST = 2.0  # seconds
 logger = logging.getLogger(__name__)
 
 
+class ImportRequest(BaseModel):
+    # The Owner's one optional confirmation: disable the Source's download clients now.
+    confirm_disable_clients: bool = False
+
+
 class ClientSelection(BaseModel):
     client_id: str = ""
 
@@ -778,7 +783,8 @@ def create_app(
     app.state.file_tasks.refresh = read_clients
     from torrentlinker.arr_guard import ArrGuard
 
-    file_storage.owner_of = ArrGuard(service).owner
+    arr_guard = ArrGuard(service)
+    file_storage.owner_of = arr_guard.owner
     agent_service.feed_control.follows.libraries = board.libraries
     auto_tidy = AutoTidy(
         directory,
@@ -1372,6 +1378,26 @@ def create_app(
     @app.post("/api/arr/{source}/preview")
     def preview_arr(source: ArrApp) -> dict:
         return arr_connections.preview(source)
+
+    from torrentlinker.arr_import import ArrImport
+
+    arr_import = app.state.arr_import = ArrImport(
+        service, agent_service.feed_control.follows, file_storage
+    )
+    agent_service.feed_control.watchers.append(arr_import.watch)
+
+    @app.post("/api/arr/{source}/import")
+    def import_arr(source: ArrApp, body: ImportRequest | None = None) -> dict:
+        confirm = body.confirm_disable_clients if body else False
+        return arr_import.run(source, confirm_disable_clients=confirm)
+
+    @app.get("/api/arr/{source}/import")
+    def import_arr_status(source: ArrApp) -> dict:
+        return arr_import.status(source)
+
+    @app.get("/api/arr/{source}/import/{run_id}")
+    def import_arr_run(source: ArrApp, run_id: str) -> dict:
+        return arr_import.status(source, run_id)
 
     @app.post("/api/arr/{source}/disconnect")
     def disconnect_arr(source: ArrApp) -> dict:

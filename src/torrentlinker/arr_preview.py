@@ -321,7 +321,16 @@ def preview(setup, source, app):
             iter(by_title[parent]), ("skipped", "no_file")
         )
         add(
-            bucket, kind, title, reason, tmdb_id=ids[parent], monitored=bool(title.get("monitored"))
+            bucket,
+            kind,
+            title,
+            reason,
+            tmdb_id=ids[parent],
+            monitored=bool(title.get("monitored")),
+            year=title.get("year"),
+            imdb_id=title.get("imdbId"),
+            source_root=str(rooted(title.get("path"), roots) or ""),
+            quality_profile_id=title.get("qualityProfileId"),
         )
         if series:
             for season in sorted(title.get("seasons", []), key=lambda s: s["seasonNumber"]):

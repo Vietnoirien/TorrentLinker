@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -45,6 +46,7 @@ class FeedControl:
         from torrentlinker.follows import Follows
 
         self.follows = Follows(self)
+        self.watchers: list[Callable[[], None]] = []  # slow background checks, run each loop
 
     def start(self):
         if self.thread is None:
@@ -68,7 +70,12 @@ class FeedControl:
             try:
                 self.follows.tick(self.stop)
             except Exception:
-                continue
+                pass
+            for watcher in self.watchers:
+                try:
+                    watcher()
+                except Exception:
+                    continue
 
     def inventory(self, *, refresh: bool = False, client_ids: list[str] | None = None) -> dict:
         hashes, clients, unknown, queue_hashes = self._observe(refresh, client_ids)
