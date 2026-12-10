@@ -98,4 +98,42 @@ Pour rechercher un vrai fichier sur c411, renseignez d’abord votre clé API da
 TL_LIVE=1 .venv/bin/pytest tests/test_live.py -s
 ```
 
+## Catalogues de livres et de musique
+
+La commande `edition-catalogue` construit une base SQLite séparée sur SSD. Elle lit les fichiers tabulés des éditions, œuvres et auteurs d’Open Library et le fichier JSON Lines des parutions de MusicBrainz. Pour MusicBrainz, extraire d’abord le fichier de données des parutions de son archive. Les fichiers texte, gzip et xz sont pris en charge. Un extrait composé de lignes complètes suffit pour un essai. [Données Open Library](https://openlibrary.org/developers/dumps) · [Données MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_Database/Download)
+
+```bash
+torrentlinker edition-catalogue --database editions.sqlite import openlibrary editions.txt.gz
+torrentlinker edition-catalogue --database editions.sqlite import openlibrary works.txt.gz
+torrentlinker edition-catalogue --database editions.sqlite import openlibrary authors.txt.gz
+torrentlinker edition-catalogue --database editions.sqlite import musicbrainz release.jsonl
+torrentlinker edition-catalogue --database editions.sqlite lookup openlibrary 9780261102217
+torrentlinker edition-catalogue --database editions.sqlite search musicbrainz "the dark side"
+```
+
+La recherche renvoie jusqu’à 50 éditions dont le titre commence par le texte saisi. La recherche par identifiant accepte un ISBN, un identifiant d’édition Open Library ou un identifiant de parution MusicBrainz selon la source choisie. Chaque import met à jour les enregistrements fournis en une transaction. Une ligne invalide annule cet import et son numéro est indiqué. Les couvertures sont conservées sous forme de liens.
+
+Pour enrichir les sélections du catalogue local d’un serveur, placer la base terminée `editions.sqlite` à côté de son fichier `settings.json` après la fermeture de l’importateur. Un ISBN doit correspondre à une seule édition importée. Pour la musique, la correspondance utilise l’identifiant exact de la parution MusicBrainz. La recherche par titre permet de comparer les éditions manuellement. La consultation se fait hors ligne.
+
+Pour rapprocher les albums du catalogue, utilisez le fichier des groupes de parutions de MusicBrainz. Le rapport indique pour chaque entrée les groupes candidats et le résultat. Le rapprochement tient compte du crédit d’artiste complet, du titre et du type album, EP ou single lorsqu’il est connu. En l’absence de candidat pour le titre complet, il peut retirer une mention finale de remastérisation ou d’édition deluxe. La base conserve le groupe lorsqu’un seul candidat convient. Plusieurs éditions peuvent appartenir à ce groupe. Une édition précise nécessite son propre identifiant de parution. Le rapprochement tient aussi compte des accents, des mentions de bande originale et du crédit complet dans le nom de la release. Un identifiant d’artiste MusicBrainz précise l’artiste, mais le titre de l’album doit aussi correspondre. Le rapport relève séparément les mentions explicites de rip vinyle ou de nombre de disques LP. La résolution audio seule ne permet pas de déduire le support.
+
+```bash
+torrentlinker edition-catalogue --database editions.sqlite match-music catalogue.sqlite release-group.tar.xz --snapshot 2026-12-05 --report matches.jsonl
+```
+
+Pour les albums encore sans correspondance, `verify-music-tracks evidence.jsonl --report track-matches.jsonl` complète la même base. Chaque ligne contient le tracker, le hash, le titre du torrent (`listing`), les métadonnées `music`, les chemins des fichiers du torrent (`files`) et les éditions MusicBrainz avec leurs artistes, leur groupe et leurs pistes numérotées par disque (`references`). Indiquez les autres groupes plausibles dans `competing_groups`. La correspondance concerne uniquement ce torrent. Tous ses disques et toutes ses pistes doivent correspondre à un seul album. Le pressage reste ouvert.
+
+## Catalogue Discogs hors ligne
+
+Placez les quatre archives XML officielles du même mois sur un SSD, avec leur fichier de sommes de contrôle nommé `SHA256SUMS`. Installez la dépendance Python facultative avec `pip install '.[discogs]'`. La construction vérifie les SHA-256 et indexe tous les artistes, labels, masters et éditions, ainsi que les codes-barres UPC/EAN valides. Les XML compressés restent disponibles pour consulter les fiches originales, les formats et les listes de pistes. [Archives mensuelles Discogs](https://data.discogs.com/)
+
+```bash
+torrentlinker discogs-catalogue --snapshot /chemin/du/catalogue build
+torrentlinker discogs-catalogue --snapshot /chemin/du/catalogue search release "Stockholm"
+torrentlinker discogs-catalogue --snapshot /chemin/du/catalogue lookup release 1
+torrentlinker discogs-catalogue --snapshot /chemin/du/catalogue match listings.jsonl --report discogs-audit.jsonl --database editions.sqlite
+```
+
+Chaque ligne d’entrée contient le tracker, le hash, le titre, les métadonnées musicales et les chemins des fichiers du torrent. Les champs facultatifs `torrent_name`, `barcodes`, `discogs_release_ids` et `discogs_master_ids` précisent les indices disponibles. Le rapport indique le master si connu, avec une édition de référence dont les pistes correspondent aux fichiers dans l’ordre. Le support de cette édition ne suffit pas à identifier le pressage du torrent.
+
 [Documentation](../../README.md) · [English](../en/development.md)

@@ -98,4 +98,42 @@ Search c411 for a real file (enter the API key in Settings → Connections first
 TL_LIVE=1 .venv/bin/pytest tests/test_live.py -s
 ```
 
+## Book and music edition catalogues
+
+Use the `edition-catalogue` command to build a separate SQLite database on SSD. It reads Open Library’s tab-separated editions, works and authors dumps and MusicBrainz’s release JSON Lines file. For a MusicBrainz release archive, extract the release data file first. The importer accepts plain text, gzip and xz. For a small trial, use complete records from an excerpt. [Open Library dumps](https://openlibrary.org/developers/dumps) · [MusicBrainz downloads](https://musicbrainz.org/doc/MusicBrainz_Database/Download)
+
+```bash
+torrentlinker edition-catalogue --database editions.sqlite import openlibrary editions.txt.gz
+torrentlinker edition-catalogue --database editions.sqlite import openlibrary works.txt.gz
+torrentlinker edition-catalogue --database editions.sqlite import openlibrary authors.txt.gz
+torrentlinker edition-catalogue --database editions.sqlite import musicbrainz release.jsonl
+torrentlinker edition-catalogue --database editions.sqlite lookup openlibrary 9780261102217
+torrentlinker edition-catalogue --database editions.sqlite search musicbrainz "the dark side"
+```
+
+Search returns up to 50 editions by title prefix. Lookup accepts an ISBN, an Open Library edition ID or a MusicBrainz release ID for the selected provider. Each import updates the supplied records in one transaction. Other records remain available. A malformed record rolls back that import and reports its line number. Cover artwork is stored as a link.
+
+To enable enrichment for a server’s cached catalogue selections, place the completed `editions.sqlite` beside its `settings.json` after closing the importer. An ISBN must identify one imported book edition. Music uses the exact MusicBrainz release ID. A title search lets you compare candidates manually. The importer can run independently of TorrentLinker, and catalogue selections read the installed file offline.
+
+To match music by artist and album, run this against the tracker catalogue and the official MusicBrainz release-group archive. The report lists each tracker entry, any candidate group IDs and its match status. The matcher checks the full artist credit, the album title and available album, EP or single classification. A trailing remaster or deluxe-edition label may be dropped if the full title has no candidate. The database stores a group only when one candidate fits. Multiple pressings can share that group. A pressing still needs its own release ID. Normalized accents, explicit soundtrack labels and the full credit in a release filename can also resolve a group. A MusicBrainz artist ID constrains the artist, while the album title still has to match. The report records explicit vinyl-rip or LP-count labels separately from the pressing ID. Audio resolution alone provides no source-format evidence.
+
+```bash
+torrentlinker edition-catalogue --database editions.sqlite match-music catalogue.sqlite release-group.tar.xz --snapshot 2026-12-05 --report matches.jsonl
+```
+
+For unresolved albums, `verify-music-tracks evidence.jsonl --report track-matches.jsonl` imports a second pass into the same database. Each evidence line supplies the tracker, hash, listing title (`listing`), structured `music` metadata, actual torrent file paths (`files`) and MusicBrainz release records with artist credits, release group and numbered medium tracks (`references`). Supply known conflicting group IDs in `competing_groups`. A match applies only to that torrent. Every disc and track must agree with one album group. Its pressing stays open.
+
+## Offline Discogs catalogue
+
+Store all four official XML archives for one month in the same SSD directory. Save the matching Discogs checksum file there as `SHA256SUMS`. Install the optional Python dependency with `pip install '.[discogs]'`. The builder verifies the SHA-256 of each archive and indexes every artist, label, master and release, plus valid UPC/EAN barcodes. It retains the compressed XML so a lookup returns the complete original record, including formats and tracklists. [Discogs monthly downloads](https://data.discogs.com/)
+
+```bash
+torrentlinker discogs-catalogue --snapshot /path/to/snapshot build
+torrentlinker discogs-catalogue --snapshot /path/to/snapshot search release "Stockholm"
+torrentlinker discogs-catalogue --snapshot /path/to/snapshot lookup release 1
+torrentlinker discogs-catalogue --snapshot /path/to/snapshot match listings.jsonl --report discogs-audit.jsonl --database editions.sqlite
+```
+
+Each input line contains the tracker, hash, listing title, music metadata and the actual torrent file paths. Optional `torrent_name`, `barcodes`, `discogs_release_ids` and `discogs_master_ids` supply additional evidence. The report records the master when available and a reference release whose ordered tracks match the files. A reference release can describe a vinyl pressing even when the file source is unknown. The matching pass leaves the pressing field open.
+
 [Documentation](../../README.md) · [Français](../fr/developpement.md)

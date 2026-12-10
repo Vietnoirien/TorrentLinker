@@ -14,6 +14,11 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 
 Single-context: `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+## Local test and build storage
+
+- Use SSD storage only for worktrees, test fixtures, temporary files, logs, browser profiles, caches and builds. The project checkout is on NVMe. Verify the backing device and available space before starting. Apply the same rule to child processes and containers, including their temporary directories and shared-memory mounts. The host’s RAM-backed `/tmp` and `/dev/shm` and the spinning disk at `/saves` are prohibited for these artifacts.
+- When SSD space is insufficient, reclaim unused Docker build cache on that SSD and recheck available space. Preserve containers, volumes and application data. If the run still will not fit, leave it stopped.
+
 ## Local application and releases
 
 When updating the app or publishing a release:
