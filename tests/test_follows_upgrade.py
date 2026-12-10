@@ -141,3 +141,31 @@ def test_watch_state_progress_and_playlists_follow_the_new_file(world):
     assert [tuple(r) for r in rows] == [(new, 600, 1)]
     items = media.db.execute("SELECT items FROM media_playlists").fetchone()[0]
     assert json.loads(items) == ["x", new]
+
+
+def test_the_daily_limits_hold_an_upgrade_until_they_are_raised(world):
+    hold(world)
+    old, _ = scores(world)
+    follow(world, upgrade=True, cutoff=int(old) + 1)
+    limits(world, daily_torrents=0)
+    world.follows.tick()
+    row = listed(world)
+    assert row["note"] == "blocked" and "daily download budget" in row["detail"]
+    assert runs(world) == []
+    limits(world, daily_torrents=5)
+    world.follows.tick()  # tried again at once, not after SEARCH_EVERY
+    assert [r["new_hash"] for r in runs(world)] == [NEW_HASH]
+    assert listed(world)["note"] == "upgraded"
+
+
+def test_the_disk_reserve_blocks_an_upgrade(world):
+    hold(world)
+    old, _ = scores(world)
+    follow(world, upgrade=True, cutoff=int(old) + 1)
+    limits(world, reserve_gb=10**9)
+    world.follows.tick()
+    row = listed(world)
+    assert row["note"] == "blocked" and runs(world) == []
+    limits(world, reserve_gb=0)
+    world.follows.tick()
+    assert len(runs(world)) == 1

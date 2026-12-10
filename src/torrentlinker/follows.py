@@ -64,7 +64,9 @@ class Follows:
         self.libraries: Callable[[], list[dict[str, Any]]] = lambda: []
         # Replaces a held film by a better release (client, film keys, cutoff) -> what it
         # replaced, "" when nothing: set by the app, which owns Replace.
-        self.upgrader: Callable[[str, list[str], int], str] | None = None
+        self.upgrader: Callable[[str, list[str], int, Callable[[str, str], None]], str] | None = (
+            None
+        )
         self._library: dict[str, tuple[float, set[str], set[str]]] = {}
         self._genres: dict[str, str] | None = None
         with self.lock, self.db:
@@ -950,28 +952,38 @@ class Follows:
             )
         return str(actor)
 
+    def _send(self, identifier: str, client: str, infohash: str, key: str) -> None:
+        """Send a queued release under the follows' grant: the daily limits and the disk
+        reserve are checked; an error means it was not sent."""
+        from torrentlinker.agent.service import AgentRequest
+
+        actor = self._grant(client)
+        request_id = self.control.dispatch_request_id(
+            SimpleNamespace(id=f"follow-{identifier}"), key, actor
+        )
+        outcome = self.service.request(
+            actor, request_id, AgentRequest(kind="send-queue", client_id=client, hashes=[infohash])
+        )
+        if outcome.get("status") == "pending":
+            self.service.execute(outcome["id"], approved=False)
+
+    def _send_upgrade(self, identifier: str, client: str, infohash: str) -> None:
+        from torrentlinker.download_queue import entries
+
+        key = next(
+            e.key for e in entries(self._setup(client).store) if e.candidate.infohash == infohash
+        )
+        self._send(identifier, client, infohash, key)
+
     def _dispatch(self, identifier: str, found: dict[str, Any]) -> None:
         """Queue the verified release and send it through the RSS dispatcher: its daily-byte,
         daily-torrent and disk-reserve checks apply. Blocked, it stays queued and is tried
         again; a send that comes back uncertain is never tried again."""
-        from torrentlinker.agent.service import AgentRequest
-
         row = self._row(identifier)
         if row["sent"]:
             return
         try:
-            key = self._enqueue(row, found)
-            actor = self._grant(row["client"])
-            request_id = self.control.dispatch_request_id(
-                SimpleNamespace(id=f"follow-{identifier}"), key, actor
-            )
-            outcome = self.service.request(
-                actor,
-                request_id,
-                AgentRequest(kind="send-queue", client_id=row["client"], hashes=[found["hash"]]),
-            )
-            if outcome.get("status") == "pending":
-                outcome = self.service.execute(outcome["id"], approved=False)
+            self._send(identifier, row["client"], found["hash"], self._enqueue(row, found))
         except Exception as error:  # noqa: BLE001 - recorded for the Owner, tried again later
             self._note(identifier, "blocked", self.service.setup.secrets.redact(str(error)))
             return
@@ -1015,12 +1027,17 @@ class Follows:
         if self.upgrader is None or now - row["upgrade_checked"] < SEARCH_EVERY:
             return
         self._write(row["id"], {"upgrade_checked": now})
+        identifier = row["id"]
         titles = {t for t in (row["title"], row["original_title"]) if t}
         keys = [film_key(t, row["year"]) for t in sorted(titles)]
         try:
-            replaced = self.upgrader(row["client"], keys, int(row["cutoff"]))
-        except Exception as error:  # noqa: BLE001 - tried again at the next pace
-            self._note(row["id"], "upgrade-failed", str(error)[:300])
+            replaced = self.upgrader(
+                row["client"], keys, int(row["cutoff"]),
+                lambda client, infohash: self._send_upgrade(identifier, client, infohash),
+            )  # fmt: skip
+        except Exception as error:  # noqa: BLE001 - blocked: tried again at the next tick
+            reason = self.service.setup.secrets.redact(str(error))[:300]
+            self._write(identifier, {"note": "blocked", "detail": reason, "upgrade_checked": 0})
             return
         if replaced:
             self._note(row["id"], "upgraded", replaced)

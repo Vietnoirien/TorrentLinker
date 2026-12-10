@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +107,7 @@ def replace_context(media, client_id: str, setup, infohash: str) -> dict[str, An
         },
         "new": {"name": release["name"], "size": release["size"]},
         "placement": where,
+        "category": release.get("category"),
         "problem": problem,
     }  # fmt: skip
 
@@ -163,19 +165,37 @@ def follow_replacement(media, client_id: str, old_ids: list[str], new_paths: lis
 def download_replacing(
     media, replacements, client_id: str, setup, infohash: str, *,
     replace: bool, wait: bool, rule: FinRule, actor: str, owner: bool = True,
+    send: Callable[[str, str], Any] | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """Télécharger on a better version: send the release and record the replacement of the
-    library film it beats. One path for the Owner's click and for a follow's upgrade."""
+    library film it beats. One path for the Owner's click and for a follow's upgrade; the
+    latter sends through `send`, which checks the follows' limits, and is recorded only once
+    the send was accepted."""
     context: dict[str, Any] = (
         replace_context(media, client_id, setup, infohash) if owner else {"available": False}
     )
     folder = None
+    where: dict[str, Any] | None = None
     if context["available"]:
-        if not context["placement"]:
+        where = context["placement"]
+        if not where:
             raise ValueError(context["problem"])
-        folder = setup.path_under_root(context["placement"]["folder"])
-    sent = media.tracker_download(client_id, setup, infohash, folder)
-    if context["available"]:
+        if send is not None:
+            # The follows' grant sends only into a configured Download Folder.
+            configured = media.agent.for_client(client_id).download_destinations()
+            if str(setup.path_under_root(where["folder"])) not in configured:
+                download = setup.verified_download_folder(context["category"])
+                where = {
+                    "folder": str(download), "fallback": True,
+                    "reason": "An automatic upgrade downloads into the Download Folder.",
+                }  # fmt: skip
+        folder = setup.path_under_root(where["folder"])
+    if send is None:
+        sent = media.tracker_download(client_id, setup, infohash, folder)
+    else:
+        sent = media.tracker_enqueue(client_id, setup, infohash, folder)
+        send(client_id, infohash)
+    if context["available"] and where is not None:
         found = context["old"]
         replacements.start(
             client_id,
@@ -187,19 +207,16 @@ def download_replacing(
             wait=replace and wait and found["seeding"],
             rule=rule,
             actor=actor,
-            where=Placement(
-                Path(context["placement"]["folder"]),
-                context["placement"]["fallback"],
-                context["placement"]["reason"],
-            ),
+            where=Placement(Path(where["folder"]), where["fallback"], where["reason"]),
             old_items=old_item_ids(media, client_id, found["paths"]),
         )
     return sent
 
 
 def auto_upgrade(
-    media, replacements, client_id: str, keys: list[str], cutoff: int, rule: FinRule
-) -> str:
+    media, replacements, client_id: str, keys: list[str], cutoff: int, rule: FinRule,
+    send: Callable[[str, str], Any],
+) -> str:  # fmt: skip
     """Replace the library film by the better release Better versions suggests, when the
     film's own file scores below the cutoff. Returns what was replaced, or "" when nothing was."""
     setup = media.setup(client_id)
@@ -213,6 +230,6 @@ def auto_upgrade(
         return ""  # a replacement of this film is under way
     download_replacing(
         media, replacements, client_id, setup, better["hash"],
-        replace=True, wait=True, rule=rule, actor="follow",
+        replace=True, wait=True, rule=rule, actor="follow", send=send,
     )  # fmt: skip
     return f"{better['name']} ({better['own_score']:g} to {better['score']:g})"

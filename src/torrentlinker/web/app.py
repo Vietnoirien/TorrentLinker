@@ -791,11 +791,13 @@ def create_app(
     ranger.resume()
     replacements.on_complete = replaced
 
-    def upgrade_film(client_id: str, keys: list[str], cutoff: int) -> str:
+    def upgrade_film(client_id: str, keys: list[str], cutoff: int, send) -> str:
         from torrentlinker.library_replace import FinRule
         from torrentlinker.media_replace import auto_upgrade
 
-        return auto_upgrade(agent_service.media, replacements, client_id, keys, cutoff, FinRule())
+        return auto_upgrade(
+            agent_service.media, replacements, client_id, keys, cutoff, FinRule(), send
+        )
 
     agent_service.feed_control.follows.upgrader = upgrade_film
     # Médias lists neither the old releases a replacement leaves seeding nor what the trash
