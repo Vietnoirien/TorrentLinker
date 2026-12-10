@@ -190,6 +190,13 @@ class FileStorage:
         with self._lock, self._db:
             self._db.executemany("INSERT OR IGNORE INTO name_pairs VALUES (?,?)", rows)
 
+    def unpair_names(self, first: Path, second: Path) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "DELETE FROM name_pairs WHERE (a=? AND b=?) OR (a=? AND b=?)",
+                (str(first), str(second), str(second), str(first)),
+            )
+
     def partners(self, path: Path) -> list[Path]:
         """The other names of a release, as recorded when it was linked into its library."""
         rows = self._db.execute("SELECT b FROM name_pairs WHERE a=?", (str(path),)).fetchall()

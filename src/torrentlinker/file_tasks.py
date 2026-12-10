@@ -1274,6 +1274,11 @@ class Tasks:
 
             ranger_links.undo_mixed(self, item, actor, allowed)
             return str(item["from"])
+        if "ranger_hardlinks" in action:
+            from torrentlinker.ranger_hardlinks import reverse
+
+            reverse(self, action["ranger_hardlinks"], allowed)
+            return str(item["from"])
         if "ranger_steps" in action:
             ranger_undo.reverse(self, action["ranger_steps"], actor, allowed)
             return str(item["from"])

@@ -153,3 +153,34 @@ def test_replacing_a_linked_film_removes_both_names(tmp_path: Path):
     replacements.tick(Client(), "default")
     assert replacements.runs()[0]["state"] == "done"
     assert not (library / "Dune (2021).mkv").exists() and not (source / "Dune.mkv").exists()
+
+
+def _linked(tmp_path: Path):
+    world = seeded_world(tmp_path, link=True)
+    done = range_dune(world)
+    assert done["state"] == "done" and done["undo"], done
+    return world, done
+
+
+def test_undoing_a_link_removes_the_library_names_and_leaves_the_torrent_untouched(tmp_path: Path):
+    world, done = _linked(tmp_path)
+    before = {p.name: p.stat().st_ino for p in (world.old / DUNE).iterdir()}
+    world.tasks.undo_operation(done["operation"], "owner")
+    assert not (world.films / NAMED).exists()
+    assert {p.name: p.stat().st_ino for p in (world.old / DUNE).iterdir()} == before
+    assert world.client.calls == [] and world.storage.partners(world.old / DUNE) == []
+
+
+def test_undo_refuses_when_a_library_name_became_another_file(tmp_path: Path):
+    import pytest
+
+    from torrentlinker.file_storage import StorageError
+
+    world, done = _linked(tmp_path)
+    name = world.films / NAMED / f"{NAMED}.mkv"
+    name.unlink()
+    name.write_bytes(b"a different file")
+    with pytest.raises(StorageError, match="a changé depuis le rangement"):
+        world.tasks.undo_operation(done["operation"], "owner")
+    assert name.read_bytes() == b"a different file"
+    assert (world.films / NAMED / "info.nfo").exists()  # nothing was removed

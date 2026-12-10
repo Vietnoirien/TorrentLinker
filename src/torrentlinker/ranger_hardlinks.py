@@ -72,5 +72,49 @@ def link_release(tasks, item: dict[str, Any], plan: dict[str, Any], cancelled, a
         tasks.storage.pair_names(source, final)
     tasks.storage.pair_names(top, landed)
     item.update(
-        verified=True, final=str(landed), progress=1.0, undo=None, note="Lié dans la bibliothèque"
+        verified=True,
+        final=str(landed),
+        progress=1.0,
+        note="Lié dans la bibliothèque",
+        undo={
+            "ranger_hardlinks": {
+                "links": [[str(s), str(f), *_identity(f)] for s, f in steps.items()],
+                "created": [str(f) for f in reversed(folders)],
+                "top": str(top),
+                "landed": str(landed),
+            }
+        },
     )
+
+
+def _identity(path: Path) -> list[int]:
+    st = path.lstat()
+    return [st.st_dev, st.st_ino, st.st_size]
+
+
+def reverse(tasks, receipt: dict[str, Any], allowed) -> None:
+    """Remove the library names this link made, and nothing else: each must still be the
+    same file as the torrent's own (device, inode, size) or nothing is touched."""
+    rows = receipt["links"]
+    for source, final, dev, ino, size in rows:
+        tasks._guard(Path(final), allowed)
+        if os.path.lexists(final):
+            now = Path(final).lstat()
+            if [now.st_dev, now.st_ino, now.st_size] != [dev, ino, size] or not os.path.samefile(
+                source, final
+            ):
+                raise StorageError(
+                    f"« {Path(final).name} » a changé depuis le rangement : rien n'est annulé."
+                )
+        elif not os.path.lexists(source):
+            raise StorageError(f"« {Path(source).name} » n'existe plus : rien n'est annulé.")
+    for source, final, *_ in rows:
+        if os.path.lexists(final):
+            os.unlink(final)
+        tasks.storage.unpair_names(Path(source), Path(final))
+    for folder in receipt["created"]:
+        try:
+            Path(folder).rmdir()
+        except OSError:
+            pass
+    tasks.storage.unpair_names(Path(receipt["top"]), Path(receipt["landed"]))
