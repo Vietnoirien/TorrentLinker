@@ -252,6 +252,8 @@ function stateFor(r) {
       ? t("Orphelin · aucun candidat", "Orphan · no candidate found")
       : t("Orphelin · aucune correspondance", "Orphan · no matching torrent");
   if (r.error) return t("À examiner");
+  if (r.hardlinked && r.state === "seeded") return t("En partage · lien physique", "Seeded · hard link");
+  if (r.hardlinked && r.state === "partially-seeded") return t("Partiellement partagé · lien physique", "Partially seeded · hard link");
   if (p)
     return (
       (labels[r.stage] || p.phase) +

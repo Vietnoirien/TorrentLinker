@@ -206,6 +206,8 @@ class LibraryModel(QAbstractItemModel):
             and pack.state in (ItemState.SEEDED, ItemState.PARTIALLY_SEEDED)
         ):
             return self.tr("Orphan · in seeded pack")
+        if e.hardlinked and e.state in (ItemState.SEEDED, ItemState.PARTIALLY_SEEDED):
+            return state_label(e.state) + " · " + self.tr("Hard link")
         return state_label(e.state)
 
 

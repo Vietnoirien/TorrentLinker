@@ -20,7 +20,7 @@ from torrentlinker.item_detection import seeded_roots
 from torrentlinker.matching import IgnoreList
 from torrentlinker.qbit import Qbit
 from torrentlinker.read_pacing import ReadPacing
-from torrentlinker.reconcile import classify
+from torrentlinker.reconcile import Coverage, SeededFiles
 from torrentlinker.scan import ScanError, scan
 from torrentlinker.seeding import indexer_torrents
 from torrentlinker.store import Store
@@ -91,6 +91,7 @@ class LibraryEntry:
     item: LocalItem
     state: ItemState
     torrent_hashes: frozenset[str] = frozenset()
+    hardlinked: bool = False
 
 
 class LibraryResult(list[LibraryEntry]):
@@ -110,10 +111,7 @@ def build_library(
     refresh: bool = False,
     previous: Iterable[LibraryEntry] = (),
 ) -> LibraryResult:
-    file_hashes: dict[Path, set[str]] = {}
-    for torrent in torrents or []:
-        for rel in torrent.files:
-            file_hashes.setdefault(torrent.save_path / rel, set()).add(torrent.hash.lower())
+    seeded = SeededFiles(torrents or [])
     entries = LibraryResult()
     previous = list(previous)
     folders = list(folders)
@@ -136,21 +134,19 @@ def build_library(
             ):
                 entries.append(entry)
                 retained.add(path)
-        states = (
-            classify(items, torrents, ignore)
-            if torrents is not None
-            else {item.path: ItemState.UNKNOWN for item in items}
-        )
         for item in items:
             if item.path in retained:
                 continue  # A cached file list cannot confirm the state of a partially read pack.
-            content = [rel for rel in item.files if not ignore.matches(rel)] or list(item.files)
-            hashes = frozenset(
-                hash for rel in content for hash in file_hashes.get(item.save_path / rel, ())
+            cover = (
+                seeded.coverage(item, ignore)
+                if torrents is not None
+                else Coverage(ItemState.UNKNOWN, frozenset(), False)
             )
-            entries.append(LibraryEntry(folder, item, states[item.path], hashes))
+            entries.append(LibraryEntry(folder, item, cover.state, cover.hashes, cover.hardlinked))
     if torrents is None:
-        entries[:] = [replace(entry, state=ItemState.UNKNOWN) for entry in entries]
+        entries[:] = [
+            replace(entry, state=ItemState.UNKNOWN, hardlinked=False) for entry in entries
+        ]
     return entries
 
 

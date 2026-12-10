@@ -169,7 +169,9 @@ class Library:
         if stop.is_set():
             return {"cancelled": True}
         if client_unavailable:
-            result[:] = [replace(entry, state=ItemState.UNKNOWN) for entry in result]
+            result[:] = [
+                replace(entry, state=ItemState.UNKNOWN, hardlinked=False) for entry in result
+            ]
         self.entries = result
         self.folder_errors = list(result.errors)
         return {
@@ -189,6 +191,7 @@ class Library:
                 "within": str(e.item.within) if e.item.within else "",
                 "size": e.item.size,
                 "state": e.state,
+                "hardlinked": e.hardlinked,
                 "kind": e.folder.kind,
                 "folder": str(e.folder.path),
             }
