@@ -15,7 +15,6 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from torrentlinker.accounts import OWNER_ACTOR, WATCH, Actor, Permission
-from torrentlinker.library_replace import Placement
 from torrentlinker.media import VIDEO
 from torrentlinker.media_browser import films_revision, start_films_index, start_series_index
 from torrentlinker.web.permissions import needs
@@ -545,47 +544,19 @@ def media_routes(app, agent, assistant):
 
     @app.post("/api/media/tracker/{infohash}/download")
     def tracker_download(infohash: str, body: TrackerDownload, request: Request):
-        from pathlib import Path
-
         from torrentlinker.library_replace import FinRule
         from torrentlinker.media_browser import tracker_hash
-        from torrentlinker.media_replace import old_item_ids, replace_context
+        from torrentlinker.media_replace import download_replacing
 
         target = client(body.client_id)
         infohash = tracker_hash(infohash)
+        who = actor(request)
         try:
-            setup = media.setup(target)
-            context: dict[str, Any] = (
-                replace_context(media, target, setup, infohash)
-                if actor(request).owner
-                else {"available": False}
-            )
-            folder = None
-            if context["available"]:
-                if not context["placement"]:
-                    raise ValueError(context["problem"])
-                folder = setup.path_under_root(context["placement"]["folder"])
-            sent = media.tracker_download(target, setup, infohash, folder)
-            if context["available"]:
-                found, who = context["old"], actor(request)
-                app.state.replacements.start(
-                    target,
-                    context["film"],
-                    new_hash=infohash,
-                    old_hash=found["hash"],
-                    old_paths=[Path(p) for p in found["paths"]],
-                    replace=body.replace,
-                    wait=body.replace and body.wait and found["seeding"],
-                    rule=FinRule.parse(body.rule.model_dump()),
-                    actor=who.viewer or who.account,
-                    where=Placement(
-                        Path(context["placement"]["folder"]),
-                        context["placement"]["fallback"],
-                        context["placement"]["reason"],
-                    ),
-                    old_items=old_item_ids(media, target, found["paths"]),
-                )
-            return sent
+            return download_replacing(
+                media, app.state.replacements, target, media.setup(target), infohash,
+                replace=body.replace, wait=body.wait, rule=FinRule.parse(body.rule.model_dump()),
+                actor=who.viewer or who.account, owner=who.owner,
+            )  # fmt: skip
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
 

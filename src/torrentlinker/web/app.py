@@ -790,6 +790,14 @@ def create_app(
     organisation_routes(app, file_storage, board, ranger)
     ranger.resume()
     replacements.on_complete = replaced
+
+    def upgrade_film(client_id: str, keys: list[str], cutoff: int) -> str:
+        from torrentlinker.library_replace import FinRule
+        from torrentlinker.media_replace import auto_upgrade
+
+        return auto_upgrade(agent_service.media, replacements, client_id, keys, cutoff, FinRule())
+
+    agent_service.feed_control.follows.upgrader = upgrade_film
     # Médias lists neither the old releases a replacement leaves seeding nor what the trash
     # holds where it lay on a full disk.
     agent_service.media.hidden_paths = lambda client_id: [

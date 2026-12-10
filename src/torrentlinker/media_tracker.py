@@ -467,6 +467,44 @@ class TrackerRows:
                 best = scored
         return best
 
+    def _upgrade_pick(
+        self, preferences, entry: dict[str, Any], order, threshold: float
+    ) -> tuple[dict[str, Any], float] | None:
+        """The entry's best release and the score of the film's own file, when the release
+        beats the file by the margin and reaches the threshold."""
+        best = self._best(preferences, entry, order)
+        if not best or best["score"] < threshold:
+            return None
+        own = max(
+            (
+                self._score(preferences, f["name"], f["size"], entry["facts"]).get("score") or 0
+                for f in entry.get("files") or []
+            ),
+            default=0,
+        )
+        return (best, own) if best["score"] >= own + UPGRADE_MARGIN else None
+
+    def better_version(self, client_id, setup, keys: list[str]) -> dict[str, Any] | None:
+        """What Better versions suggests for the first of these library films: the release's
+        hash and name, its score and the score of the film's own file."""
+        from torrentlinker.release_score.preferences import Preferences
+
+        preferences = setup.settings.release_score
+        threshold = Preferences.model_validate(preferences).threshold
+        library = self._library_films(client_id)
+        known = self._tracker_cache(client_id, "tracker-upgrade")
+        for key in keys:
+            if key not in library or key not in known:
+                continue
+            found = self._upgrade_pick(
+                preferences, known[key], setup.settings.tracker_order, threshold
+            )
+            if found:
+                best, own = found
+                return {"film": key, "hash": best["hash"], "name": best["name"],
+                        "score": best["score"], "own_score": own}  # fmt: skip
+        return None
+
     def tracker_rows(
         self, client_id, setup, *, offset=0, limit=ROW_LIMIT, q=""
     ) -> dict[str, dict[str, Any]]:
@@ -505,17 +543,11 @@ class TrackerRows:
         available.sort(key=lambda item: -(item["tracker"]["published_at"] or 0))
         upgrades = []
         for key, entry in known.items():
-            best = self._best(preferences, entry, order) if key in library else None
-            if not best or best["score"] < threshold:
-                continue
-            own = max(
-                (
-                    self._score(preferences, f["name"], f["size"], entry["facts"]).get("score") or 0
-                    for f in entry.get("files") or []
-                ),
-                default=0,
+            found = (
+                self._upgrade_pick(preferences, entry, order, threshold) if key in library else None
             )
-            if best["score"] >= own + UPGRADE_MARGIN:
+            if found:
+                best, own = found
                 item = self._tracker_item(entry, best)
                 item["tracker"].update(own_score=own)
                 upgrades.append(item)

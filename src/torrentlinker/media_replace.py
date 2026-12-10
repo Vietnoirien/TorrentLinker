@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from torrentlinker.library_replace import SEEDING, placement
+from torrentlinker.library_replace import SEEDING, FinRule, Placement, placement
 from torrentlinker.media import VIDEO, identity
 from torrentlinker.paths import PathMapper
 
@@ -158,3 +158,61 @@ def follow_replacement(media, client_id: str, old_ids: list[str], new_paths: lis
             f"DELETE FROM media_items WHERE client=? AND id IN ({','.join('?' * len(old_ids))})",
             (client_id, *old_ids),
         )
+
+
+def download_replacing(
+    media, replacements, client_id: str, setup, infohash: str, *,
+    replace: bool, wait: bool, rule: FinRule, actor: str, owner: bool = True,
+) -> dict[str, Any]:  # fmt: skip
+    """Télécharger on a better version: send the release and record the replacement of the
+    library film it beats. One path for the Owner's click and for a follow's upgrade."""
+    context: dict[str, Any] = (
+        replace_context(media, client_id, setup, infohash) if owner else {"available": False}
+    )
+    folder = None
+    if context["available"]:
+        if not context["placement"]:
+            raise ValueError(context["problem"])
+        folder = setup.path_under_root(context["placement"]["folder"])
+    sent = media.tracker_download(client_id, setup, infohash, folder)
+    if context["available"]:
+        found = context["old"]
+        replacements.start(
+            client_id,
+            context["film"],
+            new_hash=infohash,
+            old_hash=found["hash"],
+            old_paths=[Path(p) for p in found["paths"]],
+            replace=replace,
+            wait=replace and wait and found["seeding"],
+            rule=rule,
+            actor=actor,
+            where=Placement(
+                Path(context["placement"]["folder"]),
+                context["placement"]["fallback"],
+                context["placement"]["reason"],
+            ),
+            old_items=old_item_ids(media, client_id, found["paths"]),
+        )
+    return sent
+
+
+def auto_upgrade(
+    media, replacements, client_id: str, keys: list[str], cutoff: int, rule: FinRule
+) -> str:
+    """Replace the library film by the better release Better versions suggests, when the
+    film's own file scores below the cutoff. Returns what was replaced, or "" when nothing was."""
+    setup = media.setup(client_id)
+    better = media.better_version(client_id, setup, keys)
+    if better is None or better["own_score"] >= cutoff:
+        return ""
+    if any(
+        run["film"] == better["film"] and run["state"] in {"downloading", "seeding-out"}
+        for run in replacements.runs(client_id)
+    ):
+        return ""  # a replacement of this film is under way
+    download_replacing(
+        media, replacements, client_id, setup, better["hash"],
+        replace=True, wait=True, rule=rule, actor="follow",
+    )  # fmt: skip
+    return f"{better['name']} ({better['own_score']:g} to {better['score']:g})"

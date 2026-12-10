@@ -32,7 +32,7 @@ LIBRARY_HELD = 60.0  # seconds the library's film keys are kept
 MAX_CANDIDATES = 40
 DEFAULTS = {
     "auto": False, "daily_gb": 50, "daily_torrents": 10, "reserve_gb": 10, "keep_library": False,
-    "retry": False,
+    "retry": False, "upgrade": False, "upgrade_cutoff": 90,
 }  # fmt: skip
 STALL_HOURS = 72  # a sent release whose progress has not moved this long has failed (#251)
 # The client's error and missingFiles states come from its disk (unmounted, full, no right):
@@ -62,6 +62,9 @@ class Follows:
         self._busy = threading.RLock()
         # The organised libraries a follow may name: set by the app once Organisation exists.
         self.libraries: Callable[[], list[dict[str, Any]]] = lambda: []
+        # Replaces a held film by a better release (client, film keys, cutoff) -> what it
+        # replaced, "" when nothing: set by the app, which owns Replace.
+        self.upgrader: Callable[[str, list[str], int], str] | None = None
         self._library: dict[str, tuple[float, set[str], set[str]]] = {}
         self._genres: dict[str, str] | None = None
         with self.lock, self.db:
@@ -76,7 +79,9 @@ class Follows:
                     created REAL, last_search REAL DEFAULT 0, next_search REAL DEFAULT 0,
                     first_found REAL DEFAULT 0, candidates TEXT DEFAULT '[]',
                     found TEXT DEFAULT '', sent TEXT DEFAULT '', note TEXT DEFAULT '',
-                    detail TEXT DEFAULT '', retry INTEGER DEFAULT 0, watch TEXT DEFAULT '');
+                    detail TEXT DEFAULT '', retry INTEGER DEFAULT 0, watch TEXT DEFAULT '',
+                    upgrade INTEGER DEFAULT 0, cutoff INTEGER DEFAULT 90,
+                    upgrade_checked REAL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS follow_rejected (
                     follow TEXT, infohash TEXT, PRIMARY KEY(follow, infohash));
                 CREATE TABLE IF NOT EXISTS follow_setting (key TEXT PRIMARY KEY, value TEXT);
@@ -86,7 +91,13 @@ class Follows:
                 """
             )
             have = {r[1] for r in self.db.execute("PRAGMA table_info(follow)")}
-            for column, ddl in (("retry", "INTEGER DEFAULT 0"), ("watch", "TEXT DEFAULT ''")):
+            for column, ddl in (
+                ("retry", "INTEGER DEFAULT 0"),
+                ("watch", "TEXT DEFAULT ''"),
+                ("upgrade", "INTEGER DEFAULT 0"),
+                ("cutoff", "INTEGER DEFAULT 90"),
+                ("upgrade_checked", "REAL DEFAULT 0"),
+            ):
                 if column not in have:
                     self.db.execute(f"ALTER TABLE follow ADD COLUMN {column} {ddl}")
 
@@ -100,11 +111,19 @@ class Follows:
             }
         return {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
 
+    @staticmethod
+    def _cutoff(value: Any) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100:
+            raise ValueError("The ReleaseScore cutoff is between 0 and 100.")
+        return value
+
     def set_settings(self, body: dict[str, Any]) -> dict[str, Any]:
         wanted = {k: body[k] for k in DEFAULTS if k in body}
-        for key in ("auto", "keep_library", "retry"):
+        for key in ("auto", "keep_library", "retry", "upgrade"):
             if key in wanted:
                 wanted[key] = bool(wanted[key])
+        if "upgrade_cutoff" in wanted:
+            wanted["upgrade_cutoff"] = self._cutoff(wanted["upgrade_cutoff"])
         for key in ("daily_gb", "daily_torrents", "reserve_gb"):
             if key in wanted:
                 value = wanted[key]
@@ -206,6 +225,7 @@ class Follows:
             )
         found["auto"] = bool(found["auto"])
         found["retry"] = bool(found["retry"])
+        found["upgrade"] = bool(found["upgrade"])
         return found
 
     def _rows(self) -> list[dict[str, Any]]:
@@ -255,6 +275,8 @@ class Follows:
             "profile": row["profile"],
             "auto": row["auto"],
             "retry": row["retry"],
+            "upgrade": row["upgrade"],
+            "cutoff": row["cutoff"],
             "last_search": row["last_search"] or None,
             "next_search": row["next_search"] or None,
             "found": found,
@@ -450,6 +472,10 @@ class Follows:
             out["auto"] = int(bool(body["auto"]))
         if "retry" in body:
             out["retry"] = int(bool(body["retry"]))
+        if "upgrade" in body:
+            out["upgrade"] = int(bool(body["upgrade"]))
+        if "cutoff" in body:
+            out["cutoff"] = self._cutoff(body["cutoff"])
         return out
 
     def create(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -468,6 +494,8 @@ class Follows:
         fields = self._checked(body, {})
         auto = fields.pop("auto", int(self.settings()["auto"]))
         retry = fields.pop("retry", int(self.settings()["retry"]))
+        upgrade = fields.pop("upgrade", int(self.settings()["upgrade"]))
+        cutoff = fields.pop("cutoff", self.settings()["upgrade_cutoff"])
         poster = facts.get("poster") or str(body.get("poster") or "")
         if poster and not re.fullmatch(r"/[A-Za-z0-9_-]{8,60}\.(jpg|png|webp)", poster):
             poster = ""
@@ -478,6 +506,7 @@ class Follows:
             "release_date": facts.get("release_date") or str(body.get("release_date") or ""),
             "imdb": facts.get("imdb", ""), "runtime": facts.get("runtime", 0), "poster": poster,
             "library": "auto", "delay": 0, "profile": "", "auto": auto, "retry": retry,
+            "upgrade": upgrade, "cutoff": cutoff,
             "created": self.clock(), **fields,
         }  # fmt: skip
         with self.lock, self.db:
@@ -958,6 +987,8 @@ class Follows:
         queue = self._queue_status()
         for row in self._rows():
             if self._held(row):
+                if row["upgrade"]:
+                    self._upgrade(row, now)
                 continue
             if row["sent"]:
                 self._review_sent(row, queue)
@@ -973,6 +1004,26 @@ class Follows:
             self.refresh(row["id"], live=True, background=True)
             searched += 1
         return searched
+
+    # -- Upgrade automatically (#250) -------------------------------------------------------
+
+    def _upgrade(self, row: dict[str, Any], now: float) -> None:
+        """A held film below its cutoff is replaced by the better release Better versions
+        suggests, through Replace; looked at once per SEARCH_EVERY."""
+        from torrentlinker.media_tracker import film_key
+
+        if self.upgrader is None or now - row["upgrade_checked"] < SEARCH_EVERY:
+            return
+        self._write(row["id"], {"upgrade_checked": now})
+        titles = {t for t in (row["title"], row["original_title"]) if t}
+        keys = [film_key(t, row["year"]) for t in sorted(titles)]
+        try:
+            replaced = self.upgrader(row["client"], keys, int(row["cutoff"]))
+        except Exception as error:  # noqa: BLE001 - tried again at the next pace
+            self._note(row["id"], "upgrade-failed", str(error)[:300])
+            return
+        if replaced:
+            self._note(row["id"], "upgraded", replaced)
 
     # -- A failed download (#251) ---------------------------------------------------------------
 
