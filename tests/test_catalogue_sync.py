@@ -920,6 +920,7 @@ def test_listing_metadata_survives_sparse_sync_and_is_scoped_to_release(tmp_path
     item.update(
         media={"title": "Work", "genres": ["Drama"], "platforms": ["PC"], "playtime": 0},
         music={"artist": "Artist", "originalYear": 1999, "title": "Album"},
+        book={"isbn13": "9780306406157"},
         tech={"languages": ["FR", "EN", "ES", "IT"], "hdrFormat": "SDR", "season": 0},
         hasNfo=False,
         isOwner=True,
@@ -935,12 +936,13 @@ def test_listing_metadata_survives_sparse_sync_and_is_scoped_to_release(tmp_path
     store = Store(path)
     ix = native_indexer(page)
     sync_catalogue(ix, store, [7000])
-    item.update(media={"title": "Updated", "genres": []}, music=None, tech={})
+    item.update(media={"title": "Updated", "genres": []}, music=None, book=None, tech={})
     sync_catalogue(ix, store, [7000])
     h = item["infoHash"]
     assert Store(path).catalogue_metadata([h])[h] == {
         "media": {"title": "Updated", "genres": ["Drama"], "platforms": ["PC"], "playtime": 0},
         "music": {"artist": "Artist", "originalYear": 1999, "title": "Album"},
+        "book": {"isbn13": "9780306406157"},
         "tech": {"languages": ["FR", "EN", "ES", "IT"], "hdrFormat": "SDR", "season": 0},
         "hasNfo": False,
     }

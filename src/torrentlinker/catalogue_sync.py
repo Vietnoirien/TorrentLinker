@@ -193,6 +193,7 @@ def _filters(wanted: set[int]) -> list[tuple[int, tuple[int, ...]]]:
 
 # Selected fields from the C411 listing, kept in their original units and namespaces.
 _LISTING_FIELDS = {
+    "book": ["isbn", "isbn10", "isbn13"],
     "media": (
         "kind title originalTitle year overview genres cast directors runtime rating "
         "backdropUrl imageUrl developers platforms metacritic playtime label tracks trackCount "

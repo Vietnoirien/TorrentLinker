@@ -395,3 +395,25 @@ def test_catalogue_selection_survives_configuring_its_missing_folder(catalogue_a
     assert done["status"] == "completed", done
     assert len(browser.get("/api/queue").json()) == 1
     assert setup.settings.download_folders.default == ""
+
+
+def test_existing_book_listing_receives_imported_edition(catalogue_app, tmp_path):
+    from torrentlinker.edition_catalogue import FILENAME, import_editions
+
+    app, browser, token = catalogue_app
+    setup = app.state.agent_service.setup
+    source = tmp_path / "edition.tsv"
+    source.write_text(
+        "/type/edition\t/books/OL9M\t1\t2026-01-01\t"
+        '{"key":"/books/OL9M","title":"The book","isbn_13":["9780306406157"]}\n'
+    )
+    setup.store.merge_catalogue_metadata("c" * 40, {"book": {"isbn": "0-306-40615-2"}})
+    import_editions(setup.path.with_name(FILENAME), "openlibrary", source)
+    job = selection(browser, token, categories=[7000])
+    result = call(browser, token, "job_status", {"job_id": job})["structuredContent"]["result"]
+    (row,) = result["rows"]
+    assert row["title"] == "Book"
+    assert row["metadata"]["edition"]["url"] == "https://openlibrary.org/books/OL9M"
+    assert setup.store.catalogue_metadata(["c" * 40])["c" * 40] == {
+        "book": {"isbn": "0-306-40615-2"}
+    }

@@ -7,6 +7,14 @@ import sys
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["discogs-catalogue"]:
+        from torrentlinker.discogs_catalogue import main as discogs
+
+        return discogs(sys.argv[2:])
+    if sys.argv[1:2] == ["edition-catalogue"]:
+        from torrentlinker.edition_catalogue import main as editions
+
+        return editions(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "diagnose-storage":
         from torrentlinker.storage_probe import main as probe
 

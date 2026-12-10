@@ -394,6 +394,7 @@ class Operations:
             raise ValueError("Select at least one torrent.")
 
     def select_catalogue(self, criteria: CatalogueCriteria) -> dict[str, Any]:
+        from torrentlinker import edition_catalogue
         from torrentlinker.web.planning import catalogue_status
 
         excluded = set(criteria.exclude_hashes)
@@ -416,6 +417,11 @@ class Operations:
         for row in selection["rows"]:
             if row["hash"] in metadata:
                 row["metadata"] = metadata[row["hash"]]
+        edition_catalogue.enrich_rows(
+            self.setup.path.with_name(edition_catalogue.FILENAME),
+            selection["rows"],
+            tracker=self.setup.store.tracker,
+        )
         return {
             **selection,
             "catalogue": catalogue_status(self.setup),
