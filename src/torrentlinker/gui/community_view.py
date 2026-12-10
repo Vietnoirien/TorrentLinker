@@ -349,9 +349,10 @@ class BundledView(QWidget):
     def _render_stopped(self, status, code: int) -> None:
         log.warning("%s view lost its render process: %s (%s)", self.channel_name, status, code)
         self._renderer_stopped = True
-        self._show_error(
-            QCoreApplication.translate("BundledView", "The renderer for this page stopped.")
-        )
+        self._show_error(self._renderer_message())
+
+    def _renderer_message(self) -> str:
+        return QCoreApplication.translate("BundledView", "The renderer for this page stopped.")
 
     def refresh(self) -> None:
         self.bridge.environment_value = json.dumps(

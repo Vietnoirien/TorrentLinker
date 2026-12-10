@@ -42,6 +42,7 @@ DEFAULTS = {
     "templates": {"comment": "", "chat": ""},
 }
 MAX_ITEMS = 500
+AUTH_RETRY_SECONDS = 15 * 60
 
 
 def normalized(text: str) -> str:
@@ -102,6 +103,11 @@ class CommunityActions:
                 db.execute("ALTER TABLE accounts ADD COLUMN scan TEXT NOT NULL DEFAULT ''")
             if "scan_started" not in columns:
                 db.execute("ALTER TABLE accounts ADD COLUMN scan_started REAL NOT NULL DEFAULT 0")
+            db.execute(
+                """UPDATE accounts SET settings=json_set(settings,'$.enabled',json('true'))
+                   WHERE json_extract(settings,'$.automation.enabled')=1
+                     AND json_extract(settings,'$.enabled')=0"""
+            )
 
     @staticmethod
     def _settings(row: sqlite3.Row) -> dict[str, Any]:
@@ -350,8 +356,7 @@ class CommunityActions:
             and len(values["templates"]["comment"].strip()) < 3
         ):
             raise ValueError("Write a comment template before enabling automatic comments.")
-        if values["automation"]["enabled"] and not previous["automation"]["enabled"]:
-            # Planning slots the queue would never send looks like a broken schedule.
+        if values["automation"]["enabled"]:
             values["enabled"] = True
         with self._db() as db:
             self._account(db, account)
@@ -771,17 +776,24 @@ class CommunityActions:
             note = note if note in allowed else ""
             wait = data.get("retryAfter", 60)
             wait = wait if type(wait) is int and 0 <= wait <= 86400 else 60
+            if note in ("auth", "account", "token"):
+                settings = self._settings(self._account(db, account))
+                if settings["automation"]["enabled"]:
+                    # Only an explicit refusal is safe to retry. The companion must
+                    # verify the account and site limits again before its next claim.
+                    if result == "refused":
+                        result = "deferred"
+                    wait = max(wait, AUTH_RETRY_SECONDS)
+                else:
+                    settings["enabled"] = False
+                    db.execute(
+                        "UPDATE accounts SET settings=? WHERE account=?",
+                        (json.dumps(settings), account),
+                    )
             if result == "deferred":
                 db.execute(
                     "UPDATE accounts SET retry_at=max(retry_at,?) WHERE account=?",
                     (self.clock() + max(30, wait), account),
-                )
-            if note in ("auth", "account", "token"):
-                settings = self._settings(self._account(db, account))
-                settings["enabled"] = False
-                db.execute(
-                    "UPDATE accounts SET settings=? WHERE account=?",
-                    (json.dumps(settings), account),
                 )
             db.execute(
                 "UPDATE actions SET state=?,posted=?,remote_id=?,note=?,reward=? WHERE id=?",

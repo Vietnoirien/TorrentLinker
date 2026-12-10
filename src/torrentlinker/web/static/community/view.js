@@ -208,7 +208,7 @@
       (i) => !["posted", "cancelled"].includes(i.state),
     ).length;
     $("community-app").innerHTML =
-      `<div class="community-controls"><span class="sync">${!data.paired ? t("Connectez le compagnon dans les paramètres pour publier.", "Connect the companion in Settings to publish.") : ""}</span>${btn(icon("zen") + " " + (!data.settings.automation.enabled ? t("Mode automatique", "Automatic mode") : data.settings.enabled ? t("Auto · actif", "Auto · active") : t("Auto · en pause", "Auto · paused")), "automation", "small")}${btn(icon("settings"), "settings", "ghost small", `aria-label="${t("Réglages de la communauté", "Community settings")}"`)}</div><section class="row between heading"><div><h2 class="content-heading">${t("Chaque contribution compte.", "Every contribution counts.")}</h2><p class="muted">${t("Retrouvez vos torrents, participez et gardez le fil.", "Find your torrents, take part and keep track.")}</p></div><div class="metrics">${kinds
+      `<div class="community-controls"><span class="sync">${!data.paired ? t("Connectez le compagnon dans les paramètres pour publier.", "Connect the companion in Settings to publish.") : ""}</span>${btn(icon("zen") + " " + (!data.settings.automation.enabled ? t("Mode automatique", "Automatic mode") : t("Auto · actif", "Auto · active")), "automation", "small")}${btn(icon("settings"), "settings", "ghost small", `aria-label="${t("Réglages de la communauté", "Community settings")}"`)}</div><section class="row between heading"><div><h2 class="content-heading">${t("Chaque contribution compte.", "Every contribution counts.")}</h2><p class="muted">${t("Retrouvez vos torrents, participez et gardez le fil.", "Find your torrents, take part and keep track.")}</p></div><div class="metrics">${kinds
         .map((k) => {
           const q = data.quotas[k],
             used = dailyCount(q);
@@ -527,12 +527,15 @@
       )
       .join(
         "",
-      )}</div>${btn(icon(s.enabled ? "pause" : "play") + t(s.enabled ? "Tout suspendre" : "Reprendre", s.enabled ? "Pause all" : "Resume"), "pause")}</div></div><div class="planning-status"><div><b>${!s.enabled ? t("Tous les envois sont en pause", "All sending is paused") : s.automation.enabled ? t("Le mode automatique prépare la suite", "Automatic mode plans what comes next") : t("Vous choisissez le rythme", "You choose the pace")}</b><p class="tiny muted" style="margin-top:4px">${
+      )}</div>${s.automation.enabled ? "" : btn(icon(s.enabled ? "pause" : "play") + t(s.enabled ? "Tout suspendre" : "Reprendre", s.enabled ? "Pause all" : "Resume"), "pause")}</div></div><div class="planning-status"><div><b>${!s.enabled ? t("Tous les envois sont en pause", "All sending is paused") : s.automation.enabled ? t("Le mode automatique prépare la suite", "Automatic mode plans what comes next") : t("Vous choisissez le rythme", "You choose the pace")}</b><p class="tiny muted" style="margin-top:4px">${
       !data.paired
         ? t(
             "Compagnon hors ligne. Les opérations restent en attente.",
             "Companion offline. Operations remain queued.",
           )
+        : data.retry_at > data.now && data.items.some(i =>
+            i.state === "queued" && ["auth", "account", "token"].includes(i.note))
+          ? t("Le site a refusé la session. Prochaine vérification à ", "The site refused the session. Next check at ") + time(data.retry_at)
         : s.automation.enabled
           ? kinds
               .filter((k) => s.automation.kinds[k])
@@ -852,7 +855,7 @@
     const s = data.settings,
       a = s.automation;
     if (!automatic)
-      return `<div class="settings-drawer" id="community-settings"><div class="eyebrow">${t("Communauté", "Community")}</div><h2>${t("Réglages & modèles", "Settings & templates")}</h2><p class="help">${t("Un rythme qui vous convient, dans les limites du site.", "Your own pace, within the site limits.")}</p>${toggle("community-enabled", t("Exécuter les actions programmées", "Run scheduled actions"), s.enabled)}<h3>${t("Rythme des publications", "Publication pace")}</h3><div class="settings-row tiny muted"><span>Action</span><span>${t("Par jour", "Per day")}</span><span>${t("Intervalle (s)", "Interval (s)")}</span></div>${kinds.map((k) => `<div class="settings-row"><label for="community-${k}-limit">${kindName(k)}</label>${input(`community-${k}-limit`, "number", s.limits[k], `min="0" max="5" step="1" aria-label="${kindName(k)} ${t("par jour", "per day")}"`)}${input(`community-${k}-interval`, "number", s.intervals[k], `min="30" max="86400" step="1" aria-label="${t("Intervalle", "Interval")} ${kindName(k)}"`)}</div>`).join("")}<p class="help">${t("Général et classe partagent la limite Chat. 0 désactive l’action. Les quotas sont remis à zéro à minuit, heure de Paris.", "General and class share the Chat limit. 0 disables the action. Daily quotas reset at midnight, Europe/Paris time.")}</p>${["comment", "chat"].map((k) => `<h3>${t("Votre modèle", "Your template")} · ${kindName(k)}</h3><textarea id="template-${k}" maxlength="500">${e(s.templates[k])}</textarea>`).join("")}<h3>${t("Synchronisation", "Synchronization")}</h3><p class="help">${t("La liste enregistrée apparaît immédiatement, puis se complète automatiquement via le compagnon.", "Your saved library appears immediately, then refreshes automatically through the companion.")}</p>${btn(t("Enregistrer les réglages", "Save settings"), "settings-save", "primary full")}</div>`;
+      return `<div class="settings-drawer" id="community-settings"><div class="eyebrow">${t("Communauté", "Community")}</div><h2>${t("Réglages & modèles", "Settings & templates")}</h2><p class="help">${t("Un rythme qui vous convient, dans les limites du site.", "Your own pace, within the site limits.")}</p>${a.enabled ? "" : toggle("community-enabled", t("Exécuter les actions programmées", "Run scheduled actions"), s.enabled)}<h3>${t("Rythme des publications", "Publication pace")}</h3><div class="settings-row tiny muted"><span>Action</span><span>${t("Par jour", "Per day")}</span><span>${t("Intervalle (s)", "Interval (s)")}</span></div>${kinds.map((k) => `<div class="settings-row"><label for="community-${k}-limit">${kindName(k)}</label>${input(`community-${k}-limit`, "number", s.limits[k], `min="0" max="5" step="1" aria-label="${kindName(k)} ${t("par jour", "per day")}"`)}${input(`community-${k}-interval`, "number", s.intervals[k], `min="30" max="86400" step="1" aria-label="${t("Intervalle", "Interval")} ${kindName(k)}"`)}</div>`).join("")}<p class="help">${t("Général et classe partagent la limite Chat. 0 désactive l’action. Les quotas sont remis à zéro à minuit, heure de Paris.", "General and class share the Chat limit. 0 disables the action. Daily quotas reset at midnight, Europe/Paris time.")}</p>${["comment", "chat"].map((k) => `<h3>${t("Votre modèle", "Your template")} · ${kindName(k)}</h3><textarea id="template-${k}" maxlength="500">${e(s.templates[k])}</textarea>`).join("")}<h3>${t("Synchronisation", "Synchronization")}</h3><p class="help">${t("La liste enregistrée apparaît immédiatement, puis se complète automatiquement via le compagnon.", "Your saved library appears immediately, then refreshes automatically through the companion.")}</p>${btn(t("Enregistrer les réglages", "Save settings"), "settings-save", "primary full")}</div>`;
     return `<div class="auto-drawer"><div class="eyebrow">${t("Votre rythme de participation", "Your participation pace")}</div><h2>${t("Mode automatique", "Automatic mode")}</h2>${toggle("community-auto-enabled", `<b>${t("Planifier automatiquement", "Plan automatically")}</b><small class="muted" style="display:block">${t("Préparer les prochains créneaux", "Prepare the next slots")}</small>`, a.enabled)}<div class="line"></div><h3>${t("Quelles actions ?", "Which actions?")}</h3>${kinds
       .map(
         (k) =>
@@ -874,7 +877,7 @@
       )
       .join(
         "",
-      )}<h3 style="margin:20px 0 10px">${t("Plage de publication", "Publication window")}</h3><div class="auto-hours">${field(t("À partir de", "From"), input("community-auto-start", "time", a.start))}${field(t("Jusqu’à", "Until"), input("community-auto-end", "time", a.end))}</div>${field(t("Fuseau horaire", "Timezone"), input("community-auto-timezone", "text", a.timezone))}<h3 style="margin:20px 0 10px">${t("Modèle des commentaires", "Comment template")}</h3><textarea id="auto-template" maxlength="500">${e(s.templates.comment)}</textarea><p class="help">${t("{titre} sera remplacé par le titre du torrent.", "{title} will be replaced by the torrent title.")}</p><div class="automation-summary">${t("Planification des 7 prochains jours, selon les créneaux et limites disponibles.", "Plans the next 7 days, subject to available slots and limits.")}</div><p class="help">${t("Désactiver une action retire ses créneaux automatiques non envoyés. Les opérations manuelles restent en place. La file doit être active pour publier.", "Disabling an action removes its unsent automatic slots. Manual operations stay in place. The queue must be active to publish.")}</p>${btn(t("Appliquer au calendrier", "Apply to calendar"), "automation-save", "primary full")}</div>`;
+      )}<h3 style="margin:20px 0 10px">${t("Plage de publication", "Publication window")}</h3><div class="auto-hours">${field(t("À partir de", "From"), input("community-auto-start", "time", a.start))}${field(t("Jusqu’à", "Until"), input("community-auto-end", "time", a.end))}</div>${field(t("Fuseau horaire", "Timezone"), input("community-auto-timezone", "text", a.timezone))}<h3 style="margin:20px 0 10px">${t("Modèle des commentaires", "Comment template")}</h3><textarea id="auto-template" maxlength="500">${e(s.templates.comment)}</textarea><p class="help">${t("{titre} sera remplacé par le titre du torrent.", "{title} will be replaced by the torrent title.")}</p><div class="automation-summary">${t("Planification des 7 prochains jours, selon les créneaux et limites disponibles.", "Plans the next 7 days, subject to available slots and limits.")}</div><p class="help">${t("Désactiver une action retire ses créneaux automatiques non envoyés. Les opérations manuelles restent en place. Le mode automatique active les envois programmés.", "Disabling an action removes its unsent automatic slots. Manual operations stay in place. Automatic mode enables scheduled sending.")}</p>${btn(t("Appliquer au calendrier", "Apply to calendar"), "automation-save", "primary full")}</div>`;
   }
   async function saveSettings(automatic) {
     const s = structuredClone(data.settings);
@@ -897,7 +900,7 @@
       a.timezone = $("community-auto-timezone").value.trim();
       s.templates.comment = $("auto-template").value;
     } else {
-      s.enabled = $("community-enabled").checked;
+      s.enabled = s.automation.enabled || $("community-enabled").checked;
       for (const k of kinds) {
         s.limits[k] = Number($("community-" + k + "-limit").value);
         s.intervals[k] = Number($("community-" + k + "-interval").value);
@@ -1107,7 +1110,7 @@
                 calendarAnchor.getDate() + step * 7,
               );
         render();
-      } else if (cmd === "pause") {
+      } else if (cmd === "pause" && !data.settings.automation.enabled) {
         await change("settings", {
           ...data.settings,
           enabled: !data.settings.enabled,

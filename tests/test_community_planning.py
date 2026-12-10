@@ -388,7 +388,7 @@ def test_cooldown_crosses_midnight_even_when_daily_quota_resets(tmp_path):
     assert q.claim("42")["id"] == second
 
 
-def test_turning_on_automatic_mode_runs_scheduled_actions_until_paused(tmp_path):
+def test_automatic_mode_keeps_the_queue_enabled_on_subsequent_saves(tmp_path):
     now = datetime(2026, 11, 17, 10, tzinfo=UTC).timestamp()
     q = CommunityActions(tmp_path, lambda: now)
     q.observe("42", observation())
@@ -405,4 +405,34 @@ def test_turning_on_automatic_mode_runs_scheduled_actions_until_paused(tmp_path)
     q.settings("42", settings)
     settings["automation"]["start"] = "08:00"
     q.settings("42", settings)
-    assert not q.state("42")["settings"]["enabled"]
+    assert q.state("42")["settings"]["enabled"]
+
+
+@pytest.mark.parametrize("reason", ["auth", "account", "token"])
+def test_automatic_sending_recovers_without_a_manual_resume(tmp_path, reason):
+    now = [datetime(2026, 11, 17, 10, tzinfo=UTC).timestamp()]
+    q = CommunityActions(tmp_path, lambda: now[0])
+    q.observe("42", observation())
+    settings = deepcopy(DEFAULTS)
+    settings["templates"]["comment"] = "Merci pour le partage de {titre}"
+    settings["automation"]["enabled"] = True
+    settings["automation"]["kinds"]["comment"] = True
+    q.settings("42", settings)
+    # Reopen an account saved by an older version with auto on and the queue paused.
+    with q._db() as db:
+        db.execute("""UPDATE accounts SET settings=json_set(settings,'$.enabled',json('false'))""")
+    q = CommunityActions(tmp_path, lambda: now[0])
+    assert q.demand("42")["collect"]
+    command = q.claim("42")
+    q.receipt("42", {**command, "outcome": "refused", "reason": reason})
+    state = q.state("42")
+    assert state["settings"]["enabled"]
+    assert state["retry_at"] > now[0]
+    assert q.claim("42") is None
+    now[0] = state["retry_at"]
+    assert q.claim("42") is None
+    q.observe("42", observation())
+    retry = q.claim("42")
+    assert retry["id"] == command["id"] and retry["attempt"] != command["attempt"]
+    q.receipt("42", {**retry, "outcome": "uncertain", "reason": "network"})
+    assert q.claim("42") is None

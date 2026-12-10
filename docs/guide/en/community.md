@@ -24,7 +24,7 @@ General and class channels share one chat budget. Chat messages require at
 least five words; repeated messages are refused. The queue does not create
 positive votes automatically or invent an opinion about downloaded content.
 
-Pause the entire queue or individual entries, move an entry first, cancel it,
+In manual mode you can pause the entire queue. In either mode you can pause an individual entry, move it first, cancel it,
 or edit it. Editing pauses the entry immediately; saving returns it to draft,
 so it must be queued again. Items already sending or published cannot be edited
 here. Pausing cannot recall a request already sent to c411.
@@ -65,8 +65,7 @@ older operations. Open an entry to inspect its edits, attempts and receipt.
 ## Automatic mode
 
 Open **Automatic mode** above the four Community tabs, then enable
-**Plan automatically** and choose comments, prepared votes and/or chat. Sending
-still requires the queue to be running. Set the daily limits and intervals,
+**Plan automatically** and choose comments, prepared votes and/or chat. Scheduled sending runs automatically. If the site refuses the browser session, the queue waits at least 15 minutes. The companion verifies the account and site limits again before retrying. Set the daily limits and intervals,
 publication hours and IANA timezone. The planner reserves up to seven days ahead.
 
 Comments use your template; `{titre}` or `{title}` inserts the torrent title.

@@ -27,7 +27,7 @@ des citations. Les canaux général et de classe partagent le même quota de cha
 Un message de chat doit contenir au moins cinq mots ; les répétitions sont refusées.
 Vous choisissez vous-même votre vote. Aucun avis positif n'est créé automatiquement.
 
-Vous pouvez suspendre la file entière ou un élément, le passer en premier,
+En mode manuel, vous pouvez suspendre la file entière. Dans les deux modes, vous pouvez suspendre un élément, le passer en premier,
 l'annuler ou le modifier. **Modifier** le suspend immédiatement. Une fois
 réenregistré, il redevient brouillon et doit être remis en file. Les éléments
 déjà en cours d'envoi ou publiés ne sont pas modifiables ici. Une suspension
@@ -73,7 +73,7 @@ les opérations filtrées au format JSON.
 
 Ouvrez **Mode automatique** au-dessus des quatre onglets de Communauté, puis
 activez **Planifier automatiquement** et choisissez les commentaires, votes
-préparés et/ou messages du chat. La file doit aussi être active pour envoyer.
+préparés et/ou messages du chat. Les envois programmés sont alors actifs. Si le site refuse la session du navigateur, la file attend au moins 15 minutes. Le compagnon vérifie à nouveau le compte et les limites du site avant de réessayer.
 Réglez les plafonds, intervalles, heures de publication et fuseau IANA, par exemple
 `Europe/Paris`. Le planning réserve jusqu'à sept jours à l'avance.
 
