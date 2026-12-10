@@ -644,8 +644,8 @@ class Operations:
             "source": "indexer",
             "seen_at": seen_at,
             "tracker": identifier,
-            "leechers": None,
-            "completions": None,
+            "leechers": c.metadata.get("leechers"),
+            "completions": c.metadata.get("completions"),
         }
 
     def score_rows(self, rows, page, indexer, release_estimate, score) -> None:
@@ -669,13 +669,16 @@ class Operations:
         while len(self.score_listings) > 2000:
             self.score_listings.pop(next(iter(self.score_listings)))
 
-    def search_options(self, category=None):
+    def search_options(self, category=None, indexer="c411"):
         from torrentlinker.indexer_search import search_options
+
+        if indexer not in self.searchable_trackers():
+            raise ValueError("Unknown Indexer: read indexers from search_indexer_options.")
 
         settings = self.setup.settings
         visible = settings.visible_categories(settings.indexer_categories)
         options = search_options(
-            self.setup.indexer(),
+            self.setup.indexer() if indexer == "c411" else self.setup.indexer_for(indexer),
             category,
             {str(k): asdict(settings.indexer_categories[k]) for k in visible},
             adult=settings.adult_content,
@@ -684,6 +687,7 @@ class Operations:
 
         return {
             **options,
+            "indexer": indexer,
             "trackers": self.searchable_trackers(),
             "indexers": self.setup.indexer_choices(),
             # Where each category bites on the other Indexers: asked of them (server), or
@@ -984,7 +988,7 @@ class Operations:
             )
             return document
         if request.kind == "search-options":
-            return self.search_options(request.category)
+            return self.search_options(request.category, request.trackers[0])
         if request.kind == "scan":
             return library.scan(stop, progress, request.paths or None)
         if request.kind == "diagnose-repair":
@@ -1069,6 +1073,8 @@ class Operations:
         if request.kind == "search":
             indexer = self.setup.indexer()
             with_c411 = "c411" in request.trackers
+            if any(t not in self.searchable_trackers() for t in request.trackers):
+                raise ValueError("Unknown Indexer: read indexers from search_indexer_options.")
             seeded = set()
             if request.search_exclude_seeded:
                 seeded = {
@@ -1081,7 +1087,7 @@ class Operations:
                 from torrentlinker.indexer_search import IndexerFilters
 
                 typed_filters = IndexerFilters.model_validate(request.filters)
-                if indexer.is_c411:
+                if indexer.is_c411 and with_c411:
                     native_params = typed_filters.validate_native(
                         indexer, request.category, request.query
                     )

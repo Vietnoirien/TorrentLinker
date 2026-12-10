@@ -786,8 +786,14 @@ def make_server(service: AgentService):
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=True), structured_output=True)
     @safe
-    def search_indexer_options(client_id: str, category: int | None = None) -> dict[str, object]:
-        """Discover live c411 search categories and every supported native search filter.
+    def search_indexer_options(
+        client_id: str, category: int | None = None, indexer: str = "c411"
+    ) -> dict[str, object]:
+        """Discover live search categories and every supported native search filter.
+
+        `indexer` names the Indexer (default c411, whose native options follow). Another
+        Indexer, imported or added by hand, has Torznab categories and no native filters;
+        the result's `indexers` lists every Indexer that can be searched (ADR-0032).
 
         First call without category, then with chosen category to get genre/format VALUE IDs.
         Native roots are POSITIVE, children NEGATIVE (e.g. Film=-6); never use catalogue/Torznab
@@ -798,7 +804,7 @@ def make_server(service: AgentService):
         This contacts the Indexer, never queues or downloads. Errors never imply an empty result.
         Large definitions remain in read_assistant_history if working context omits bulk data.
         """
-        return service.target(ACTOR.get(), client_id).search_options(category)
+        return service.target(ACTOR.get(), client_id).search_options(category, indexer)
 
     @mcp.tool(annotations=ToolAnnotations(read_only_hint=True), structured_output=True)
     @safe
@@ -810,8 +816,13 @@ def make_server(service: AgentService):
         filters: IndexerFilters = IndexerFilters(),
         page: Annotated[int, Field(ge=1, le=10000)] = 1,
         exclude_seeded: bool = False,
+        indexer: str = "c411",
     ) -> dict[str, object]:
-        """Search the live Indexer for titles/discovery, using the full native c411 UI filters.
+        """Search a live Indexer for titles/discovery, using the full native c411 UI filters.
+
+        `indexer` names the Indexer (default c411); list them with search_indexer_options.
+        Another Indexer is searched within its own pace and limits with text and category
+        only: native filters fail for it, never silently ignored.
 
         Prefer this for title/genre/year discovery; inspect search_indexer_options first. query
         may be empty for genre/year browsing. Use exact year only; for a range, query relevant
@@ -840,6 +851,7 @@ def make_server(service: AgentService):
                 page=page,
                 indexer_search=True,
                 search_exclude_seeded=exclude_seeded,
+                trackers=[indexer],
             ),
         )
         return {**result, "selection_id": result["job_id"]}

@@ -936,36 +936,45 @@ def _parse_items(xml: str) -> list[Candidate]:
         for a in item.iter(f"{TORZNAB_NS}attr"):
             attrs.setdefault(a.get("name", ""), []).append(a.get("value", ""))
         enclosure = item.find("enclosure")
+        seeders = int(attrs.get("seeders", ["0"])[0])
+        extra: dict[str, int] = {}
+        if attrs.get("peers", [""])[0].isdigit():  # peers counts seeders and leechers
+            extra["leechers"] = max(int(attrs["peers"][0]) - seeders, 0)
+        if attrs.get("grabs", [""])[0].isdigit():
+            extra["completions"] = int(attrs["grabs"][0])
         size = item.findtext("size") or attrs.get("size", ["0"])[0]
         candidates.append(
             Candidate(
                 title=item.findtext("title", ""),
                 size=int(size),
                 download_url=enclosure.get("url", "") if enclosure is not None else "",
-                seeders=int(attrs.get("seeders", ["0"])[0]),
+                seeders=seeders,
                 infohash=(attrs.get("infohash", [""])[0].lower() or None),
                 details_url=item.findtext("link", "") or item.findtext("guid", ""),
                 categories=tuple(int(c) for c in attrs.get("category", []) if c.isdigit()),
                 published_at=publication_time(item.findtext("pubDate")),
                 metadata={
-                    name: values[0]
-                    for name, values in attrs.items()
-                    if name
-                    in {
-                        "downloadvolumefactor",
-                        "imdbid",
-                        "tmdbid",
-                        "season",
-                        "episode",
-                        "quality",
-                        "codec",
-                        "audio",
-                        "subtitles",
-                        "format",
-                        "bitrate",
-                        "platform",
-                        "license",
-                    }
+                    **extra,
+                    **{
+                        name: values[0]
+                        for name, values in attrs.items()
+                        if name
+                        in {
+                            "downloadvolumefactor",
+                            "imdbid",
+                            "tmdbid",
+                            "season",
+                            "episode",
+                            "quality",
+                            "codec",
+                            "audio",
+                            "subtitles",
+                            "format",
+                            "bitrate",
+                            "platform",
+                            "license",
+                        }
+                    },
                 },
             )
         )

@@ -15,7 +15,7 @@ from typing import Any
 import torf
 
 from torrentlinker.indexer import Candidate
-from torrentlinker.trackers import C411, tracker_of_url
+from torrentlinker.trackers import C411, TRACKERS, tracker_of_url
 
 
 def torrent_tracker(data: bytes) -> str | None:
@@ -61,7 +61,7 @@ class Sources:
         data = self.of(candidate).fetch_torrent(candidate, retry=retry)
         owner = torrent_tracker(data)
         wanted = candidate.tracker or C411
-        if owner is not None and owner != wanted:
+        if owner is not None and wanted in TRACKERS and owner != wanted:
             # One torrent per Tracker: a file announcing to another Tracker is not this one's.
             raise ValueError(f"{candidate.title}: the torrent does not announce to {wanted}.")
         return data

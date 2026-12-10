@@ -342,3 +342,74 @@ def test_interactive_agent_read_cannot_clear_a_running_download_guard(catalogue_
     finally:
         release.set()
     assert finished(browser, send_id)["status"] == "completed"
+
+
+def add_nebula(app, monkeypatch, seen):
+    from torrentlinker import net
+    from torrentlinker.config import IndexerSettings
+
+    item = (
+        "<item><title>Space.2024.1080p.Nebula</title><size>5001</size>"
+        '<enclosure url="https://nebula.example/f"/>'
+        f'<torznab:attr name="infohash" value="{"b" * 40}"/>'
+        '<torznab:attr name="category" value="2000"/><torznab:attr name="seeders" value="9"/>'
+        '<torznab:attr name="peers" value="14"/><torznab:attr name="grabs" value="77"/></item>'
+    )
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(
+            200,
+            text='<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>'
+            + item
+            + "</channel></rss>",
+        )
+
+    monkeypatch.setattr(
+        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    setup = app.state.agent_service.setup
+    setup.settings.indexers.append(
+        IndexerSettings(url="https://nebula.example/api", id="nebula", name="Nebula")
+    )
+    setup.secrets.update({"indexer-key-nebula": "NEB"})
+
+
+def test_the_agent_tools_take_an_optional_indexer(catalogue_app, monkeypatch):
+    app, browser, token, requests = native(catalogue_app)
+    seen: list = []
+    add_nebula(app, monkeypatch, seen)
+    options = tool(browser, token, "search_indexer_options", client_id="default")
+    assert [i["id"] for i in options["indexers"]] == ["c411", "nebula"]  # c411 stays the default
+    assert options["indexer"] == "c411" and options["backend"] == "c411-native"
+    other = tool(browser, token, "search_indexer_options", client_id="default", indexer="nebula")
+    assert other["indexer"] == "nebula" and other["backend"] == "torznab"
+    assert not other["advanced_filters_supported"]
+    searched = tool(
+        browser,
+        token,
+        "search_indexer",
+        request_id="other",
+        client_id="default",
+        query="Space",
+        indexer="nebula",
+    )
+    result = finished(browser, searched["job_id"])["result"]
+    [row] = result["rows"]
+    assert row["tracker"] == "nebula" and row["hash"] == "b" * 40
+    assert (row["seeders"], row["leechers"], row["completions"]) == (9, 5, 77)
+    assert seen and not any(r.url.path == "/api/torrents" for r in requests)  # c411 not asked
+    for number, (name, extra) in enumerate(
+        [("ghost", {}), ("nebula", {"filters": {"year": 2020}})]
+    ):
+        sent = tool(
+            browser,
+            token,
+            "search_indexer",
+            request_id=f"bad-{number}",
+            client_id="default",
+            query="a",
+            indexer=name,
+            **extra,
+        )
+        assert finished(browser, sent["job_id"])["status"] == "failed"
