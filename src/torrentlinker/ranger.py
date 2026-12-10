@@ -728,16 +728,22 @@ class Board:
         return found
 
     def route(
-        self, prov: str, item: Item, cards: list[dict[str, Any]], reserve: bool = True
+        self,
+        prov: str,
+        item: Item,
+        cards: list[dict[str, Any]],
+        reserve: bool = True,
+        keep: str = "",
     ) -> dict[str, Any]:
-        """The organised library an item goes to, and why not when none."""
-        libs = self.libraries()
-        pinned = self.pinned(prov)
-        libs = [lib for lib in libs if Path(lib["path"]).is_dir()]
+        """The organised library an item goes to, and why not when none. `keep` is the library
+        a followed title keeps (#247): it is pinned while organised, and still needs room."""
+        libs = [lib for lib in self.libraries() if Path(lib["path"]).is_dir()]
+        kept = keep if keep and any(lib["path"] == keep for lib in libs) else ""
+        pinned = kept or self.pinned(prov)
         if pinned and all(lib["path"] != pinned for lib in libs):
             return {"lib": None, "why": "no-library", "routed": False}
         own = next((lib for lib in libs if lib["path"] == prov), None)
-        if own is not None and own["kind"] in {_wanted(item.kind), "other"}:
+        if own is not None and not kept and own["kind"] in {_wanted(item.kind), "other"}:
             disk = self._card_of(cards, prov)
             if not any(c["id"] == disk and c["writable"] for c in cards):
                 return {"lib": None, "why": "no-room", "routed": False}
@@ -1855,18 +1861,10 @@ class Board:
                 "error": "This item has no title yet: it is never moved before you give it one."
             }
         library = entry.get("to")
-        if not library and entry.get("keep"):
-            # A followed title keeps its library (#247), while that library is still organised.
-            library = next(
-                (
-                    lib["path"]
-                    for lib in self.libraries()
-                    if lib["path"] == entry["keep"] and Path(lib["path"]).is_dir()
-                ),
-                None,
-            )
         if not library:
-            found = self.route(entry.get("prov", ""), item, self.cards())
+            found = self.route(
+                entry.get("prov", ""), item, self.cards(), keep=entry.get("keep") or ""
+            )
             if found["lib"] is None:
                 reasons = {"no-room": "Aucune bibliothèque n'a la place.",
                            "no-library": "Aucune bibliothèque organisée pour ce type."}  # fmt: skip

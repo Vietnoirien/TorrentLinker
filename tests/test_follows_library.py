@@ -126,3 +126,22 @@ def test_a_kept_library_that_is_no_longer_organised_falls_back(tmp_path):
     finish(w, tidy, downloads, release, "b" * 40)
     w.queue.enqueue("Ranger", "Rangement automatique", queued[0])
     assert (w.films / "Gourou (2026)" / "Gourou (2026).mkv").exists()
+
+
+def test_a_kept_library_still_needs_room_and_is_never_swapped_for_another(tmp_path):
+    w, downloads, release = shared_downloads(tmp_path, SERIES)
+    libraries = tv_libraries(w)
+    item = next(i for i in w.board.items(str(downloads)) if i.path == str(release))
+
+    def cards(kids_room: int):
+        rooms = {"kids": kids_room, "anime": 10**9, "adult": 10**9}
+        return [
+            {"id": n, "name": n, "roots": [str(p)], "usable": rooms[n], "writable": True}
+            for n, p in libraries.items()
+        ]
+
+    kids = str(libraries["kids"])
+    full = w.board.route(str(downloads), item, cards(0), keep=kids)
+    assert full["lib"] is None and full["why"] == "no-room"  # waits, never lands elsewhere
+    roomy = w.board.route(str(downloads), item, cards(10**6), keep=kids)
+    assert roomy["lib"]["path"] == kids
