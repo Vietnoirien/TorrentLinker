@@ -50,3 +50,63 @@ def test_numbered_episode_in_single_season_uses_folder_and_ignores_year_in_title
 
     facts = facts_of({"series": "Example"}, "Example.S04.1080p/02 - Two thousand years in 2000.mkv")
     assert (facts["saison"], facts["épisode"], facts["année"]) == ("04", "02", "")
+
+
+RADARR_FILM = "{Movie Title} ({Release Year}) {Quality Full}"
+SONARR_EPISODE = "{Series Title}/Season {season}/{Series Title} - S{season:00}E{episode:00} - {Episode Title} {Quality Full}"  # noqa: E501
+SAMPLE_EPISODE = {
+    "titre": "Severance", "année": "2022", "saison": "01", "épisode": "03",
+    "titre_épisode": "Who Is Alive?", "qualité": "WEBDL-1080p",
+    "qualité_complète": "WEBDL-1080p Proper", "tvdbid": "371980",
+}  # fmt: skip
+
+
+def test_radarr_default_film_format_renders_its_name():
+    film = {"titre": "Dune", "année": "2021", "qualité_complète": "Bluray-1080p"}
+    assert template_error(RADARR_FILM) == ""
+    assert fill(RADARR_FILM, film) == ["Dune (2021) Bluray-1080p"]
+    assert fill("{Movie Title} ({Release Year})", film) == ["Dune (2021)"]
+
+
+def test_sonarr_default_episode_format_renders_its_name():
+    assert template_error(SONARR_EPISODE) == ""
+    assert fill(SONARR_EPISODE, SAMPLE_EPISODE) == [
+        "Severance",
+        "Season 1",
+        "Severance - S01E03 - Who Is Alive WEBDL-1080p Proper",
+    ]
+
+
+def test_sonarr_padding_and_clean_titles():
+    facts = {**SAMPLE_EPISODE, "titre": "The Dev's Show: Redux", "épisode": "12E13"}
+    assert fill("{Series CleanTitle} {season:0}x{episode:000} {Series TitleYear}", facts) == [
+        "The Devs Show Redux 1x012E13 The Dev's Show - Redux (2022)"
+    ]
+    assert fill("{Series CleanTitle}-{tvdb-id}-{TvdbId}", facts) == [
+        "The Devs Show Redux-371980-371980"
+    ]
+
+
+def test_an_empty_optional_section_is_dropped_with_sonarr_and_radarr_tokens():
+    film = {"titre": "Dune", "année": "2021", "tmdbid": "438631"}
+    assert fill("{Movie Title} ({Release Year}) [imdbid-{ImdbId}] [{Edition Tags}]", film) == [
+        "Dune (2021)"
+    ]
+    assert fill("{Movie Title} [{Edition Tags}]", {**film, "édition": "Extended"}) == [
+        "Dune [Extended]"
+    ]
+
+
+@pytest.mark.parametrize(
+    "token", ["{Movie Certification}", "{MediaInfo VideoCodec}", "{season:000x}"]
+)
+def test_an_unsupported_sonarr_token_is_reported_by_name(token):
+    assert template_error(f"{{Movie Title}} {token}") == f"Unknown token: {token}"
+
+
+def test_the_jellyfin_defaults_are_unchanged_by_the_other_tokens():
+    assert template_error(DEFAULTS["film"]) == template_error(DEFAULTS["series"]) == ""
+    assert (
+        example(DEFAULTS["film"], "film")
+        == "Dune (2021) [tmdbid-438631] / Dune (2021) [tmdbid-438631].mkv"
+    )

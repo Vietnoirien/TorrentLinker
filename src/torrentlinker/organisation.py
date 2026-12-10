@@ -28,18 +28,92 @@ SIDECARS = {".srt", ".nfo", ".jpg", ".png", ".vtt", ".ass", ".sub"}
 SAMPLE = {
     "film": {"titre": "Dune", "année": "2021", "tmdbid": "438631", "résolution": "1080p",
              "codec": "x265", "source": "BluRay", "langue": "MULTI", "groupe": "GRP",
-             "saison": "01", "épisode": "01"},
+             "saison": "01", "épisode": "01", "qualité": "Bluray-1080p",
+             "qualité_complète": "Bluray-1080p", "imdbid": "tt1160419", "tvdbid": "",
+             "édition": "", "titre_épisode": ""},
     "series": {"titre": "Severance", "année": "2022", "tmdbid": "95396", "résolution": "1080p",
                "codec": "x265", "source": "WEB-DL", "langue": "MULTI", "groupe": "GRP",
-               "saison": "01", "épisode": "03"},
+               "saison": "01", "épisode": "03", "qualité": "WEBDL-1080p",
+               "qualité_complète": "WEBDL-1080p", "imdbid": "tt11280740", "tvdbid": "371980",
+               "édition": "", "titre_épisode": "Hello, Ms. Cobel"},
 }  # fmt: skip
 
 
+def _clean_title(title: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"""['!?:;*"<>|\\/]""", "", title)).strip()
+
+
+def _the_last(title: str) -> str:
+    found = re.match(r"^(The|A|An) (.+)$", title, re.I)
+    return f"{found[2]}, {found[1]}" if found else title
+
+
+def _padded(value: str, spec: str) -> str:
+    """`{season:00}` and `{episode:000}`: the number padded to the spec's digits."""
+    found = re.match(r"(\d+)(.*)$", value)
+    if not found:
+        return value
+    return f"{int(found[1]):0{max(len(spec), 1)}d}{found[2]}"
+
+
+def _same(value: str) -> str:
+    return value
+
+
+# The Sonarr and Radarr naming tokens, by lower-case name: the fact they read and how they
+# shape it. `{Series Title}` and `{Movie Title}` are both the library's title, and so on.
+_ALIASES: dict[str, tuple[str, Any]] = {
+    "movie title": ("titre", _same), "series title": ("titre", _same),
+    "series titlewithoutyear": ("titre", _same),
+    "movie cleantitle": ("titre", _clean_title), "series cleantitle": ("titre", _clean_title),
+    "movie titlethe": ("titre", _the_last), "series titlethe": ("titre", _the_last),
+    "movie cleantitlethe": ("titre", lambda v: _the_last(_clean_title(v))),
+    "series cleantitlethe": ("titre", lambda v: _the_last(_clean_title(v))),
+    "release year": ("année", _same), "movie year": ("année", _same),
+    "series year": ("année", _same),
+    "episode title": ("titre_épisode", _same),
+    "episode cleantitle": ("titre_épisode", _clean_title),
+    "quality full": ("qualité_complète", _same), "quality title": ("qualité", _same),
+    "tmdb-id": ("tmdbid", _same), "tmdbid": ("tmdbid", _same),
+    "imdb-id": ("imdbid", _same), "imdbid": ("imdbid", _same),
+    "tvdb-id": ("tvdbid", _same), "tvdbid": ("tvdbid", _same),
+    "edition tags": ("édition", _same),
+    "release group": ("groupe", _same),
+}  # fmt: skip
+_TITLE_NAMES = {name for name, (key, _) in _ALIASES.items() if key == "titre"} | {
+    "series titleyear", "movie titleyear",
+}  # fmt: skip
+_SEASON_EPISODE = {"season": "saison", "episode": "épisode"}
+
+
+def _name(token: str) -> str:
+    return re.sub(r"\s+", " ", token[1:-1].strip()).lower()
+
+
+def resolve(token: str, facts: dict[str, str]) -> str | None:
+    """What a `{token}` says about a video; None when TorrentLinker does not know the token."""
+    if token in TOKENS:
+        return str(facts.get(token[1:-1], ""))
+    name, _, spec = _name(token).partition(":")
+    if name in _SEASON_EPISODE and (not spec or re.fullmatch(r"0+", spec)):
+        value = str(facts.get(_SEASON_EPISODE[name], ""))
+        return _padded(value, spec) if value else ""
+    if name in ("series titleyear", "movie titleyear") and not spec:
+        title, year = str(facts.get("titre", "")), str(facts.get("année", ""))
+        return f"{title} ({year})" if title and year else title
+    if name in _ALIASES and not spec:
+        key, shape = _ALIASES[name]
+        value = str(facts.get(key, ""))
+        return shape(value) if value else ""
+    return None
+
+
 def template_error(template: str) -> str:
-    unknown = [t for t in re.findall(r"\{[^}]*\}", template) if t not in TOKENS]
+    tokens = re.findall(r"\{[^}]*\}", template)
+    unknown = [t for t in tokens if resolve(t, {}) is None]
     if unknown:
         return f"Unknown token: {', '.join(unknown)}"
-    if "{titre}" not in template:
+    if "{titre}" not in tokens and not any(_name(t) in _TITLE_NAMES for t in tokens):
         return "The template must contain {titre}."
     if ".." in template or template.startswith("/") or template.endswith("/"):
         return "Invalid path: no “..”, and no slash at the start or the end."
@@ -56,12 +130,30 @@ def clean(segment: str) -> str:
 def fill(template: str, facts: dict[str, str]) -> list[str]:
     """The template's path segments. A bracket group whose token is empty (a film with no
     TMDb id) disappears with it."""
-    for token in TOKENS:
-        if not facts.get(token[1:-1]):
+    for token in set(re.findall(r"\{[^}]*\}", template)):
+        if not resolve(token, facts):
             template = re.sub(r"\s*\[[^\]]*" + re.escape(token) + r"[^\]]*\]", "", template)
             template = re.sub(r"\s*\([^)]*" + re.escape(token) + r"[^)]*\)", "", template)
-    template = re.sub(r"\{[^}]*\}", lambda m: str(facts.get(m.group(0)[1:-1], "")), template)
+    template = re.sub(r"\{[^}]*\}", lambda m: resolve(m.group(0), facts) or "", template)
     return [clean(part) for part in template.split("/")]
+
+
+def _listed(value: Any) -> list[str]:
+    return [str(v) for v in value] if isinstance(value, list) else [str(value)] if value else []
+
+
+def _quality(guessed: Any) -> str:
+    """Sonarr's and Radarr's quality name: `Bluray-1080p`, `WEBDL-1080p`, `Remux-2160p`."""
+    source = str(guessed.get("source") or "")
+    other = _listed(guessed.get("other"))
+    resolution = str(guessed.get("screen_size") or "")
+    if source == "Blu-ray":
+        name = "Remux" if "Remux" in other else "Bluray"
+    elif source == "Web":
+        name = "WEBRip" if "Rip" in other else "WEBDL"
+    else:
+        name = source.replace("Ultra HD Blu-ray", "Bluray")
+    return "-".join(part for part in (name, resolution) if part)
 
 
 def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
@@ -129,7 +221,17 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         year = legacy[1]
         title = title[: legacy.start()]
     season_token = f"{int(season):02d}" if str(season).isdigit() and int(season) < 100 else "01"
+    quality = _quality(guessed)
+    edition = guessed.get("edition") or []
     return {
+        "titre_épisode": str(guessed.get("episode_title") or "") if series else "",
+        "qualité": quality,
+        "qualité_complète": " ".join(
+            [quality, *(["Proper"] if "Proper" in _listed(guessed.get("other")) else [])]
+        ).strip(),
+        "imdbid": str(body.get("imdb_id") or ""),
+        "tvdbid": str(body.get("tvdb_id") or ""),
+        "édition": " ".join(_listed(edition)),
         "titre": title,
         "année": str(year or ""),
         "tmdbid": str(body.get("tmdb_id") or ""),
