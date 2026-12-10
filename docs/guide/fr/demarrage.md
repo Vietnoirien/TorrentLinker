@@ -73,6 +73,21 @@ Sous Windows, un lecteur réseau comme `Y:\` peut apparaître dans la file sous 
 
 La détection et les vérifications communiquent uniquement avec votre client torrent.
 
+## Vous utilisez déjà Sonarr ou Radarr
+
+Avec deux disques et une instance de Transmission, une seule connexion à Transmission suffit dans TorrentLinker. Montez les deux disques dans le conteneur TorrentLinker et définissez `TL_STORAGE_ROOTS=/data/extdrivemovies:/data/extdrive` pour autoriser les deux racines. Dans **Paramètres → Chemins du client**, ajoutez une ligne par point de montage partagé.
+
+| Dans TorrentLinker | Dans Transmission |
+| --- | --- |
+| `/data/extdrivemovies` | `/extdrivemovies` |
+| `/data/extdrive` | `/extdrive` |
+
+Par exemple, Transmission partage un fichier sous `/extdrivemovies/transmission/complete/radarr`. Avec la première correspondance, TorrentLinker retrouve ce même fichier sous `/data/extdrivemovies/transmission/complete/radarr`. Un lien physique créé par Radarr peut lui donner un second nom sous `/data/extdrivemovies/Movies`. Conservez les deux entrées sur le disque. Associer directement le dossier de téléchargement terminé à `Movies` ferait chercher le fichier sous le mauvais nom.
+
+Ajoutez séparément les cinq dossiers dans **Paramètres → Dossiers de bibliothèque**. Sur le premier disque, ajoutez `Movies` comme films. Sur le second, ajoutez `Kids animes` comme films et `Kids TV Show`, `Manga animes` et `TV Shows` comme séries. Ces trois dernières bibliothèques peuvent recevoir des fichiers du même dossier de catégorie Transmission, `/extdrive/transmission/complete/tv-sonarr`. Une seule correspondance couvre les trois.
+
+Tant que Sonarr ou Radarr gère ces fichiers, laissez ses dossiers de bibliothèque et de téléchargement sans rôle dans Organisation. En particulier, attribuer le rôle Provenance à un dossier de téléchargements terminés permet à Auto de ranger le prochain torrent terminé.
+
 ## Proxy
 
 Pour accéder à Internet par un proxy, renseignez **Paramètres → Connexions → Proxy** : `http://host:port`, `https://…`, `socks5://host:port` ou `socks5h://…` pour résoudre aussi les noms de domaine via le proxy. Ajoutez ses identifiants si nécessaire ; le mot de passe reste dans le trousseau système. Les connexions à c411, TMDb, au catalogue Zen Lab, aux images et au test de débit passent alors par ce proxy. Le client torrent est contacté directement, car il se trouve généralement sur cet ordinateur ou sur le réseau local, sauf si vous cochez l’option qui lui applique également le proxy. **Tester le proxy** affiche l’adresse vue par c411. Le proxy s’applique dès l’enregistrement.

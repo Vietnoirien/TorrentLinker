@@ -104,6 +104,21 @@ Detection and checks only talk to your torrent client.
 
 On Windows, a mapped drive such as `Y:\` can appear in the queue as its full network path, such as `\\nas\share\`. If Transmission in Docker rejects a download with "download directory path is not absolute", compare the queue's Download Folder with **On this computer** in Client Paths. In versions through beta.27, use that same full network path on the local side. Keep the container's Linux path, such as `/downloads/complete`, on the client side. Listing existing torrents confirms the connection but does not prove that a new download's destination is translated correctly.
 
+## Coming from Sonarr or Radarr
+
+With two disks and one Transmission instance, use one Transmission connection in TorrentLinker. Mount both disks in the TorrentLinker container and set `TL_STORAGE_ROOTS=/data/extdrivemovies:/data/extdrive` to allow both roots. In **Settings → Client Paths**, enter one row for each shared mount:
+
+| In TorrentLinker | In Transmission |
+| --- | --- |
+| `/data/extdrivemovies` | `/extdrivemovies` |
+| `/data/extdrive` | `/extdrive` |
+
+For example, Transmission seeds a file under `/extdrivemovies/transmission/complete/radarr`. With the first mapping, TorrentLinker can read that same file under `/data/extdrivemovies/transmission/complete/radarr`. A hardlink made by Radarr can give the file a second name under `/data/extdrivemovies/Movies`. Keep both directory entries. Mapping the completed-download folder directly to `Movies` would send TorrentLinker looking for the release under the wrong name.
+
+Add the five library directories individually in **Settings → Library Folders**. On the first disk, add `Movies` as films. On the second disk, add `Kids animes` as films and `Kids TV Show`, `Manga animes` and `TV Shows` as series. Those last three can all receive imports from the same Transmission category folder, `/extdrive/transmission/complete/tv-sonarr`. One mapping covers them all.
+
+While Sonarr or Radarr still manages these files, leave Organisation roles unset on its library and download folders. In particular, assigning a completed-download folder as a Provenance can let Auto start organising the next completed torrent.
+
 ## Proxy
 
 To reach the internet through a proxy, enter it in **Settings → Connections → Proxy**: `http://host:port`, `https://…`, `socks5://host:port`, or `socks5h://…` to resolve names through the proxy too, with a username and password if it needs them (the password stays in the system keyring). Every connection to c411, TMDb, the Zen Lab snapshot, images and the speed test then goes through it. Your torrent client is reached directly, as it usually runs on this computer or your network, unless you tick **Also for the torrent client**. **Test proxy** shows the address c411 sees. A new proxy applies as soon as you save.
