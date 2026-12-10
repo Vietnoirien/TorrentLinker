@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,7 +32,7 @@ from torrentlinker.torrent_management import (
     torrent_categories,
     tracker_hosts,
 )
-from torrentlinker.torrent_search import native_search
+from torrentlinker.torrent_search import SearchPage, native_search
 from torrentlinker.torrent_selection import SelectionCriteria, select_rows
 from torrentlinker.upload_queue import reset_local
 from torrentlinker.web.archives import ArchiveReseeds
@@ -181,8 +184,15 @@ class JobRequest(BaseModel):
     search_exclude_seeded: bool = False
     search_listing: bool = False  # also return the listing's display fields, for the Search page
     # Merged Search (ADR-0025): the Trackers to read. c411 alone keeps every row as it was.
-    trackers: list[Literal["c411"]] = Field(default=["c411"], max_length=2)
+    trackers: list[str] = Field(default=["c411"], max_length=50)
     merged_sort: Literal["recent", "seeders", "size", "title", "leechers", "completed"] = "recent"
+
+    @field_validator("trackers")
+    @classmethod
+    def valid_indexers(cls, value):
+        if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", each) for each in value):
+            raise ValueError("Choose Indexers from the list.")
+        return list(dict.fromkeys(value)) or ["c411"]
 
     @field_validator("tracker_source_host", "tracker_target_host")
     @classmethod
@@ -532,6 +542,112 @@ class Operations:
             "total_size": page.total_size,
         }
 
+    def search_indexers(
+        self, request, ids: list[str], c411, seeded: set[str], seen_at: float, taken: set[str]
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """The rows of the other Indexers for a Search page, each searched live through its own
+        pacer and limits (ADR-0032), side by side. One that cannot answer is reported in the
+        page's metadata and never hides the others' rows. Rows keep the Indexer they came from
+        in `tracker`; a release already listed (the same hash) is shown once."""
+        import httpx
+
+        from torrentlinker.indexer import KeyRefused, RateLimited
+        from torrentlinker.merged_search import covers, torznab_roots
+
+        root = None
+        if request.category and request.category < 0:
+            from torrentlinker.torrent_search import parse_tree
+
+            try:
+                root = parse_tree(c411.search_categories()).root(request.category)
+            except Exception:  # noqa: BLE001 - without the tree a child falls under films
+                root = 1
+        roots = torznab_roots(request.category, root)
+        settings = self.setup.settings
+
+        def one(identifier: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            if roots is not None and not roots:
+                return [], {"fetched": 0, "kept": 0, "scope": "none", "pages": 1}
+            try:
+                source = self.setup.indexer_for(identifier)
+                found = source.search(
+                    SearchQuery(
+                        q=request.query,
+                        categories=roots or (),
+                        limit=100,
+                        offset=(request.page - 1) * 100,
+                    )
+                )
+            except (RateLimited, KeyRefused, httpx.HTTPError, ValueError) as error:
+                text = self.setup.secrets.redact(str(error)) or type(error).__name__
+                return [], {"error": text, "fetched": 0, "kept": 0, "pages": 1}
+            rows: list[dict[str, Any]] = []
+            for c in found:
+                if settings.hides(c.categories) or not covers(roots, c.categories):
+                    continue
+                rows.append(self.indexer_row(identifier, source, c, seen_at))
+            more = len(found) >= 100
+            return rows, {
+                "fetched": len(found),
+                "kept": len(rows),
+                "scope": "server" if roots else "all",
+                "pages": request.page + int(more),
+                "has_more": more,
+            }
+
+        with ThreadPoolExecutor(max_workers=len(ids), thread_name_prefix="indexer") as pool:
+            answers = dict(zip(ids, pool.map(one, ids), strict=True))
+        result: list[dict[str, Any]] = []
+        info: dict[str, Any] = {}
+        for identifier in ids:
+            rows, facts = answers[identifier]
+            kept = []
+            for row in rows:
+                if row["hash"] in taken or row["hash"] in seeded:
+                    continue
+                taken.add(row["hash"])
+                kept.append(row)
+            facts["kept"] = len(kept)
+            info[identifier] = facts
+            result += kept
+        return result, info
+
+    def indexer_row(self, identifier: str, source, c: Candidate, seen_at: float) -> dict[str, Any]:
+        """A Search row for another Indexer's result, shaped like c411's, with its Indexer.
+        A result with no usable info hash is keyed by its address, so it can still be queued;
+        its torrent names its hash once fetched. A magnet-only result is listed and refused
+        when queued."""
+        listed = (c.infohash or "").lower()
+        if re.fullmatch(r"[0-9a-f]{40}", listed):
+            key, infohash = listed, listed
+        else:
+            key = hashlib.sha1(f"{identifier}|{source.redact(c.download_url)}".encode()).hexdigest()
+            infohash = None
+        kept = replace(c, infohash=infohash, tracker=identifier)
+        self.candidates[key] = kept
+        details = source.redact(c.details_url)
+        return {
+            "hash": key,
+            "title": c.title,
+            "size": c.size,
+            "seeders": c.seeders,
+            "published_at": c.published_at,
+            "native_category_label": None,
+            "revival": None,
+            "website": details if details.startswith(("http://", "https://")) else "",
+            "freeleech": c.download_factor == 0,
+            "silverleech": c.download_factor == 0.5,
+            "zen": None,
+            "note": None,
+            "categories": c.categories,
+            "category": c.categories[-1] if c.categories else None,
+            "source": "indexer",
+            "seen_at": seen_at,
+            "tracker": identifier,
+            "leechers": None,
+            "completions": None,
+        }
+
     def score_rows(self, rows, page, indexer, release_estimate, score) -> None:
         """Give each row its ReleaseScore, from the listing facts c411 returned for it.
 
@@ -564,14 +680,25 @@ class Operations:
             {str(k): asdict(settings.indexer_categories[k]) for k in visible},
             adult=settings.adult_content,
         )
+        from torrentlinker.merged_search import torznab_roots
+
         return {
             **options,
             "trackers": self.searchable_trackers(),
+            "indexers": self.setup.indexer_choices(),
+            # Where each category bites on the other Indexers: asked of them (server), or
+            # nothing like it there (none).
+            "indexer_scopes": {
+                key: "server"
+                if torznab_roots(int(key), int(key) if int(key) > 0 else 1)
+                else "none"
+                for key in options.get("categories", {})
+            },
         }
 
     def searchable_trackers(self) -> list[str]:
-        """The Trackers Search can read."""
-        return ["c411"]
+        """The Indexers Search can read (ADR-0032): c411, and every other one with a key."""
+        return [each["id"] for each in self.setup.indexer_choices()]
 
     def run(
         self, request: JobRequest, stop: threading.Event, progress: Callable[[Any], None]
@@ -941,6 +1068,7 @@ class Operations:
             return library.reseed_all(stop, progress)
         if request.kind == "search":
             indexer = self.setup.indexer()
+            with_c411 = "c411" in request.trackers
             seeded = set()
             if request.search_exclude_seeded:
                 seeded = {
@@ -962,7 +1090,11 @@ class Operations:
                         "Advanced native filters are unavailable on this Indexer; "
                         "no filters were ignored."
                     )
-            if indexer.is_c411:
+            if not with_c411:
+                # c411 is switched off for this search: only the other Indexers answer.
+                page = SearchPage([], request.page, 0, 100, 1, {}, frozenset())
+                found, total_pages = [], 1
+            elif indexer.is_c411:
                 allowed = {
                     k: v
                     for k, v in request.filters.items()
@@ -1086,8 +1218,32 @@ class Operations:
             from torrentlinker.release_score.estimate import estimate as release_estimate
             from torrentlinker.release_score.service import mark_best, score
 
+            others = [t for t in request.trackers if t != "c411"]
+            if others:
+                extra, info = self.search_indexers(
+                    request,
+                    others,
+                    indexer,
+                    seeded,
+                    metadata["observed_at"],
+                    {r["hash"] for r in result},
+                )
+                for row in result:
+                    row["tracker"] = "c411"
+                result += extra
+                metadata["indexers"] = info
+                metadata["pages"] = max(
+                    metadata["pages"], *(i.get("pages", 1) for i in info.values())
+                )
+                metadata["has_more"] = bool(metadata["has_more"]) or any(
+                    i.get("has_more") for i in info.values()
+                )
             self.score_rows(result, page, indexer, release_estimate, score)
             mark_best(result)
+            if others:
+                from torrentlinker.merged_search import sort_merged
+
+                result = sort_merged(result, request.merged_sort)
             self.setup.store.save_catalogue(catalogue)
             extras = (
                 self.search_listing(indexer, page if indexer.is_c411 else None, result)
@@ -1125,13 +1281,21 @@ class Operations:
                     )
                 if not candidate.download_url:
                     raise ValueError("This torrent has no download link.")
+                if candidate.tracker and candidate.download_url.startswith("magnet:"):
+                    name = self.setup.indexer_for(candidate.tracker).name or candidate.tracker
+                    raise ValueError(
+                        f"{name} provided only a magnet link. "
+                        "A .torrent file is required to verify local files."
+                    )
                 candidates.append((h, candidate))
             count = 0
             queue_outcomes = []
             for h, candidate in candidates:
+                # Fetched through the Indexer that listed it, within its own pace (ADR-0032).
+                owner = self.setup.indexer_for(candidate.tracker) if candidate.tracker else indexer
                 added = enqueue(
                     self.setup.store,
-                    indexer,
+                    owner,
                     candidate,
                     folders[h],
                 )
@@ -1196,6 +1360,7 @@ class Operations:
                 stop,
                 lambda p: progress(asdict(p)),
                 only={e.key for e in queued_entries} if request.hashes else None,
+                resolve=lambda entry: self.setup.indexer_for(entry.candidate.tracker),
                 **send_options,
             )
             after = {e.key: e for e in entries(self.setup.store)}

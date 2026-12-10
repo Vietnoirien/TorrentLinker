@@ -20,7 +20,7 @@ The editor shows hours in your local time. A new rule normally starts with futur
 
 Open **RSS** under Search to follow named c411 release feeds. Search also has a **Subscribe to RSS** button. The editor previews the feed itself. The same definition must have a successful preview within 15 minutes when creating a subscription or changing its source filters, and saving runs it for you. The configured c411 API key is reused; do not paste a private RSS URL or key into a subscription.
 
-Each subscription follows words in the title and one or more categories, chosen by name from the indexer's category list. Categories use Torznab IDs, which differ from native Search IDs. Some native subcategories share a Torznab ID, so RSS cannot distinguish 3D objects, characters and packs through the category filter. Native Search filters such as uploader, year and category options are not copied into RSS. An ID the app has no name for stays on the subscription and shows as `#ID`.
+The editor's **Source** lists every configured Indexer. c411 can be followed without a title; an imported or hand-added Indexer has no feed, so it is polled by query and the title is required. Releases it lists are fetched through that Indexer, within its limits. Each subscription follows words in the title and one or more categories, chosen by name from the indexer's category list. Categories use Torznab IDs, which differ from native Search IDs. Some native subcategories share a Torznab ID, so RSS cannot distinguish 3D objects, characters and packs through the category filter. Native Search filters such as uploader, year and category options are not copied into RSS. An ID the app has no name for stays on the subscription and shows as `#ID`.
 
 ## The subscription editor
 

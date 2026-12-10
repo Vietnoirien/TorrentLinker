@@ -627,8 +627,31 @@ class Setup:
                 self._torznab[identifier] = held
             return held[1]
 
+    def indexer_choices(self) -> list[dict[str, Any]]:
+        """The Indexers Search and RSS can read (ADR-0032): c411 first, then every enabled
+        Indexer with an API key. `feed` says whether one can be followed without a title."""
+        palette = ["#f97316", "#10b981", "#a855f7", "#f59e0b", "#6366f1", "#ef4444", "#8b5cf6"]
+        found = [
+            {"id": C411_ID, "label": "c411", "source": "Tracker", "color": "#3b82f6", "feed": True}
+        ]
+        for entry in self.settings.indexers:
+            if entry.id == C411_ID or not entry.enabled:
+                continue
+            if not self.secrets.get(Settings.indexer_secret(entry.id)):
+                continue
+            found.append(
+                {
+                    "id": entry.id,
+                    "label": entry.name,
+                    "source": entry.source.capitalize() if entry.source else "Indexer",
+                    "color": palette[(len(found) - 1) % len(palette)],
+                    "feed": False,
+                }
+            )
+        return found
+
     def tracker_indexer(self, tracker: str = DEFAULT_TRACKER) -> Indexer | TorznabIndexer:
-        """The Indexer a Tracker owns (ADR-0025); c411 unless another is asked for."""
+        """The Indexer an id names (ADR-0025, ADR-0032); c411 unless another is asked for."""
         return self.indexer_for(self.settings.tracker_indexer(tracker).id)
 
     def tracker_store(self, tracker: str = DEFAULT_TRACKER):

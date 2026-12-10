@@ -555,3 +555,7 @@ dialog:has(.feed-editor) {
 .tracker-cell:has(.genre) { flex-wrap: nowrap; overflow: hidden; max-width: 100%; }
 .tracker-badge.genre { border-color: var(--line); color: var(--text); overflow: hidden; text-overflow: ellipsis; }
 .tracker-badge.genre.unknown { border-style: dashed; color: var(--muted); }
+
+/* Indexer sources: the title a query-only Indexer needs, and the help beside the Source field. */
+.feed-field.needed > span::after { content: attr(data-required); margin-left: 6px; font-size: 10.5px; line-height: 1; padding: 3px 6px; border: 1px dashed var(--accent); border-radius: 999px; color: var(--accent); font-weight: 400; }
+.feed-help { display: inline-flex; }

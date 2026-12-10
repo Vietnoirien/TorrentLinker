@@ -30,6 +30,7 @@ def feed_routes(app: FastAPI, service):
     @app.get("/api/feed-options")
     def options(language: str = "fr"):
         return {
+            "indexers": service.setup.indexer_choices(),
             "genres": control.genres.options(language),
             "clients": [
                 {

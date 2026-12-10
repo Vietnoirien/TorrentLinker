@@ -77,7 +77,11 @@ async function loadQueue() {
       "queue-table",
       rows,
       [
-        { label: "Torrent", name: true, render: (r) => r.title },
+        { label: "Torrent", name: true, render: (r) => {
+          // The Indexer a queued release comes from, as in the results.
+          if (!r.tracker || r.tracker === "c411") return r.title;
+          const cell = element("span"); cell.append(trackerBadge(r), " ", r.title); return cell;
+        } },
         { label: say("Size", "Taille"), render: (r) => bytes(r.size) },
         { label: "Leech", render: (r) => {
           const cell = element("span");

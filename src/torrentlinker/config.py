@@ -10,7 +10,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from torrentlinker import trackers
 from torrentlinker.domain import (
     ContentKind,
     LibraryFolder,
@@ -365,10 +364,9 @@ class Settings:
         raise ValueError("Unknown Indexer.")
 
     def tracker_indexer(self, tracker: str) -> IndexerSettings:
-        """The Indexer a Tracker owns (ADR-0025); c411 is always there."""
+        """The Indexer an id names (ADR-0032): c411's, or any added or imported Indexer."""
         if tracker == C411_ID:
             return self.indexer
-        trackers.tracker(tracker)  # an unknown Tracker is an error, not an unknown Indexer
         return self.find_indexer(tracker)
 
     @staticmethod

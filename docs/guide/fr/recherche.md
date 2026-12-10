@@ -38,6 +38,10 @@ Sélectionnez des lignes (la barre de sélection apparaît en bas) puis cliquez 
 
 Pour c411, les catégories et les options de recherche proviennent de son API native. Sélectionnez une catégorie pour afficher ses filtres. Films & Vidéos propose résolution, source, HDR, codec, audio, canaux, langue et profil ; les séries proposent aussi saison et épisode. L’année, la team, l’uploader, l’exclusivité et le tri sont disponibles dans toutes les catégories. Changer de catégorie retire les filtres incompatibles. Les autres indexeurs conservent leur recherche Torznab : un menu de catégories et des pastilles, sans filtres natifs.
 
+### Indexeurs
+
+Avec un indexeur importé de Prowlarr ou Jackett, ou ajouté à la main, une rangée **INDEXEURS** de pastilles apparaît sous le champ de recherche. c411 est actif par défaut ; activez un autre indexeur pour le chercher en même temps que c411. Chaque indexeur est interrogé en direct, dans ses propres limites ; seul c411 garde un catalogue. Chaque résultat porte une pastille qui nomme son indexeur, l’en-tête compte les résultats par indexeur, et un indexeur qui ne répond pas est nommé sous les filtres sans masquer les autres. Le tri porte alors sur les lignes reçues, et la catégorie choisie est demandée à chaque indexeur en termes Torznab. Un résultat que l’indexeur ne propose que par lien magnet est refusé à l’ajout dans la file, car l’application a besoin du fichier `.torrent` ; la file indique l’indexeur de chaque entrée et la télécharge par lui, dans ses limites.
+
 ### Soins palliatifs
 
 Le bouton cœur alterne entre les torrents disponibles, l’inclusion des **soins palliatifs** et les soins palliatifs seuls. Il affiche le total actuel de c411. Les torrents que c411 identifie comme soins palliatifs portent une indication ; l’absence de seeders ne suffit pas à établir ce statut. Cette fonction aide à les trouver, mais ne suit pas vos récompenses personnelles de réanimation. Les liens de pages conservent les critères soumis. Si c411 ne donne accès qu’à une partie d’un grand ensemble de résultats, l’application indique cette limite et invite à affiner les filtres.

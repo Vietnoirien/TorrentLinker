@@ -50,6 +50,10 @@ Select rows (the selection bar appears at the bottom) and click **Add selected t
 
 For c411, the category tree and available search options come from its native API. Select a category to see its filters. Films & Vidéos adds resolution, source, HDR, codec, audio, channels, language and profile; series also offer season and episode choices. Year, team, uploader, exclusivity and sorting apply across categories. Changing categories clears incompatible filters. Other Indexers keep their Torznab search: a category menu and pills, no native filters.
 
+### Indexers
+
+With an Indexer imported from Prowlarr or Jackett, or added by hand, an **INDEXERS** row of chips sits under the search box. c411 is on by default; turn another Indexer on to search it beside c411. Each Indexer is searched live, within its own rate limits; only c411 keeps a Catalogue. Every result carries a badge naming its Indexer, the header counts results per Indexer, and one that does not answer is named under the filters without hiding the others. Sorting is then done on the rows returned, and the category you pick is asked of each Indexer in Torznab terms. A result an Indexer lists only as a magnet link is refused when you add it to the queue, since the app needs the `.torrent` file; the queue shows the Indexer of each entry and downloads it through that Indexer, within its limits.
+
 ### Soins palliatifs
 
 The heart button cycles through available torrents, inclusion of **soins palliatifs**, and soins palliatifs only. It shows c411's current count. Results identified by c411 as soins palliatifs carry a label; zero seeders alone does not establish that status. This is discovery support, not personal reward tracking. Page links keep the submitted search criteria. If c411 exposes only part of a large result set, the app shows its accessible limit and asks you to narrow the filters.

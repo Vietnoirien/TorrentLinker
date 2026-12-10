@@ -121,7 +121,11 @@ class Subscription(BaseModel):
     )
     # The Tracker whose feed this follows (ADR-0025). A subscription saved before Trackers
     # existed has none stored and reads as c411.
-    tracker: Literal["c411"] = "c411"
+    tracker: str = Field(
+        default="c411",
+        pattern=r"^[A-Za-z0-9_-]{1,64}$",
+        description="The Indexer this follows: c411, or the id of an added or imported one.",
+    )
     paused: bool = False
     interval_minutes: int = Field(default=30, ge=15, le=1440)
     mode: Literal["review_only", "app_queue", "automatic_download"] = "review_only"
@@ -142,6 +146,8 @@ class Subscription(BaseModel):
             raise ValueError("Use positive Torznab category IDs, not native Search IDs.")
         if any(hour < 0 or hour > 23 for hour in self.download_hours):
             raise ValueError("Download hours must be UTC hours from 0 to 23.")
+        if self.tracker != "c411" and not self.query.strip():
+            raise ValueError("This Indexer has no feed: write a title to search for.")
         if self.mode != "review_only" and not self.folder:
             raise ValueError("Choose a Download Folder for queue rules.")
         return self
@@ -441,12 +447,16 @@ class FeedService:
             return {"items": total, "unread": unread}
 
     def source(self, subscription: Subscription) -> Any:
-        """The Indexer a subscription polls: c411's, or the Tracker's own."""
-        if subscription.tracker == "c411":
+        """The Indexer a subscription polls: c411's, or the one it names."""
+        return self.source_of(subscription.tracker)
+
+    def source_of(self, identifier: str) -> Any:
+        """The Indexer an id names."""
+        if identifier == "c411":
             return self.indexer()
         if self.tracker_indexer is None:
             raise ValueError("Add the Indexer first.")
-        return self.tracker_indexer(subscription.tracker)
+        return self.tracker_indexer(identifier)
 
     def _with_genres(self, feed: Subscription, rows: dict[str, Candidate]) -> dict[str, Candidate]:
         """Add the genres TMDb gives to video releases when the subscription filters on genre or
@@ -505,6 +515,7 @@ class FeedService:
                         download_url=indexer.redact(row.download_url),
                         details_url=indexer.redact(row.details_url),
                         metadata={**row.metadata, "tracker": subscription.tracker},
+                        tracker="" if subscription.tracker == "c411" else subscription.tracker,
                     )
                     rows[clean.infohash] = clean  # type: ignore[index]
             if len(batch) < 100:
@@ -1046,10 +1057,13 @@ class FeedService:
         added = 0
         for raw in saved["rows"]:
             if raw["infohash"] not in queued:
+                row = candidate(raw)
+                # Each release is fetched through the Indexer that listed it (ADR-0032).
+                owner = row.tracker or "c411"
                 added += enqueue(
                     store.for_client(client_id),
-                    self.indexer(),
-                    candidate(raw),
+                    self.indexer() if owner == "c411" else self.source_of(owner),
+                    row,
                     Path(folder),
                     origin={
                         "source": "rss",
@@ -1069,8 +1083,13 @@ class FeedService:
             if stored is None:
                 raise ValueError("Unknown feed release.")
             row = candidate(json.loads(stored[0]))
-        payload = self.indexer().torrent_json(infohash)
-        facts = dict(row.metadata)
+        if row.tracker and row.tracker != "c411":
+            # Only c411 details a release this way; another Indexer's own facts stand.
+            payload: dict = {}
+            facts = dict(row.metadata)
+        else:
+            payload = self.indexer().torrent_json(infohash)
+            facts = dict(row.metadata)
         tech = payload.get("tech") or {}
         for source, key in (
             ("resolution", "quality"),
@@ -1126,11 +1145,7 @@ class FeedService:
             return result
 
     def source_url(self, feed: Subscription) -> str:
-        if feed.tracker == "c411":
-            return self.indexer().url
-        from torrentlinker.trackers import tracker
-
-        return tracker(feed.tracker).origin + "/api"
+        return self.source(feed).url
 
     def preview_signature(self, feed: Subscription) -> str:
         definition = feed.model_dump(exclude={"id"})

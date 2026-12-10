@@ -5,10 +5,12 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="stylesheet" href="../panel/base.css" />
     <link rel="stylesheet" href="../panel/toast.css" />
+    <link rel="stylesheet" href="../panel/info.css" />
     <link rel="stylesheet" href="view.css" />
     <link rel="stylesheet" href="details.css" />
     <script src="../panel/i18n.js" defer></script>
     <script src="../panel/toast.js" defer></script>
+    <script src="../panel/info.js" defer></script>
     <script src="../panel/transport.js" defer></script>
     <script src="transport.js" defer></script>
     <script src="release-score.js" defer></script>
@@ -99,9 +101,9 @@
           id="search-trackers"
           class="tracker-row"
           role="group"
-          aria-label="Trackers"
+          aria-label="Indexers"
         >
-          <span class="label">TRACKERS</span>
+          <span class="label">INDEXERS</span>
         </div>
         <div
           id="search-pills"
@@ -158,6 +160,7 @@
         </div>
         <div id="search-facets" class="search-facets"></div>
         <div id="search-chosen" class="search-facets" hidden></div>
+        <p id="search-error-note" class="merged-note warn" role="status" hidden></p>
         <div
           id="search-pages-top"
           class="search-pages"

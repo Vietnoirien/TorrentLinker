@@ -30,8 +30,13 @@ const SS = {
   posters: true,
   available: ["c411"],
   trackers: ["c411"],
+  indexerInfo: {},
+  indexerScopes: {},
 };
+// The colours and names come from the Indexers the search offers (search-options).
 const TRACKER_COLORS = { c411: "#3b82f6" };
+const TRACKER_LABELS = { c411: { label: "c411", source: "" } };
+const indexerName = (id) => { const l = TRACKER_LABELS[id] || { label: id, source: "" }; return l.source && l.source !== "Tracker" ? `${l.label} (${l.source})` : l.label; };
 // With several Trackers the sorts are the ones every row can follow; the backend names differ.
 const MERGED_SORTS = {
   createdAt: "recent",
@@ -359,15 +364,21 @@ function syncToggles() {
 function renderTrackers() {
   const host = $("search-trackers");
   host.hidden = SS.available.length < 2;
+  host.querySelector(".label").textContent = say("INDEXERS", "INDEXEURS");
+  if (!host.querySelector("button.info")) {
+    const help = document.createElement("span");
+    help.innerHTML = TLInfo.html(say("Search c411 and any Indexer imported from Prowlarr or Jackett, or added by hand. Each Indexer is searched live, within its own limits; c411 keeps its Catalogue. Results show the Indexer they come from.", "Cherchez sur c411 et sur chaque indexeur importé de Prowlarr ou Jackett, ou ajouté à la main. Chaque indexeur est interrogé en direct, dans ses propres limites ; c411 garde son Catalogue. Les résultats montrent l’indexeur d’où ils viennent."), say("Help on Indexers", "Aide sur les indexeurs"));
+    host.querySelector(".label").after(help.firstChild);
+  }
   host.replaceChildren(
-    host.querySelector(".label"),
+    ...[...host.children].filter((c) => !c.classList.contains("chip")),
     ...Object.keys(TRACKER_COLORS).map((name) => {
       const b = chipButton(
         "",
         SS.trackers.includes(name),
         () => {
           const on = SS.trackers.includes(name);
-          if (on && SS.trackers.length === 1) return; // at least one Tracker stays on
+          if (on && SS.trackers.length === 1) return; // at least one Indexer stays on
           SS.trackers = Object.keys(TRACKER_COLORS).filter((t) =>
             t === name ? !on : SS.trackers.includes(t),
           );
@@ -381,10 +392,29 @@ function renderTrackers() {
       );
       b.style.setProperty("--tag", TRACKER_COLORS[name]);
       b.dataset.tracker = name;
-      b.append(element("span", undefined, "dot"), name);
+      b.append(element("span", undefined, "dot"), indexerName(name));
       return b;
     }),
   );
+}
+
+// What the other Indexers of the last search say: the ones that did not answer, and what
+// the results do not carry.
+function renderTrackerNotes() {
+  const failed = Object.entries(SS.indexerInfo || {}).filter(([, i]) => i.error);
+  const error = $("search-error-note");
+  error.hidden = !(merged() && failed.length);
+  error.textContent = failed
+    .map(([id, i]) =>
+      say(`${indexerName(id)} did not answer: ${i.error}`, `${indexerName(id)} n'a pas répondu : ${i.error}`),
+    )
+    .join(" · ");
+  $("search-unavailable").textContent = merged()
+    ? say(
+        "Not on the Indexers: Zen, trust votes, release team.",
+        "Absent des indexeurs : Zen, votes de confiance, équipe.",
+      )
+    : "";
 }
 
 /* Where a control bites on each Tracker: ● its whole catalogue, ◐ only the page fetched,
@@ -451,7 +481,9 @@ function renderPills() {
         scopeMark({
           c411: "server",
           ...Object.fromEntries(
-            SS.trackers.filter((t) => t !== "c411").map((t) => [t, id === "" ? "server" : "page"]),
+            SS.trackers
+              .filter((t) => t !== "c411")
+              .map((t) => [t, id === "" ? "server" : (SS.indexerScopes[id] ?? "page")]),
           ),
         }),
       );
@@ -607,9 +639,12 @@ function cover(row, info) {
   return box;
 }
 function trackerBadge(row) {
-  const b = element("span", row.tracker, `tag tracker ${row.tracker}`);
-  b.title = say(`Tracker: ${row.tracker}`, `Tracker : ${row.tracker}`);
+  // The badge names the Indexer the row comes from; c411's stays as it is.
+  const l = TRACKER_LABELS[row.tracker] || { label: row.tracker, source: "" };
+  const b = element("span", l.label, `tag tracker ${row.tracker}`);
+  b.title = row.tracker === "c411" ? say("Tracker: c411", "Tracker : c411") : say(`Indexer: ${indexerName(row.tracker)}`, `Indexeur : ${indexerName(row.tracker)}`);
   b.dataset.tracker = row.tracker;
+  b.style.setProperty("--tag", TRACKER_COLORS[row.tracker] || "#8b5cf6");
   return b;
 }
 function richRow(row) {
@@ -711,6 +746,14 @@ function richRow(row) {
   if (row.note !== null && row.note !== undefined) {
     zen.append(element("small", `≈ ${num(row.note)} Note`, "muted"));
   }
+  if (row.tracker && row.tracker !== "c411")
+    zen.append(
+      element(
+        "small",
+        say(`No Zen on ${row.tracker}`, `Pas de Zen sur ${(TRACKER_LABELS[row.tracker] || { label: row.tracker }).label}`),
+        "muted",
+      ),
+    );
   el.append(
     check,
     cover(row, info),
@@ -947,6 +990,7 @@ function runSearch(page = 1) {
 /* What a Search answer paints. */
 function paintSearch(r) {
   SS.searched = true;
+  SS.indexerInfo = r.indexers || {};
   SS.page = r.page;
   SS.pages = Math.max(1, r.pages);
   SS.total = r.total;
@@ -972,7 +1016,7 @@ function paintSearch(r) {
       say(`${SS.rows.length} results`, `${SS.rows.length} résultats`) +
       Object.keys(TRACKER_COLORS)
         .filter((t) => SS.trackers.includes(t))
-        .map((t) => ` · ${t} ${kept(t)}`)
+        .map((t) => ` · ${TRACKER_LABELS[t]?.label || t} ${kept(t)}`)
         .join("");
   }
   $("search-summary").textContent = summary;
@@ -985,6 +1029,7 @@ function paintSearch(r) {
   renderPills();
   syncToggles();
   renderSort();
+  renderTrackerNotes();
   renderResults();
   refreshQueueCount();
 }
@@ -1037,6 +1082,8 @@ function loadSearchOptions(then) {
     { kind: "search-options", category: Number(SS.category) || null },
     (r) => {
       SS.available = r.trackers || ["c411"];
+      for (const i of r.indexers || []) { TRACKER_COLORS[i.id] = i.color; TRACKER_LABELS[i.id] = { label: i.label, source: i.source }; }
+      SS.indexerScopes = r.indexer_scopes || {};
       SS.trackers = SS.trackers.filter((t) => SS.available.includes(t));
       if (!SS.trackers.length) SS.trackers = ["c411"];
       if (merged() && !(SS.sort.key in MERGED_SORTS))
@@ -1158,6 +1205,7 @@ function searchRetranslate() {
     renderSort();
   }
   renderTrackers();
+  renderTrackerNotes();
   syncToggles();
   renderResults();
   refreshQueueCount();

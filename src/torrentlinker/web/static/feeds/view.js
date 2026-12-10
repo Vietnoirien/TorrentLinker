@@ -41,6 +41,16 @@ function feedStateCell(r) {
   return cell;
 }
 const feedTracker = (r) => r.tracker;
+// The sources a subscription can follow are the configured Indexers; feed:false means query mode only.
+const feedIndexers = () => state.setup.indexers || [{ id: "c411", label: "c411", source: "Tracker", color: "#3b82f6", feed: true }];
+const feedIndexer = (id) => feedIndexers().find((i) => i.id === id) || { id, label: id, source: "", color: "#8b5cf6", feed: false };
+const feedIndexerName = (id) => { const i = feedIndexer(id); return i.source && i.source !== "Tracker" ? `${i.label} (${i.source})` : i.label; };
+const feedIndexerBadge = (id, extra = "") => {
+  const i = feedIndexer(id), b = element("span", i.label + extra, `tracker-badge ${id}`);
+  b.title = feedIndexerName(id);
+  if (id !== "c411") { b.style.borderColor = i.color; b.style.color = i.color; }
+  return b;
+};
 const feedCall = (path, body, method = "POST") => api(path, body, method);
 const FEED_MODES = () => ({
   review_only: feedText("Notify me", "Me prévenir"),
@@ -129,7 +139,7 @@ async function loadFeeds() {
       (() => {
         const line = element("span", undefined, "feed-row-detail muted");
         // The Tracker leads the detail line.
-        if (tracker) line.append(element("span", tracker, `tracker-badge ${tracker}`), " ");
+        if (tracker) line.append(feedIndexerBadge(tracker), " ");
         line.append(detail);
         return line;
       })(),
@@ -273,10 +283,11 @@ async function loadFeeds() {
     ),
     ...(active
       ? [
-          element(
-            "span",
+          feedIndexerBadge(
             active.tracker || "c411",
-            `tracker-badge ${active.tracker || "c411"}`,
+            feedIndexer(active.tracker || "c411").feed && !active.query
+              ? " · " + feedText("feed", "flux")
+              : " · " + feedText("query", "requête"),
           ),
         ]
       : []),
@@ -454,7 +465,7 @@ async function loadFeeds() {
         );
         name.title = r.title;
         const tags = element("span", undefined, "tracker-cell");
-        tags.append(element("span", feedTracker(r), `tracker-badge ${feedTracker(r)}`));
+        tags.append(feedIndexerBadge(feedTracker(r)));
         // Up to two genres from TMDb on the same line; "genre ?" when a genre filter cannot judge it.
         const genres = r.metadata?.genre;
         const filtering = feedState.feeds.find((f) => f.id === feedState.id)?.preferences;
@@ -965,18 +976,27 @@ async function editFeed(existing = null, query = "") {
   section(feedText("What to follow", "Ce qu’il faut suivre"));
   const name = text(existing?.name || "RSS");
   field(feedText("Name", "Nom"), name);
-  // the Tracker whose feed this subscription follows (c411 unless chosen).
+  // the Indexer this subscription follows (c411 unless chosen): every configured Indexer is listed.
   const trackerSelect = element("select");
-  trackerSelect.setAttribute("aria-label", "Tracker");
-  trackerSelect.append(new Option("c411", "c411"));
+  trackerSelect.setAttribute("aria-label", feedText("Source", "Source"));
+  for (const i of feedIndexers()) trackerSelect.append(new Option(feedIndexerName(i.id), i.id));
   trackerSelect.value = existing?.tracker || "c411";
-  field("Tracker", trackerSelect);
+  const sourceField = field(feedText("Source", "Source"), trackerSelect);
+  {
+    const help = element("span", undefined, "feed-help");
+    help.innerHTML = TLInfo.html(feedText(
+      "Every Indexer of the Indexers tab can be followed. An Indexer that has a feed can be followed without a title; one that has none is polled by query, so a title is required.",
+      "Chaque indexeur de l’onglet Indexeurs peut être suivi. Un indexeur qui a un flux peut être suivi sans titre ; celui qui n’en a pas est interrogé par requête : un titre est alors requis."), feedText("Help on the source", "Aide sur la source"));
+    sourceField.querySelector("span").append(" ", help.firstChild);
+  }
   const queryInput = text(existing?.query ?? query);
   queryInput.placeholder = feedText(
     "Words the title must contain",
     "Mots que le titre doit contenir",
   );
   field(feedText("Title contains", "Le titre contient"), queryInput);
+  const queryField = root.lastElementChild;
+  queryField.querySelector("span").dataset.required = feedText("required", "requis");
   const categories = feedCategoryField(existing?.categories || [], () => {
     renderChips();
     renderPriorities();
@@ -1504,7 +1524,14 @@ async function editFeed(existing = null, query = "") {
   };
   advanced.addEventListener("toggle", advancedRefresh);
   const activeCategories = () => categories.get();
+  const queryOnly = () => !feedIndexer(trackerSelect.value).feed;
+  function trackerChanged() {
+    queryField.classList.toggle("needed", queryOnly());
+  }
   function definition() {
+    // An Indexer without a feed is only polled by query.
+    if (queryOnly() && !queryInput.value.trim())
+      throw Error(feedText("This Indexer has no feed: write a title to search for.", "Cet indexeur n’a pas de flux : indiquez un titre à chercher."));
     const hoursValue = hours.get();
     if (modeValue.value === "automatic_download" && !hoursValue.length)
       throw Error(
@@ -1652,7 +1679,9 @@ async function editFeed(existing = null, query = "") {
     sourceTimer = setTimeout(() => runPreview(), 1200);
   }
   queryInput.addEventListener("input", sourceChanged);
+  trackerChanged();
   trackerSelect.onchange = () => {
+    trackerChanged();
     renderChips();
     renderPriorities();
     sourceChanged();
