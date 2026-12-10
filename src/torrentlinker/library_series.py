@@ -83,6 +83,19 @@ class SeriesAliases:
                 " AND pack IN ('complete','season')",
                 (size,),
             ).fetchall()
+            # Several listings can describe the very same pack. A year explicitly
+            # supplied on the size-matched release is stronger than an undated
+            # listing that inherited an edition from the title cache.
+            dated = [
+                (k,)
+                for (k,) in packs
+                if k in keys
+                and (y := json.loads(k)[1])
+                and self.rows[k]["year"] == y
+                and (not year or year == y)
+            ]
+            if dated:
+                packs = dated
             rows = [
                 self.rows[k]
                 for (k,) in packs

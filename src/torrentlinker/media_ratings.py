@@ -98,6 +98,25 @@ class AgeRatings:
             )
         return self.age_rating(client_id, item)
 
+    def unrated_count(self, client_id: str) -> int:
+        """Count the menu badge without building the editor's rows and artwork."""
+        with self.lock:
+            groups = self.db.execute(
+                "SELECT i.c_series, count(*) FROM media_items i "
+                "LEFT JOIN media_ratings r ON r.client=i.client AND r.item=i.id "
+                "WHERE i.client=? AND i.c_kind='video' AND r.rank IS NULL GROUP BY i.c_series",
+                (client_id,),
+            ).fetchall()
+        films = 0
+        series = set()
+        for name, count in groups:
+            key = (name or "").strip().casefold()
+            if key:
+                series.add(key)
+            else:
+                films += count
+        return films + len(series)
+
     def unrated(self, client_id: str) -> list[dict]:
         """Every unrated film and series once, with the suggestion waiting, if any."""
         with self.lock:

@@ -31,10 +31,10 @@ function mediaLogo() {
 </svg>`;
   return template.content.firstElementChild;
 }
-function mediaArt(row, className = "") {
+function mediaArt(row, className = "", size = "grid") {
   const art = element("div", undefined, `media-art ${className}`);
   if (row.artwork_url) {
-    const image = element("img"); if (typeof mediaImage === "function") mediaImage(image, row, /media-feature-(art|poster)/.test(className) ? "hero" : "grid"); else image.src = row.artwork_url; image.alt = ""; image.loading = "lazy";
+    const image = element("img"); if (typeof mediaImage === "function") mediaImage(image, row, size); else image.src = row.artwork_url; image.alt = ""; image.loading = "lazy";
     image.onerror = () => { image.remove(); art.classList.add("missing-art"); };
     art.append(image);
   } else art.classList.add("missing-art");

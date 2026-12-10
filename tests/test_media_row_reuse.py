@@ -4,6 +4,8 @@ import json
 import types
 from pathlib import Path
 
+import pytest
+
 from torrentlinker.media import ROWS_HELD, SETUP_HELD, MediaLibrary
 
 
@@ -279,6 +281,8 @@ def test_an_unfinished_torrent_listed_without_its_files_blocks_only_its_own_file
         for_client=lambda client_id: target,
     )
     media = MediaLibrary(agent)
+    assert media.incomplete_paths("default", cached_only=True) == {Path("/films")}
+    assert asked == []
     assert media.incomplete_paths("default") == {Path("/films/Pinocchio.mkv")}
     target.observed = [downloading()]  # the next refresh, again without files
     assert media.incomplete_paths("default") == {Path("/films/Pinocchio.mkv")}
@@ -346,3 +350,81 @@ def test_only_overlapping_mapped_downloads_request_files(tmp_path):
     settings.library_folders = [types.SimpleNamespace(path=tmp_path / "Films-other")]
     media.incomplete_paths("default")
     assert asked.count("outside") == 1
+
+
+def test_opening_shelves_use_the_index_and_follow_edits_and_member_visibility(
+    tmp_path, monkeypatch
+):
+    from torrentlinker.accounts import Actor, Permission
+
+    media = library(tmp_path, 120, lambda: 10.0)
+    del media.visibility  # exercise the production account and viewer checks
+    with media.db:
+        media.db.execute(
+            "UPDATE media_items SET added=CAST(id AS INTEGER), "
+            "body=json_set(body, '$.genre', 'Drama, Mystery', '$.anime', json('false'))"
+        )
+        media.db.execute(
+            "UPDATE media_items SET body=json_set(body, '$.content_id', '118') WHERE id='119'"
+        )
+    built = counted(media)
+    monkeypatch.setattr(media, "listing", lambda *a, **k: pytest.fail("full listing"))
+    monkeypatch.setattr(media, "resolve", lambda *a, **k: pytest.fail("media drive probe"))
+    monkeypatch.setattr(media, "_torrent_files", lambda *a: pytest.fail("torrent RPC"))
+
+    def shelves(**kwargs):
+        return media.home_rows("default", scope="films", include="opening", limit=3, **kwargs)[
+            "rows"
+        ]
+
+    rows = shelves()
+    assert [r["key"] for r in rows] == ["recent", "genre", "genre"]
+    assert {r["total"] for r in rows} == {119}
+    assert [r["title"] for r in rows] == ["", "Drama", "Mystery"]
+    assert len(built) == 3  # Same three films on three shelves, each built once.
+    assert rows[-1]["filters"] == {"view": "films", "genre": "Mystery", "anime": False}
+    with media.db:
+        media.db.execute("UPDATE media_items SET body=json_set(body, '$.genre', 'Drama')")
+    assert [r["title"] for r in shelves()] == ["", "Drama"]
+    member = Actor("reader", frozenset({Permission.FILMS}), folders=frozenset({"/other"}))
+    assert shelves(actor=member) == []
+    child = Actor("child", frozenset({Permission.FILMS}), age_limit=10)
+    assert shelves(actor=child) == []
+
+
+def test_shelf_membership_survives_reopen_but_invalidates_on_metadata_and_rating(tmp_path):
+    import sqlite3
+
+    from torrentlinker.accounts import Actor, Permission
+
+    media = library(tmp_path, 15, lambda: 10.0)
+    del media.visibility
+    actor = Actor("reader", frozenset({Permission.FILMS}), age_limit=12)
+    with media.db:
+        media.db.execute("UPDATE media_items SET body=json_set(body, '$.genre', 'Drama')")
+        media.db.execute(
+            "INSERT INTO media_ratings(client,item,rank) SELECT client,id,10 FROM media_items"
+        )
+
+    def genres():
+        return {
+            s["title"]: s["total"]
+            for s in media.home_rows("default", scope="films", include="opening", actor=actor)[
+                "rows"
+            ]
+            if s["key"] == "genre"
+        }
+
+    assert genres() == {"Drama": 15}
+    database = media.db.execute("PRAGMA database_list").fetchone()[2]
+    media.db.close()
+    media.db = sqlite3.connect(database)
+    media.db.row_factory = sqlite3.Row
+    queries = []
+    media.db.set_trace_callback(queries.append)
+    assert genres() == {"Drama": 15}
+    assert not any("INDEXED BY media_video_shelves" in q for q in queries)
+    with media.db:
+        media.db.execute("UPDATE media_items SET body=json_set(body, '$.genre', 'Crime')")
+        media.db.execute("UPDATE media_ratings SET rank=16 WHERE item='1'")
+    assert genres() == {"Crime": 14}

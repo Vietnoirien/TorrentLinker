@@ -855,7 +855,7 @@ async function enter() {
   writeRoute(parts, true);
   await navigate(...parts);
   if (signedInMember()) return;
-  if (state.setup.configured) await job({ kind: "refresh" }, loadTorrents);
+  if (state.setup.configured && parts[0] !== "media") await job({ kind: "refresh" }, loadTorrents);
   await pollJobs();
 }
 $("login-form").onsubmit = async (e) => {

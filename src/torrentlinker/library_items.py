@@ -19,8 +19,8 @@ from typing import Any
 
 from guessit import guessit
 
-from torrentlinker.film_names import volume_title
-from torrentlinker.media import VIDEO
+from torrentlinker.film_names import split_film_title, volume_title
+from torrentlinker.media import VIDEO, numbered_anime_pack
 
 SAMPLE_RATIO = 0.1  # a video this much smaller than the main one is a sample
 GENERIC = re.compile(
@@ -44,6 +44,10 @@ class Item:
     recognised: bool = False
     torrents: list[dict[str, Any]] = field(default_factory=list)  # who seeds it, by hash
     group: str = ""  # the grouping folder it was found in
+
+    original_names: dict[str, str] = field(default_factory=dict)
+
+    catalogue_hash: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -83,6 +87,19 @@ def is_main_video(path: Path, size: int, biggest: int) -> bool:
     )
 
 
+def is_pack_extra(relative: Path) -> bool:
+    """An explicitly labelled bonus or credit sequence, relative to a release root."""
+    return any(p.casefold() in {"extras", "bonus", "featurettes"} for p in relative.parts[:-1]) or (
+        re.search(r"(?i)(?:^|[ ._-])(?:NC(?:OP|ED)\d*(?:v\d+)?|bonus)(?:$|[ ._(-])", relative.stem)
+        is not None
+    )
+
+
+def _identity_videos(root: Path, videos: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Extras travel with a release but their embedded/cached titles may be unrelated."""
+    return [v for v in videos if not is_pack_extra(Path(v[0]).relative_to(root))] or videos
+
+
 def _main(videos: list[tuple[str, int]]) -> list[tuple[str, int]]:
     """The videos that are not samples of the biggest one."""
     biggest = max(size for _, size in videos)
@@ -94,7 +111,7 @@ def _main(videos: list[tuple[str, int]]) -> list[tuple[str, int]]:
 
 # One film cut in parts: "CD1.avi", "Film.Disc2.mkv", "partie 3".
 PART = re.compile(
-    r"(?:^|[ ._-])(?:cd|disc|disque|dvd|part|partie|pt)[ ._-]?(\d{1,2})(?=$|[ ._-])", re.I
+    r"(?:^|[ ._-])(?:cd|disc|disque|dvd|part|partie|pt)[ ._-]?(\d{1,3})(?=$|[ ._-])", re.I
 )
 
 
@@ -180,12 +197,128 @@ def episode_number(path: str) -> int | None:
 SEASON_ONLY = re.compile(r"^(?:saison|season|s)[ ._-]?\d{1,2}$", re.I)
 
 
+def season_layout_episode(path: Path) -> tuple[int, int] | None:
+    season = re.fullmatch(r"(?:saison|season|s)[ ._-]*(\d{1,2})", path.parent.name, re.I)
+    episode = re.match(r"^(\d{1,3})(?:\s*[-–]\s*|\.\s+)(?=\S)", path.stem)
+    dotted = re.match(r"^(\d{1,2})\.(\d{2,3})\s+[-–]\s+", path.stem)
+    parent_season = re.search(r"\b(?:saison|season)[ ._-]*(\d{1,2})\b", path.parent.name, re.I)
+    if dotted and parent_season and int(dotted[1]) == int(parent_season[1]):
+        return int(dotted[1]), int(dotted[2])
+    if season and episode:
+        return int(season[1]), int(episode[1])
+    if path.parent.name.casefold() in {"xmas", "christmas", "specials", "spéciaux"}:
+        part = re.fullmatch(r"(?:Christmas|Xmas) Special\s*\(Part[. ]+([0-9]+)\)", path.stem, re.I)
+        if part:
+            return 0, int(part[1])
+    return None
+
+
+def absolute_episodes(paths: list[Path]) -> dict[Path, int]:
+    """An explicitly complete series with a consecutive E01… run and no season labels."""
+    if len(paths) < 3 or len({p.parent for p in paths}) != 1:
+        return {}
+    parent = paths[0].parent.name
+    if parent != "Ordre absolu" and not re.search(
+        r"(?i)(?:^|[ ._(\-])(?:int[ée]grale|complete)(?:$|[ ._)\-])", parent
+    ):
+        return {}
+    found = {}
+    for p in paths:
+        match = re.search(r"(?i)(?<![a-z0-9])E(\d{2,3})(?![a-z0-9])", p.stem)
+        if not match or SERIES_MARK.search(p.stem):
+            return {}
+        found[p] = int(match[1])
+    return found if set(found.values()) == set(range(1, len(paths) + 1)) else {}
+
+
+def series_release_title(release_root: str) -> str:
+    guessed = guessit(release_root)
+    # Keep a country abbreviation or opening article that GuessIt interpreted
+    # as a country code. Release flags and year ranges belong outside the title.
+    head = re.split(
+        r"\s*[([](?:integrale|intégrale|season|saison|\d{4})\b",
+        release_root,
+        maxsplit=1,
+        flags=re.I,
+    )[0].strip(" -")
+    if head != release_root and head:
+        title = head
+    elif not any(guessed.get(k) for k in ("year", "source", "video_codec", "screen_size", "other")):
+        title = release_root
+    else:
+        title = str(guessed.get("title") or release_root)
+    year = guessed.get("year")
+    if isinstance(year, list):
+        year = year[0]
+    if year:
+        title = f"{title} ({year})"
+    return title
+
+
+def pack_episode_numbers(paths: list[Path]) -> dict[Path, tuple[int, tuple[int, ...]]]:
+    """Recover a complete flat episode run. Never infer numbers from file order or size."""
+    anime = numbered_anime_pack(paths)
+    if anime:
+        return {p: (season, (number,)) for p, (season, number, _) in anime.items()}
+    if len(paths) < 3 or len({p.parent for p in paths}) != 1:
+        return {}
+    result = {}
+    seen: set[int] = set()
+    named_series = None
+    has_double = False
+    for path in paths:
+        leading = re.fullmatch(r"(\d{1,3})(?:[-–](\d{1,3}))?\s+[-–]\s+(.+)", path.stem)
+        titled = re.match(
+            r"(.+?)[ ._-]+(\d{2,3})[ ._-]+(?:MULTi|VOSTFR|DVDRip|1080p|720p)\b",
+            path.stem,
+            re.I,
+        )
+        # A complete series can put the release group first and the episode title last.
+        # Require the same series prefix as the folder and an uninterrupted run below.
+        if not titled and re.search(r"(?i)\b(?:complete series|int[ée]grale)\b", path.parent.name):
+            titled = re.match(r"(?:\[[^]]+\]\s*)?(.+?)\s+(\d{1,3})\s+[-–]\s+.+", path.stem)
+        if leading:
+            first = int(leading[1])
+            last = int(leading[2] or first)
+            if last not in (first, first + 1):
+                return {}
+            numbers = tuple(range(first, last + 1))
+            has_double |= len(numbers) > 1
+            series = ""
+        elif titled:
+            series = titled[1].casefold()
+            parent = re.split(r"[ ._-]+", path.parent.name.casefold())
+            prefix = re.split(r"[ ._-]+", series)
+            if parent[: len(prefix)] != prefix:
+                return {}
+            numbers = (int(titled[2]),)
+        else:
+            return {}
+        if seen.intersection(numbers) or (named_series is not None and named_series != series):
+            return {}
+        named_series = series
+        seen.update(numbers)
+        result[path] = (1, numbers)
+    # A list of numbered films is common. For unmarked leading numbers require a
+    # double episode as corroboration, as well as a unique, uninterrupted run.
+    if not (named_series or has_double) or seen != set(range(1, len(seen) + 1)):
+        return {}
+    return result
+
+
 def _is_release(path: str, videos: list[tuple[str, int]]) -> bool:
     """A folder that is one item (a film and its extras, a film cut in parts, a series or one
     of its seasons) rather than a folder that groups several."""
     name = Path(path).name
+    videos = _identity_videos(Path(path), videos)
     main = _main(videos)
     if len(main) <= 1:
+        return True
+    if (
+        absolute_episodes([Path(p) for p, _ in videos])
+        or pack_episode_numbers([Path(p) for p, _ in videos])
+        or all(season_layout_episode(Path(p)) for p, _ in main)
+    ):
         return True
     # Parts lie side by side in the film's own folder; a folder above them groups films. Parts
     # whose videos name different films (an old run's "Star Wars - part1…6") are those films.
@@ -241,6 +374,12 @@ def kind_of(path: str, videos: list[tuple[str, int]], series_folder: bool = Fals
     """A film, or a series: in a folder of series guessit's word is enough; elsewhere the
     name must also spell out a season or an episode."""
     main = _main(videos) if videos else []
+    if (
+        absolute_episodes([Path(p) for p, _ in videos])
+        or pack_episode_numbers([Path(p) for p, _ in videos])
+        or (main and all(season_layout_episode(Path(p)) for p, _ in main))
+    ):
+        return "series"
     first = Path(main[0][0]).name if main else Path(path).name
     named = f"{Path(path).name}/{first}" if main and Path(path).is_dir() else first
     guessed = guessit(named)
@@ -291,21 +430,38 @@ def fixed_kind(name: str) -> str:
     return "series" if re.search(r"\bS\d{1,2}[ ._-]?E\d{1,3}\b", name, re.IGNORECASE) else "film"
 
 
+def _episode_folder_title(pack: Path, files: list[Path], titles: dict[str, str]) -> str:
+    """Use one saved series identity only when it covers every main episode in the pack."""
+    agreed = ""
+    for file in files:
+        current = file
+        while current != pack and str(current) not in titles:
+            current = current.parent
+        title = titles.get(str(current), "")
+        if not title or (agreed and agreed != title):
+            return ""
+        agreed = title
+    return agreed
+
+
 def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = False) -> Item:
     # A title the Owner fixed says which work, not which kind: in a series' library a folder
     # of episodes stays a series ("The X-Files" has no S01E02 in its name).
+    evidence = _identity_videos(Path(path), videos)
     kind = (
         fixed_kind(Path(path).name)
         if path in titles and not series_folder
-        else kind_of(path, videos, series_folder)
+        else kind_of(path, evidence, series_folder)
     )
-    main = _main(videos)
+    main = _main(evidence)
     files = [Path(p) for p, _ in main] or [Path(path)]
     guessed = guessit(
         f"{Path(path).name}/{files[0].name}" if Path(path).is_dir() else files[0].name
     )
     body = next((bodies[str(f)] for f in files if str(f) in bodies), None)
     fixed = titles.get(path, "")
+    if not fixed and titles and kind == "series" and Path(path).is_dir():
+        fixed = _episode_folder_title(Path(path), files, titles)
     known = body and (body.get("series") if kind == "series" else body.get("title"))
     # A series' folder names it: its episodes may each carry their own title.
     named = (
@@ -321,7 +477,12 @@ def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = Fa
         and body.get("identity_source") == "filename"
     ):
         known = guessed_title
-    if guessed.get("alternative_title") and kind == "film":
+    if kind == "film" and body and body.get("identity_source") == "filename" and len(files) == 1:
+        from torrentlinker.ranger_collections import filed_identity
+
+        if identity := filed_identity(files[0], body.get("release") or ""):
+            known = identity[0]
+    if guessed.get("alternative_title") and kind == "film" and not split_film_title(files[0].name):
         # "28 Ans plus tard - Le Temple des morts": a subtitle the name sets apart with " - " is
         # part of the film's name; guessit's other "alternative titles" are release words.
         subtitle = guessed["alternative_title"]
@@ -335,7 +496,11 @@ def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = Fa
     if guessed_title.isdigit() or (numbered and guessed_title.startswith(files[0].stem[:2])):
         stem = numbered.group(1) if numbered else files[0].stem
         guessed_title = str(guessit(stem).get("title") or stem)
-    if part_number(files[0].name) is not None and len(files) == 1:
+    if (
+        part_number(files[0].name) is not None
+        and len(files) == 1
+        and not split_film_title(files[0].name)
+    ):
         # One part of a split saga ("Star Wars - part1"): its video names the film.
         said = embedded_title(str(files[0]))
         if said and not EPISODE.search(said):
@@ -346,6 +511,18 @@ def _item(path: str, base: str, videos, bodies, titles, series_folder: bool = Fa
         # "Episode 50 (2011)": guessit takes the title for an episode number.
         guessed_title = re.sub(r"\s*[\[(]\d{4}[\])].*$", "", files[0].stem).strip()
     title = fixed or str(known or "") or str(named or guessed_title)
+    if (
+        kind == "series"
+        and not fixed
+        and Path(path).is_dir()
+        and not SEASON_ONLY.fullmatch(Path(path).name)
+    ):
+        if (
+            pack_episode_numbers(files)
+            or absolute_episodes(files)
+            or all(season_layout_episode(p) for p in files)
+        ):
+            title = series_release_title(Path(path).name)
     if not fixed:
         title = bracketed(Path(path).name if Path(path).is_dir() else files[0].stem, title)
     if kind == "series" and not (fixed or known):
@@ -397,6 +574,7 @@ def discover(
     base: str = "",
     cancelled=lambda: False,
     series_folder: bool = False,
+    require_folder: bool = False,
 ) -> list[Item]:
     """The items under a folder: a video file, a folder holding one film (or one series), and
     what a grouping folder holds."""
@@ -405,6 +583,8 @@ def discover(
     try:
         entries = sorted(os.scandir(folder), key=lambda e: e.name.casefold())
     except OSError:
+        if require_folder:
+            raise
         return items
     for entry in entries:
         if cancelled() or entry.name.startswith("."):

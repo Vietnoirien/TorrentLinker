@@ -741,6 +741,23 @@ def test_series_with_partial_years_needs_one_matching_catalogue_year(world, cata
         assert "same folder" in plan["error"]
 
 
+def test_missing_library_after_restart_is_unavailable_until_rescanned(world: World):
+    world.organise()
+    path = str(world.films)
+    world.films.rmdir()
+    world.board.scan([path])
+    card = next(lib for lib in world.board.state()["libraries"] if lib["path"] == path)
+    assert not card["ready"]
+    assert card["state"] == "error"
+    assert card["n"] is None
+    item = next(item for item in world.board.items(str(world.old)) if item.kind == "film")
+    assert world.board.route(str(world.old), item, world.board.cards())["lib"] is None
+    world.films.mkdir()
+    world.board.scan([path])
+    card = next(lib for lib in world.board.state()["libraries"] if lib["path"] == path)
+    assert card["ready"] and card["n"] == 0
+
+
 def test_library_card_keeps_last_count_until_recount_finishes(world: World, monkeypatch):
     world.organise()
     library = str(world.films)
@@ -1497,6 +1514,7 @@ def test_backlog_keeps_individually_named_episodes_in_the_registered_pack(world,
     world.board.set_auto(folder, True)
     source = world.board.items(folder)[0]
     pack = world.old / "Example Show S02"
+    pack.mkdir()
     seed = {"save_path": folder, "complete": True}
     parts = [
         replace(source, path=str(pack / name), torrents=[seed], recognised=True)
@@ -1511,6 +1529,46 @@ def test_backlog_keeps_individually_named_episodes_in_the_registered_pack(world,
     seed["complete"] = False
     world.queue.reconcile()
     enqueue.assert_not_called()
+    seed["complete"] = True
+    pack.rmdir()
+    world.queue.reconcile()
+    enqueue.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("name", "year", "season_sizes"), [("1883", 2021, [10]), ("1923", 2022, [8, 7])]
+)
+def test_coalesced_series_pack_uses_all_saved_episode_titles(world, name, year, season_sizes):
+    from torrentlinker.library_items import one
+
+    world.organise()
+    pack_name = f"{name}.S01.MULTi.1080p.WEB.H265-CHiLL" if len(season_sizes) == 1 else name
+    pack = world.old / pack_name
+    title = f"{name} ({year})"
+    titles = {}
+    slots = []
+    for season, count in enumerate(season_sizes, 1):
+        parent = pack if len(season_sizes) == 1 else pack / f"{name}.S{season:02}.MULTi"
+        for episode in range(1, count + 1):
+            slot = f"S{season:02}E{episode:02}"
+            directory = parent / f"{name}.{slot}.MULTi.1080p.WEB.H265-CHiLL"
+            directory.mkdir(parents=True)
+            (directory / (directory.name + ".mkv")).write_bytes(b"episode")
+            titles[str(directory)] = title
+            slots.append(slot)
+    first = next(iter(titles))
+    partial = {k: v for k, v in titles.items() if k != first}
+    for overrides in ({**titles, first: "Another series"}, partial):
+        assert not one(pack, titles=overrides, series_folder=True).recognised
+    item = one(pack, titles=titles, series_folder=True)
+    assert item.recognised and item.title == title and item.kind == "series"
+    world.storage.update_board(lambda board: board["titles"].update(titles))
+    plan = world.board.plan({"from": str(pack), "prov": str(world.old), "to": str(world.series)})
+    assert not plan["error"]
+    assert Path(plan["new_top"]).name == title
+    destinations = [Path(row["to"]).name for row in plan["renames"] if row["to"].endswith(".mkv")]
+    assert len(destinations) == len(slots)
+    assert all(any(name in file and slot in file for file in destinations) for slot in slots)
 
 
 def test_numbered_episode_does_not_read_video_to_identify_its_number(monkeypatch):
@@ -1627,3 +1685,689 @@ def test_discovery_recovers_unfinished_named_season_in_its_own_series(world):
     (remainder / "Different Show S00E02.mkv").write_bytes(b"v")
     remainder.rename(root / "Example.Show.2024.S00.MULTi")
     assert all(Path(i.path) != root for i in items())
+
+
+@pytest.mark.parametrize("prior", ["done", "cancelled", "failed"])
+def test_restart_finishes_automatic_batch_from_persisted_outcomes(world, prior):
+    world.organise()
+    db = world.queue._db
+    with db:
+        db.execute(
+            "INSERT INTO jobs VALUES ('auto', 'Ranger', 'Rangement automatique', 0, 'running')"
+        )
+        db.execute(
+            "INSERT INTO items(job,seq,prov,top,kind,state) VALUES ('auto',0,?,?,?,?)",
+            (str(world.old), str(world.old / "already processed"), "film", prior),
+        )
+    assert world.queue.resume() == 0
+    assert db.execute("SELECT state FROM jobs WHERE id='auto'").fetchone()[0] == prior
+    assert not world.tasks.snapshot()
+
+
+def test_resumed_automatic_batch_preserves_earlier_failure(world):
+    world.organise()
+    db = world.queue._db
+    with db:
+        db.execute(
+            "INSERT INTO jobs VALUES ('auto', 'Ranger', 'Rangement automatique', 0, 'running')"
+        )
+        db.executemany(
+            "INSERT INTO items(job,seq,prov,top,kind,title,state) "
+            "VALUES ('auto',?,?,?,'film','',?)",
+            [
+                (0, str(world.old), str(world.old / "failed earlier"), "failed"),
+                (1, str(world.old), str(world.old / DUNE), "queued"),
+            ],
+        )
+    assert world.queue.resume() == 1
+    assert [r[0] for r in db.execute("SELECT state FROM items ORDER BY seq")] == ["failed", "done"]
+    assert db.execute("SELECT state FROM jobs WHERE id='auto'").fetchone()[0] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("original", "episodes"),
+    [
+        (
+            [
+                "Saison 1/01 - Pilot.mkv",
+                "Saison 2/01 - Return.mkv",
+                "Xmas/Christmas Special (Part. 1).mkv",
+            ],
+            ("S01E01", "S02E01", "S00E01"),
+        ),
+        (["01. Pilot.mkv", "02. Return.mkv", "OAV - Reunion.mkv"], ("S01E01", "S01E02", "S00E01")),
+        (
+            ["01 - Pilot.mkv", "02-03 - A double episode.mkv", "04 - Finale.mkv"],
+            ("S01E01", "S01E02E03", "S01E04"),
+        ),
+        (
+            [f"A.Series.UK.{n:02}.MULTi.DVDRiP.x264-G.mkv" for n in (3, 1, 2)],
+            ("S01E03", "S01E01", "S01E02"),
+        ),
+        (
+            [
+                "Example (Saison 1)/1.01 - First.mkv",
+                "Example (Saison 2)/2.01 - Next.mkv",
+                "Example (Saison 2)/2.02 - Last.mkv",
+            ],
+            ("S01E01", "S02E01", "S02E02"),
+        ),
+    ],
+)
+def test_recover_complete_series_from_registered_file_indices(
+    world, monkeypatch, original, episodes
+):
+    from torrentlinker.domain import TorrentFile
+
+    world.organise()
+    folder = world.films / "A Series UK"
+    folder.mkdir()
+    listing = []
+    for index, part in enumerate((3, 1, 2)):
+        current = folder / f"A Series UK - part{part}.mkv"
+        current.write_bytes(b"x" * 100)
+        listing.append(TorrentFile(index, str(current.relative_to(world.films)), 100))
+    torrent = Torrent(
+        "abc",
+        folder.name,
+        world.films,
+        progress=1,
+        state="uploading",
+        files={f.name: f.size for f in listing},
+    )
+    world.client.torrents[torrent.hash] = torrent
+    monkeypatch.setattr(world.client, "file_listing", lambda _: listing[::-1], raising=False)
+    monkeypatch.setattr(world.client, "export_torrent", lambda _: b"fixture", raising=False)
+    meta = SimpleNamespace(
+        infohash=torrent.hash, files={f"{folder.name}/{n}": 100 for n in original}
+    )
+    monkeypatch.setattr("torrentlinker.torrent_meta.read_torrent", lambda _: meta)
+    world.board.scan([str(world.films)])
+    plan = world.board.plan({"from": str(folder), "prov": str(world.films)})
+    assert plan["dest"] == str(world.series)
+    renames = {Path(r["from"]).name: Path(r["to"]).name for r in plan["renames"]}
+    for index, episode in enumerate(episodes):
+        assert episode in renames[Path(listing[index].name).name]
+    (folder / "someone-elses.txt").touch()
+    assert world.board.plan({"from": str(folder), "prov": str(world.films)}).get("error")
+    (folder / "someone-elses.txt").unlink()
+    world.queue.reconcile()
+    [(state,)] = world.queue._db.execute("SELECT state FROM items WHERE top=?", (str(folder),))
+    assert state == "done"
+    assert world.client.torrents[torrent.hash].save_path == world.series
+    assert {p.name for p in world.series.rglob("*.mkv")} == set(renames.values())
+
+
+def test_hors_series_keep_their_own_identity_alongside_regular_episodes(world):
+    world.organise()
+    pack = world.old / "Example.UK.2004.INTEGRALE"
+    pack.mkdir()
+    (world.series / "Example (2011)").mkdir()
+    for ep in ("E01", "E02", "HS01", "HS02"):
+        (pack / f"Example.UK.S02.{ep}.avi").write_bytes(b"x" * 100)
+    world.board.scan([str(world.old)])
+    result = world.board.plan({"from": str(pack), "prov": str(world.old)})
+    assert not result.get("error")
+    paths = {Path(r["to"]).relative_to(world.old).as_posix() for r in result["renames"]}
+    assert paths == {
+        "Example UK (2004)/Saison 02/Example UK S02E01.avi",
+        "Example UK (2004)/Saison 02/Example UK S02E02.avi",
+        "Example UK (2004)/Extras/Example.UK.S02.HS01.avi",
+        "Example UK (2004)/Extras/Example.UK.S02.HS02.avi",
+    }
+
+
+def test_season_folder_numbers_preserve_country_edition_before_first_move(world):
+    world.organise()
+    root = world.old / "A Series UK"
+    for name in (
+        "Saison 1/01 - First.mkv",
+        "Saison 2/01 - Next.mkv",
+        "Xmas/Christmas Special (Part. 1).mkv",
+    ):
+        video = root / name
+        video.parent.mkdir(parents=True)
+        video.write_bytes(b"episode")
+    world.board.scan([str(world.old)])
+    plan = world.board.plan({"from": str(root), "prov": str(world.old)})
+    assert plan["dest"] == str(world.series)
+    assert Path(plan["new_top"]).name == root.name
+    assert {Path(row["to"]).parent.name for row in plan["renames"]} == {
+        "Saison 01",
+        "Saison 02",
+        "Saison 00",
+    }
+
+
+def test_shutdown_finishes_current_move_and_leaves_next_for_restart(world, monkeypatch):
+    world.organise()
+    stopping = threading.Event()
+    world.tasks.shutdown_requested = stopping.is_set
+    completed = world.queue._item_done
+
+    def stop_after_first(task, item):
+        completed(task, item)
+        stopping.set()
+
+    monkeypatch.setattr(world.queue, "_item_done", stop_after_first)
+    paths = [world.old / DUNE, world.old / "Alien.1979.720p.BluRay.x264.mkv"]
+    job = world.queue.enqueue(
+        "Ranger",
+        "Auto",
+        [{"prov": str(world.old), "top": str(path), "kind": "film"} for path in paths],
+    )
+
+    def states():
+        return [
+            r[0]
+            for r in world.queue._db.execute(
+                "SELECT state FROM items WHERE job=? ORDER BY seq", (job,)
+            )
+        ]
+
+    assert states() == ["done", "queued"]
+    assert paths[1].exists()
+    stopping.clear()
+    assert world.queue.resume() == 1
+    assert states() == ["done", "done"]
+    assert not paths[1].exists()
+
+
+def test_automatic_queue_retires_old_children_and_keeps_saved_work(world, monkeypatch):
+    from torrentlinker.ranger import AUTO_ACTOR, BACKLOG_ACTOR
+
+    world.organise()
+    root = world.films / "Long series"
+    root.mkdir()
+    child = root / "Long series - part123.mkv"
+    child.write_bytes(b"v")
+    vanished = world.films / "formerly here.mkv"
+    db = world.queue._db
+    monkeypatch.setattr(world.queue, "_launch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(world.board, "seeds", lambda: [(root, {"client_id": "x", "hash": "h"})])
+
+    def row(path):
+        return {"top": str(path), "prov": str(world.films), "kind": ""}
+
+    old = world.queue.enqueue("Old", BACKLOG_ACTOR, [row(child), row(vanished)])
+    pack = world.queue.enqueue("Pack", AUTO_ACTOR, [row(root), row(root)])
+    assert world.queue.enqueue("Catch up", BACKLOG_ACTOR, [row(root)]) == pack
+    claimed = {**row(world.films / "Another pack"), "pack_members": [("qbit", "abc")]}
+    first = world.queue.enqueue("Download completed", AUTO_ACTOR, [claimed])
+    relocated = {**claimed, "top": str(world.series / "Another pack")}
+    assert world.queue.enqueue("Library scan", BACKLOG_ACTOR, [relocated]) == first
+    owner = world.queue.enqueue("Manual", "owner", [row(vanished)])
+    world.queue.resume()
+    assert [r[0] for r in db.execute("SELECT state FROM items WHERE job=?", (old,))] == [
+        "skipped",
+        "skipped",
+    ]
+    assert [r[0] for r in db.execute("SELECT state FROM items WHERE job=?", (pack,))] == ["queued"]
+    assert db.execute("SELECT state FROM items WHERE job=?", (owner,)).fetchone()[0] == "queued"
+
+
+def test_declared_episode_count_requires_complete_unique_run():
+    from torrentlinker.media import numbered_anime_pack
+
+    root = Path("Example (103EP)")
+    paths = [root / f"{n:03} Episode title.mkv" for n in range(1, 104)]
+    assert numbered_anime_pack(paths)[paths[-1]][:2] == (1, 103)
+    assert not numbered_anime_pack(paths[:-1])
+    assert not numbered_anime_pack(paths[:-1] + [paths[0]])
+    assert not numbered_anime_pack([Path("Collection") / p.name for p in paths])
+
+
+def test_year_range_does_not_grow_folder_on_each_scan():
+    from torrentlinker.organisation import facts_of
+
+    facts = facts_of(
+        {"series": "Example" + " ([2004, 2010])" * 17, "year": [2004, 2010]}, "Example S01E01.mkv"
+    )
+    assert (facts["titre"], facts["année"]) == ("Example", "2004")
+    assert facts_of({"series": "Example", "year": [2004, 2010]}, "01.mkv")["année"] == "2004"
+
+
+def test_complete_absolute_release_preserves_its_order_on_rescan(world):
+    world.organise()
+    root = world.old / "Example.1999.INTEGRALE.MULTi.1080p"
+    root.mkdir()
+    for i in range(1, 5):
+        (root / f"Example.E{i:02}.Title.MULTi.mkv").write_bytes(bytes([i]))
+    world.board.scan([str(world.old)])
+    world.queue.enqueue(
+        "Test", "owner", [{"prov": str(world.old), "top": str(root), "kind": "series"}]
+    )
+    files = sorted(world.series.rglob("*.mkv"))
+    assert [p.name for p in files] == [f"Example E{i:02}.mkv" for i in range(1, 5)]
+    assert {p.parent.name for p in files} == {"Ordre absolu"}
+    world.board.scan([str(world.series)])
+    assert not world.board.todo(str(world.series))
+
+
+def test_dated_series_is_not_merged_into_undated_edition(world):
+    world.organise()
+    old = world.series / "Example" / "Saison 01"
+    old.mkdir(parents=True)
+    (old / "Example S01E01.mp4").write_bytes(b"old")
+    new = world.old / "Example.2026.S01"
+    new.mkdir()
+    (new / "Example.2026.S01E01.mkv").write_bytes(b"new")
+    world.board.scan([str(world.old)])
+    plan = world.board.plan({"from": str(new), "prov": str(world.old)})
+    assert Path(plan["new_top"]).name == "Example (2026)"
+
+
+def test_reconcile_separates_registered_remake_without_moving_original(world, monkeypatch):
+    from torrentlinker.domain import TorrentFile
+
+    # qBittorrent can follow a shared native move from an empty layout.
+    monkeypatch.setattr(world.client, "can_move_from_empty_layout", True, raising=False)
+
+    world.organise()
+    show = world.series / "Example"
+    season = show / "Saison 01"
+    season.mkdir(parents=True)
+    originals = {}
+    listing = {}
+    for year, ext in (("", "mp4"), ("2026.", "mkv")):
+        name = f"Example.{year}S01".lower()
+        files = {}
+        original = {}
+        client_files = []
+        for i in (1, 2):
+            current = season / f"Example S01E{i:02}.{ext}"
+            current.write_bytes(name.encode())
+            rel = str(current.relative_to(world.series))
+            files[rel] = current.stat().st_size
+            original[f"{name}/Example.{year}S01E{i:02}.{ext}"] = files[rel]
+            client_files.append(TorrentFile(i - 1, rel, files[rel]))
+        world.client.torrents[name] = Torrent(name, name, world.series, progress=1, files=files)
+        originals[name] = SimpleNamespace(infohash=name, files=original)
+        listing[name] = client_files
+    monkeypatch.setattr(world.client, "export_torrent", lambda h: h.encode(), raising=False)
+    monkeypatch.setattr(world.client, "file_listing", listing.get, raising=False)
+    monkeypatch.setattr("torrentlinker.torrent_meta.read_torrent", lambda d: originals[d.decode()])
+    world.board.scan([str(world.series)])
+    plan = world.board.plan({"from": str(show), "prov": str(world.series)})
+    assert len(plan.get("renames", [])) == 2, plan
+    world.queue.reconcile()
+    states = [tuple(row) for row in world.queue._db.execute("SELECT state,reason FROM items")]
+    assert states == [("done", "")], states
+    for name, torrent in world.client.torrents.items():
+        folder = "Example (2026)" if "2026" in name else "Example"
+        assert {Path(n).parts[0] for n in torrent.files} == {folder}
+        assert all((world.series / n).read_bytes() == name.encode() for n in torrent.files)
+
+
+def test_flat_pack_requires_consistent_title_and_unique_numbers():
+    from torrentlinker.library_items import pack_episode_numbers
+
+    folder = Path("Example.MULTi.DVD")
+    run = [folder / f"Example.{n:02}.MULTi.mkv" for n in range(1, 5)]
+    assert len(pack_episode_numbers(run)) == 4
+    assert not pack_episode_numbers([*run[:-1], run[0]])
+    assert not pack_episode_numbers([*run[:-1], folder / "Different.04.MULTi.mkv"])
+    assert not pack_episode_numbers([folder / f"{n:02} - Movie {n}.mkv" for n in range(1, 5)])
+
+
+def test_season_release_dates_resolve_to_one_series_year(world):
+    world.organise()
+    world.media.db.execute("CREATE TABLE series_c411(title,original_title,year)")
+    world.media.db.execute("INSERT INTO series_c411 VALUES ('Example', 'Example', '2016')")
+    for season, year in ((1, 2016), (4, 2019), (6, 2022)):
+        root = world.old / f"Example S{season:02} ({year}) MULTi 1080p"
+        root.mkdir()
+        (root / f"Example S{season:02}E01.mkv").write_bytes(b"episode")
+        world.board.scan([str(world.old)])
+        plan = world.board.plan({"from": str(root), "prov": str(world.old)})
+        assert Path(plan["new_top"]).name == "Example (2016)"
+
+
+def test_pack_keeps_pilot_alternate_cut_and_credits_through_second_pass(world):
+    world.organise()
+    root = world.old / "Example S01"
+    credits = root / "Bonus"
+    credits.mkdir(parents=True)
+    files = {
+        root / "S1E00_pilot.mkv": b"pilot",
+        root / "S1E01_arrival.mkv": b"episode",
+        root / "S1E01_arrival_version-80s.mkv": b"alternate",
+        credits / "NCED1.mkv": b"credits",
+    }
+    for path, data in files.items():
+        path.write_bytes(data)
+    world.board.scan([str(world.old)])
+    world.queue.enqueue(
+        "Test", "owner", [{"prov": str(world.old), "top": str(root), "kind": "series"}]
+    )
+    folder = world.series / "Example"
+    assert (folder / "Saison 01/Example S01E00.mkv").read_bytes() == b"pilot"
+    assert (folder / "Saison 01/Example S01E01.mkv").read_bytes() == b"episode"
+    assert (folder / "Extras/S1E01_arrival_version-80s.mkv").read_bytes() == b"alternate"
+    assert (folder / "Extras/Saison 01/NCED1.mkv").read_bytes() == b"credits"
+    world.board.scan([str(world.series)])
+    plan = world.board.plan({"prov": str(world.series), "from": str(folder)})
+    assert not plan.get("error")
+    assert not plan["renames"]
+
+
+def test_automatic_case_renames_in_seasons_owned_by_separate_torrents(world, monkeypatch):
+    from torrentlinker.domain import TorrentFile
+
+    world.organise()
+    originals = {}
+    for season in (1, 2):
+        registration = f"pack{season}"
+        files = {}
+        original = {}
+        for episode in (1, 2):
+            marker = f"S{season:02}E{episode:02}"
+            folder = world.series / "Example" / f"Saison {season:02}"
+            folder.mkdir(parents=True, exist_ok=True)
+            title = "Example" if season == 1 else "EXAMPLE"
+            file = folder / f"{title} {marker}.mkv"
+            file.write_bytes(marker.encode())
+            files[str(file.relative_to(world.series))] = len(marker)
+            original[f"{registration}/Example.{marker}.MULTi.mkv"] = len(marker)
+        world.client.torrents[registration] = Torrent(
+            registration, registration, world.series, progress=1, files=files
+        )
+        originals[registration] = SimpleNamespace(infohash=registration, files=original)
+    monkeypatch.setattr(world.client, "export_torrent", lambda h: h.encode(), raising=False)
+    monkeypatch.setattr("torrentlinker.torrent_meta.read_torrent", lambda d: originals[d.decode()])
+    monkeypatch.setattr(world.client, "can_move_from_empty_layout", True, raising=False)
+
+    def listing(h):
+        return [
+            TorrentFile(i, name, size)
+            for i, (name, size) in enumerate(world.client.torrents[h].files.items())
+        ]
+
+    monkeypatch.setattr(world.client, "file_listing", listing, raising=False)
+    world.board.scan([str(world.series)])
+    world.queue.reconcile()
+    assert [r[0] for r in world.queue._db.execute("SELECT state FROM items")] == ["done"]
+    assert sum(call[0] == "rename_file" for call in world.client.calls) == 2
+    for torrent in world.client.torrents.values():
+        for name in torrent.files:
+            file = world.series / name
+            assert file.name == f"Example {file.read_text()}.mkv"
+
+
+def test_scan_of_unclaimed_files_in_moving_pack_does_not_queue_another_move(world, monkeypatch):
+    from torrentlinker.ranger import AUTO_ACTOR, BACKLOG_ACTOR
+
+    world.organise()
+    monkeypatch.setattr(world.queue, "_launch", lambda *args, **kwargs: None)
+    root = world.old / "Example S01"
+    arrival = world.series / root.name
+    arrival.mkdir()
+    episode = arrival / "Example S01E01.mkv"
+    episode.write_bytes(b"partial")
+    db = world.queue._db
+
+    def row(path, prov):
+        return {"top": str(path), "prov": str(prov), "kind": "series"}
+
+    move = world.queue.enqueue(
+        "Move", AUTO_ACTOR, [{**row(root, world.old), "pack_members": [("qbit", "pack")]}]
+    )
+    stale = world.queue.enqueue("Earlier scan", BACKLOG_ACTOR, [row(episode, world.series)])
+    with db:
+        db.execute(
+            "UPDATE items SET state='running',dest=?,plan=? WHERE job=?",
+            (str(world.series), json.dumps({"dest": str(world.series)}), move),
+        )
+    assert world.queue.enqueue("Scan", BACKLOG_ACTOR, [row(arrival, world.series)]) == move
+    world.queue.resume()
+    assert db.execute("SELECT state FROM items WHERE job=?", (stale,)).fetchone()[0] == "skipped"
+    assert db.execute("SELECT state FROM items WHERE job=?", (move,)).fetchone()[0] == "queued"
+
+
+def test_stale_backlog_can_disappear_before_execution_without_failing_the_move(world):
+    world.organise()
+    gone = world.series / "Incoming release"
+    entry = {"prov": str(world.series), "from": str(gone)}
+    assert world.board.plan({**entry, "automatic_backlog": True}).get("skip")
+    assert world.board.plan(entry).get("error")
+    # A missing managed root must still report the storage problem.
+    assert world.board.plan(
+        {**entry, "prov": str(world.root / "offline"), "automatic_backlog": True}
+    ).get("error")
+
+
+def test_an_indexed_extra_cannot_rename_a_filed_series_on_the_next_scan(world):
+    world.organise()
+    root = world.series / "Example"
+    season = root / "Saison 01"
+    extras = root / "Extras"
+    season.mkdir(parents=True)
+    extras.mkdir()
+    for path, series in [
+        (extras / "S01E01_arrival_alternative.mkv", "arrival alternative"),
+        (season / "Example S01E01.mkv", "Example"),
+        (season / "Example S01E02.mkv", "Example"),
+    ]:
+        path.write_bytes(b"video")
+        world.media.db.execute(
+            "INSERT INTO media_items VALUES (?, 'c', ?, ?)",
+            (str(path), str(path), json.dumps({"kind": "video", "series": series})),
+        )
+    world.board.scan([str(world.series)])
+    plan = world.board.plan({"from": str(root), "prov": str(world.series), "kind": "series"})
+    assert not plan.get("error")
+    assert not plan["renames"]
+    assert Path(plan["new_top"]) == root
+
+
+def test_dated_film_collection_moves_once_and_keeps_existing_edition(world):
+    pack = world.old / "Classic collection"
+    pack.mkdir()
+    names = ["1964-04 - First film (原題) - Director.mkv", "1964-12 - Second film.mkv"]
+    for i, name in enumerate(names):
+        (pack / name).write_bytes(bytes([i]) * 20)
+    subtitle = Path(names[0]).with_suffix(".fr.srt")
+    (pack / subtitle).write_bytes(b"sub")
+    existing = world.films / "First film (1964)"
+    existing.mkdir()
+    keep = existing / (existing.name + ".mkv")
+    keep.write_bytes(b"prior edition")
+    key = "a" * 40
+    files = {f"{pack.name}/{p.name}": p.stat().st_size for p in pack.iterdir()}
+    world.client.torrents[key] = Torrent(
+        key, pack.name, world.old, state="uploading", progress=1, files=files
+    )
+    world.organise()
+    world.board.set_auto(str(world.old), True)
+    world.queue.reconcile()
+    [task] = world.tasks.snapshot()
+    assert task["state"] == "done", task["items"][0]["reason"]
+    after = world.client.torrents[key]
+    assert after.save_path == world.films
+    assert set(after.files) == {
+        "First film (1964)/First film (1964) - Edition Classic collection.mkv",
+        "First film (1964)/First film (1964) - Edition Classic collection.fr.srt",
+        "Second film (1964)/Second film (1964).mkv",
+    }
+    assert keep.read_bytes() == b"prior edition"
+    assert sum(c[0] == "set_location" for c in world.client.calls) == 1
+    assert not pack.exists()
+    world.board.scan([str(world.films)])
+    world.queue.reconcile()
+    assert len(world.tasks.snapshot()) == 1
+
+
+def test_collection_refuses_an_occupied_alternate_before_moving(world):
+    top = world.old / "Double feature"
+    top.mkdir()
+    for name in ("Alien.1979.1080p.mkv", "Solaris.1972.1080p.mkv"):
+        (top / name).write_bytes(b"movie")
+    taken = world.films / "Alien (1979)"
+    taken.mkdir()
+    for name in ("Alien (1979).mkv", "Alien (1979) - Edition Double feature.mkv"):
+        (taken / name).write_bytes(b"existing edition")
+    item = Item(str(top), top.name, "film", 10)
+    plan = world.board.plan_item(item, str(world.films))
+    assert "occupied" in plan["error"]
+    assert len(list(top.iterdir())) == 2
+    assert {p.read_bytes() for p in taken.iterdir()} == {b"existing edition"}
+
+
+def test_unreadable_movie_uses_complete_registered_release_in_discovery_and_restart(world):
+    video = world.old / "31.mkv"
+    video.write_bytes(b"movie")
+    key = "a" * 40
+    world.client.torrents[key] = Torrent(
+        key, video.name, world.old, {video.name: 5}, state="uploading"
+    )
+    world.board.release_media = lambda client, digest: (
+        {"kind": "movie", "title": "31", "year": 2016} if (client, digest) == ("c", key) else {}
+    )
+    world.organise()
+    assert world.board._find(str(video)).recognised
+    world.board._scans.clear()
+    plan = world.board.plan({"from": str(video), "to": str(world.films), "prov": str(world.old)})
+    assert plan["new_top"] == str(world.old / "31 (2016)")
+    world.client.torrents[key] = replace(world.client.torrents[key], files={video.name: 7})
+    assert world.board.plan({"from": str(video), "to": str(world.films)})["error"]
+
+
+def test_catalogued_tv_disc_set_preserves_disc_names_and_ignores_software(world):
+    pack = world.old / "Intégrale DVD"
+    pack.mkdir()
+    files = {}
+    for n in range(1, 5):
+        path = pack / f"DISC{n}_TV.iso"
+        path.write_bytes(bytes([n]))
+        files[str(path.relative_to(world.old))] = 1
+    key = "b" * 40
+    world.client.torrents[key] = Torrent(key, pack.name, world.old, files, state="uploading")
+    installer = world.old / "Setup.iso"
+    installer.write_bytes(b"disk")
+    world.client.torrents["c" * 40] = Torrent(
+        "c" * 40, installer.name, world.old, {installer.name: 4}
+    )
+    world.board.release_media = lambda client, digest: (
+        {"kind": "tv", "title": "Une série", "year": 1974} if digest == key else {}
+    )
+    world.board.download_folders = lambda: [world.old]
+    world.organise()
+    world.queue.reconcile()
+    t = world.client.torrents[key]
+    assert t.save_path == world.series
+    assert {str(Path("Une série (1974)") / Path(p).name) for p in files} == t.files.keys()
+    assert installer.is_file()
+    world.board.scan()
+    assert not any(
+        i.path == str(world.series / "Une série (1974)")
+        for i in world.board.todo(str(world.series))
+    )
+
+
+@pytest.mark.parametrize(("marker", "label"), [("SPECiAL", "Special"), ("CGI", "CGI")])
+def test_auto_files_both_episode_cuts_in_existing_series(world, marker, label):
+    root = world.old / "Example (2005)"
+    root.mkdir()
+    existing = world.series / root.name
+    sibling = existing / "Saison 03" / "Example S03E14.mkv"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_bytes(b"earlier registration")
+    key = "a" * 40
+    names = {}
+    for suffix in ("", "." + marker):
+        release = f"Example.2005.S07E05{suffix}.MULTi"
+        for ext in (".mkv", ".fr.srt"):
+            file = root / (release + ext)
+            file.write_bytes(file.name.encode())
+            names[str(file.relative_to(world.old))] = file.stat().st_size
+    world.client.torrents[key] = Torrent(key, root.name, world.old, names, state="uploading")
+    world.board.download_folders = lambda: [world.old]
+    world.organise()
+    world.queue.reconcile()
+    torrent = world.client.torrents[key]
+    assert torrent.save_path == existing
+    for suffix, expected_suffix in (("", ""), ("." + marker, " - " + label)):
+        for ext in (".mkv", ".fr.srt"):
+            final = f"Saison 07/Example S07E05{expected_suffix}{ext}"
+            assert final in torrent.files
+            assert (existing / final).read_text() == f"Example.2005.S07E05{suffix}.MULTi{ext}"
+    assert sibling.read_bytes() == b"earlier registration"
+    assert not root.exists()
+    assert not (existing / root.name).exists()
+    world.board.scan()
+    assert not any(i.path == str(existing) for i in world.board.todo(str(world.series)))
+    operation = next(
+        entry["operation"]
+        for task in world.tasks.snapshot()
+        for entry in task["items"]
+        if entry["from"] == str(root)
+    )
+    world.tasks.undo_operation(operation, "owner")
+    assert world.client.torrents[key].files == names
+    assert world.client.torrents[key].save_path == world.old
+    assert sibling.read_bytes() == b"earlier registration"
+
+
+def test_repacked_episode_and_original_get_distinct_stable_names(world):
+    top = world.old / "Example.S22"
+    top.mkdir()
+    files = {}
+    for n, suffix in enumerate(("", ".REPACK")):
+        path = top / f"Example.S22E09{suffix}.1080p.mkv"
+        path.write_bytes(bytes([n]))
+        files[str(path.relative_to(world.old))] = 1
+    key = "d" * 40
+    world.client.torrents[key] = Torrent(key, top.name, world.old, files, state="uploading")
+    world.board.download_folders = lambda: [world.old]
+    world.organise()
+    world.queue.reconcile()
+    t = world.client.torrents[key]
+    for n, suffix in enumerate(("", " - REPACK")):
+        target = f"Example/Saison 22/Example S22E09{suffix}.mkv"
+        assert target in t.files
+        assert (world.series / target).read_bytes() == bytes([n])
+    world.board.scan()
+    assert not any(
+        i.path == str(world.series / "Example") for i in world.board.todo(str(world.series))
+    )
+
+
+def test_auto_accepts_disc_images_only_with_video_release_metadata(world):
+    queued = []
+    worker = AutoTidy(
+        world.data,
+        lambda label, actor, rows: queued.extend(rows),
+        release_media=lambda client, key: (
+            {"kind": "movie", "title": "Feature", "year": 2000} if key == "a" * 40 else {}
+        ),
+    )
+    try:
+        for key in ("a" * 40, "b" * 40):
+            t = Torrent(key, "Disc.iso", world.old, {"Disc.iso": 10}, progress=0.1)
+            worker.tick("c", [t], [world.old])
+            worker.tick("c", [replace(t, progress=1, state="uploading")], [world.old])
+        assert len(queued) == 1
+        assert queued[0]["pack_members"] == [("c", "a" * 40)]
+    finally:
+        worker.close()
+
+
+def test_stale_index_title_cannot_reverse_a_verified_film_name(world):
+    top = world.films / "Stereo (1969)"
+    top.mkdir()
+    video = top / (top.name + ".mkv")
+    video.write_bytes(b"movie")
+    body = {
+        "kind": "video",
+        "identity_source": "filename",
+        "year": "1969",
+        "title": "Stereo (Cronenberg, 1969) VOST HDLight 1080p h264 AAC",
+        "release": "Stereo (Cronenberg, 1969) VOST HDLight 1080p h264 AAC.mkv",
+    }
+    world.media.db.execute(
+        "INSERT INTO media_items VALUES ('stereo','c',?,?)", (str(video), json.dumps(body))
+    )
+    world.organise()
+    item = world.board._find(str(top))
+    assert item.title == "Stereo"
+    assert world.board.plan_item(item, str(world.films))["renames"] == []

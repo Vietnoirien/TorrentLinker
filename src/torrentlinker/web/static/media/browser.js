@@ -60,25 +60,44 @@ async function loadMedia(append = false) {
   const queryKey=JSON.stringify({client:mediaClient(),grid:media.gridMode,...query,offset:0});
   const keepCount=!append&&media.queryKey===queryKey?media.rows.length:0;
   const home = !append && mediaHomeActive();
+  const opening = !append && !media.gridMode && media.kind === "video" && ["recent", "films", "series", "anime", "adult"].includes(media.view)
+    && media.queryKey !== queryKey && !query.q && !["genre", "year", "language", "availability"].some(key => query[key]);
+  let localShelves;
+  const completeShelves = ["series", "anime"].includes(media.view);
+  if (opening) {
+    const openingRows = await api(`media/home?${mediaQuery({scope: mediaHomeScope(), include: "opening", limit: completeShelves ? 20 : 12})}`).catch(() => null);
+    if (version !== media.request) return;
+    if (completeShelves && openingRows) localShelves = openingRows;
+    if (openingRows?.rows.length) {
+      media.queryKey = undefined;
+      media.rows = openingRows.rows[0].rows;
+      media.continueRows = [];
+      media.homeRows = openingRows.rows;
+      media.next = null;
+      $("media-more").hidden = true;
+      for (const shelf of openingRows.rows) for (const row of shelf.rows) mediaItems.set(row.id, row);
+      mediaRender(true);
+    }
+  }
   const firstPage = api(`media?${mediaQuery(query)}`);
-  if (home && !media.queryKey) {
-    // The first shelf is usable while the server builds genre shelves for the whole library.
+  if (home && !opening && media.queryKey !== queryKey) {
     const first = await firstPage;
     if (version !== media.request) return;
     if (first.rows.length) {
       media.rows = first.rows;
+      media.continueRows = [];
       for (const row of first.rows) mediaItems.set(row.id, row);
       const {view, adult, anime} = query;
       media.homeRows = [{key: "recent", title: "", total: first.total, rows: first.rows.slice(0, 20), filters: {view, adult, anime}}];
-      mediaRender();
+      mediaRender(true);
     }
   }
   const [result, continuing, rows] = await Promise.all([
     firstPage,
-    media.kind === "video" ? api(`media?${mediaQuery({...query, view: "continue", offset: 0, limit: 8})}`) : Promise.resolve({rows: []}),
+    media.kind === "video" ? api(`media?${mediaQuery({...query, view: "continue", resume_shelf: true, offset: 0, limit: 8})}`) : Promise.resolve({rows: []}),
     // Only the library's own shelves are waited for. What c411 has takes about as long as
     // all of them together, so it is asked for after and appended when it lands.
-    home ? api(`media/home?${mediaQuery({scope: mediaHomeScope(), include: "library"})}`) : Promise.resolve({rows: []}),
+    home ? localShelves ?? api(`media/home?${mediaQuery({scope: mediaHomeScope(), include: "library"})}`) : {rows: []},
   ]);
   if (version !== media.request) return;
   while(result.has_more&&result.rows.length<keepCount){
@@ -91,7 +110,7 @@ async function loadMedia(append = false) {
   media.continueRows = continuing.rows;
   if (!append) {
     media.homeRows = rows.rows.filter(row => row.key !== "continue");
-    if (home) mediaTrackerShelves(version);
+    if (home && !adult) mediaTrackerShelves(version);
   }
   for (const row of [...result.rows, ...continuing.rows, ...media.homeRows.flatMap(r => r.rows)]) mediaItems.set(row.id, row);
   media.rows = append ? [...media.rows, ...result.rows] : result.rows;
@@ -208,7 +227,7 @@ function mediaFeatureSlot(parent, className) {
   if (!slot.parentNode) parent.append(slot);
   return slot;
 }
-function mediaRenderFeature() {
+function mediaRenderFeature(opening = false) {
   const root = $("media-feature");
   const candidates = [...media.rows, ...media.continueRows, ...media.homeRows.flatMap(r => r.rows)];
   const row = candidates.find(item => item.id === media.featureId) || candidates.find(item => item.available !== false && item.artwork_url) || candidates.find(item => item.available !== false) || candidates[0];
@@ -231,13 +250,13 @@ function mediaRenderFeature() {
   const copy = mediaFeatureSlot(root, "media-feature-copy");
   const content = mediaFeatureSlot(copy, "media-feature-content");
   const description = mediaFeatureSlot(content, "media-feature-description");
-  const art = mediaArt(row, "media-feature-art"); root.prepend(art);
+  const art = mediaArt(row, "media-feature-art", opening ? "grid" : "hero"); root.prepend(art);
   // Horizon draws the featured artwork, blurred, behind the whole page.
   const backdrop = art.querySelector("img"), page = $("view-media");
   if (!backdrop) page.style.removeProperty("--horizon-art");
   else backdrop.addEventListener("load", () => { if (media.featureId === row.id) page.style.setProperty("--horizon-art", `url("${backdrop.src}")`); }, {once: true});
   // The poster sits left of the title and description, over the same artwork backdrop.
-  copy.classList.add("has-poster"); copy.prepend(mediaArt(row, "media-feature-poster"));
+  copy.classList.add("has-poster"); copy.prepend(mediaArt(row, "media-feature-poster", opening ? "grid" : "hero"));
   description.before(element("h2", row.title));
   const facts = [row.year, row.duration > 0 ? mediaTime(row.duration) : "", row.rating ? `★ ${row.rating}` : ""].filter(Boolean);
   const meta = element("p", facts.join(" · "), "media-feature-meta");
@@ -394,6 +413,10 @@ function mediaRenderHome() {
   const root = $("media-home-rows"), active = mediaHomeActive() && media.homeRows.length > 0;
   root.hidden = !active; document.querySelector(".media-library-layout").hidden = active;
   $("view-media").dataset.home = String(active);
+  const scroll = new Map([...root.querySelectorAll(".media-home-row")].map(section =>
+    [section.dataset.shelf, section.querySelector(".media-row-track").scrollLeft]));
+  const focus = root.contains(document.activeElement) ? document.activeElement.closest(".media-row-card") : null;
+  const focusedShelf = focus?.closest(".media-home-row")?.dataset.shelf;
   root.replaceChildren();
   if (!active) return;
   const horizon = media.layout === "horizon";
@@ -401,6 +424,7 @@ function mediaRenderHome() {
     const section = element("section", undefined, "media-home-row"), header = element("div", undefined, "media-home-row-header");
     const title = mediaRowTitle(row);
     section.setAttribute("aria-label", title);
+    section.dataset.shelf = mediaRowKey(row);
     const track = element("div", undefined, "media-row-track");
     const step = direction => track.scrollBy({left: direction * Math.max(180, track.clientWidth - 180), behavior: "smooth"});
     track.addEventListener("wheel", event => mediaRowWheel(track, event), {passive: false});
@@ -427,7 +451,9 @@ function mediaRenderHome() {
     for (const item of row.rows) track.append(mediaRowCard(item, row, track));
     if (!row.rows.length && row.state) track.append(...mediaRowPlaceholder(row));
     section.append(header, track); root.append(section);
-    if (horizon) requestAnimationFrame(() => track.querySelector('[aria-pressed="true"]')?.scrollIntoView({block: "nearest", inline: "center"}));
+    track.scrollLeft = scroll.get(section.dataset.shelf) || 0;
+    if (focus && focusedShelf === section.dataset.shelf) [...track.children].find(card => card.dataset.id === focus.dataset.id)?.focus({preventScroll: true});
+    if (horizon && !track.scrollLeft) requestAnimationFrame(() => track.querySelector('[aria-pressed="true"]')?.scrollIntoView({block: "nearest", inline: "center"}));
   }
   if (media.view === "tracker") filmsLandingHead(root);
   // Rows can be drawn while the page is hidden; measure again whenever a row's size changes.
@@ -552,7 +578,7 @@ async function mediaSeeAll(filters) {
   await loadMedia();
   window.scrollTo({top: 0}); document.querySelector(".media-scroll").scrollTop = 0;
 }
-function mediaRender() {
+function mediaRender(opening = false) {
   if (typeof watchRender === "function") watchRender();
   $("view-media").dataset.kind = media.kind; $("view-media").dataset.layout = media.layout; $("view-media").dataset.horizon = mediaHorizonScreen(); mediaWatchLayout();
   $("media-layout-switch").value = media.layout; // the saved layout, also when the view loads
@@ -563,7 +589,9 @@ function mediaRender() {
   $("view-media").dataset.empty = String(media.rows.length === 0);
   for (const item of document.querySelectorAll("[data-media-view]")) { item.classList.toggle("active", item.dataset.mediaView === media.view); item.setAttribute("aria-current", item.dataset.mediaView === media.view ? "page" : "false"); }
   for (const item of document.querySelectorAll("[data-media-music-view]")) { item.classList.toggle("active", item.dataset.mediaMusicView === media.view); item.setAttribute("aria-current", item.dataset.mediaMusicView === media.view ? "page" : "false"); }
-  mediaRenderFeature(); mediaRenderContinue(); mediaRenderHome(); mediaRenderEpisodes(media.selected).catch(() => {});
+  mediaRenderFeature(opening); mediaRenderContinue(); mediaRenderHome();
+  if (!opening || !media.selected?.series) mediaRenderEpisodes(media.selected).catch(() => {});
+  else $("media-episodes").hidden = true;
   $("media-shelf-title").textContent = media.kind === "music" ? ({albums: say("Albums", "Albums"), artists: say("Artists", "Artistes"), tracks: say("Tracks", "Pistes")})[media.view] : ({recent: say("Recently added", "Récemment ajoutés"), continue: say("Continue watching", "Reprendre la lecture"), films: say("Films", "Films"), series: say("Series", "Séries"), anime: say("Anime", "Animés"), adult: "XXX"})[media.view] || say("Your videos", "Vos vidéos");
   $("media-shelf-count").textContent = say("From your Library Folders", "Dans vos dossiers de bibliothèque");
   if (media.gridMode && media.homeReturn?.tracker) {

@@ -128,6 +128,8 @@ def test_media_session_resume_and_playlists_persist_and_tokens_isolate_players(t
             browser.get("/api/media?client_id=default&view=continue").json()["rows"][0]["position"]
             == 12
         )
+        resume = browser.get("/api/media?client_id=default&view=continue&resume_shelf=true").json()
+        assert resume["rows"][0]["position"] == 12
         assert browser.get("/api/media/playlists?client_id=default").json() == [saved]
 
 
@@ -890,7 +892,7 @@ def test_organised_series_match_pack_size_and_catalogue_aliases_after_move(tmp_p
             ("Foreign Archive S02 (Another Language: Arc / Foreign Archive: Arc)", archive),
         )
         aliases = [episode(n, 1, 14) for n in ("Alternate Name Integral", "Another Language")]
-        db.execute("DELETE FROM media_options WHERE key='migration-catalogue-aliases-v1'")
+        db.execute("DELETE FROM media_options WHERE key GLOB 'migration-catalogue-aliases-*'")
         media._restore_catalogue_aliases()
 
     def read(path):
@@ -915,3 +917,40 @@ def test_organised_series_match_pack_size_and_catalogue_aliases_after_move(tmp_p
         db.execute("UPDATE media_items SET body=? WHERE path=?", (json.dumps(b), str(path)))
     media._resolve_series_folders("default")
     assert all("remote_artwork" not in read(path) for path in (first, second))
+
+
+def test_collection_move_and_existing_index_use_film_title_instead_of_month(tmp_path):
+    app, root = media_app(tmp_path)
+    media = app.state.agent_service.media
+    release = "1964-04 - First film (原題) - Director - VOSTFR.mkv"
+    old = root / "Collection" / release
+    new = root / "First film (1964)" / "First film (1964).mkv"
+    stale = dict(
+        kind="video",
+        title="04",
+        year="1964",
+        series="",
+        identity_source="filename",
+        release=release,
+    )
+    media.db.execute(
+        "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
+        ("prior", "default", str(old), str(root), 123, 123, 123, json.dumps(stale)),
+    )
+    assert media.follow(old, new) == 1
+
+    def title():
+        return media.db.execute(
+            "SELECT json_extract(body,'$.title') FROM media_items WHERE path=?", (str(new),)
+        ).fetchone()[0]
+
+    assert title() == "First film"
+    with media.db:
+        media.db.execute(
+            "UPDATE media_items SET body=? WHERE path=?", (json.dumps(stale), str(new))
+        )
+        media.db.execute(
+            "DELETE FROM media_options WHERE key='migration-dated-collection-films-v1'"
+        )
+    media._restore_collection_films()
+    assert title() == "First film"

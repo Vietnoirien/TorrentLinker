@@ -97,6 +97,12 @@ class VersionedStatic(StaticFiles):
 
     async def get_response(self, path: str, scope):  # type: ignore[no-untyped-def]
         response = await super().get_response(path, scope)
+        if (
+            path.endswith((".js", ".css"))
+            and Request(scope).query_params.get("v") == ASSETS_TOKEN
+            and response.status_code in {200, 304}
+        ):
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
         if not path.endswith((".html", ".htm")) or response.status_code != 200:
             return response
         full, _ = self.lookup_path(path)
@@ -476,12 +482,64 @@ def create_app(
                 except Exception:  # noqa: BLE001 - tried again a minute later
                     logger.warning("Auto could not run.", exc_info=True)
 
+        def recover_media_metadata() -> None:
+            from torrentlinker.library_registration import reconcile
+
+            if shutdown.wait(10):
+                return
+            media = agent_service.media
+            while not shutdown.is_set():
+                for profile in service.settings.client_profiles:
+                    if shutdown.is_set() or not profile.enabled:
+                        continue
+                    key = "migration-registered-media-v2:" + profile.id
+                    with media.lock:
+                        generation = media.db.execute(
+                            "SELECT body FROM media_options WHERE key=?",
+                            ("registered-media-move-generation",),
+                        ).fetchone()
+                        epoch = generation[0] if generation else "0"
+                        if media.db.execute(
+                            "SELECT 1 FROM media_options WHERE key=? AND body=?", (key, epoch)
+                        ).fetchone():
+                            continue
+                        if not media.db.execute(
+                            "SELECT 1 FROM media_items WHERE client=? LIMIT 1", (profile.id,)
+                        ).fetchone():
+                            continue
+                    try:
+                        setup = media.setup(profile.id)
+                        observed = (
+                            setup.client().torrents(with_files=False) if setup.configured else []
+                        )
+                        changed = reconcile(media, profile.id, setup, observed, shutdown)
+                        if not shutdown.is_set():
+                            with media.lock, media.db:
+                                media.db.execute(
+                                    "INSERT OR REPLACE INTO media_options VALUES (?, ?)",
+                                    (key, epoch),
+                                )
+                        logger.info(
+                            "Reconciled registered Media Center files for %s: %d updated.",
+                            profile.id,
+                            changed,
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Existing media metadata could not be reconciled for %s.",
+                            profile.id,
+                            exc_info=True,
+                        )
+                if shutdown.wait(300):
+                    return
+
         storage_workers = []
         if monitor_verifications:
             for target, name in (
                 (auto_tidy_loop, "auto-tidy"),
                 (trash_loop, "trash-purge"),
                 (replace_loop, "replacements"),
+                (recover_media_metadata, "media-registrations"),
             ):
                 worker = threading.Thread(target=target, name=name, daemon=True)
                 worker.start()
@@ -724,6 +782,12 @@ def create_app(
     from torrentlinker.path_follow import register_library, replace_library
     from torrentlinker.ranger import Board, RangerQueue
 
+    def release_media(client_id: str, key: str) -> dict:
+        return (
+            for_client(client_id).setup.store.catalogue_metadata([key]).get(key, {}).get("media")
+            or {}
+        )
+
     board = Board(
         file_storage,
         organisation,
@@ -736,8 +800,10 @@ def create_app(
         lambda client_id: service.settings.profile(client_id).reseed_link_root,
         lambda path, kind: register_library(service, path, kind),
         lambda old, new: replace_library(service, accounts, old, new),
+        release_media=release_media,
     )
     ranger = RangerQueue(directory, board, lambda: app.state.file_tasks)
+    app.state.file_tasks.shutdown_requested = shutdown.is_set
     app.state.file_tasks.planner = ranger.planner
 
     def read_clients(ids: list[str]) -> None:
@@ -745,7 +811,7 @@ def create_app(
             read_again(client_id)
 
     app.state.file_tasks.refresh = read_clients
-    auto_tidy = AutoTidy(directory, lambda label, actor, rows: ranger.enqueue(label, actor, rows))
+    auto_tidy = AutoTidy(directory, ranger.enqueue, release_media=release_media)
     organisation_routes(app, file_storage, board, ranger)
     ranger.resume()
     replacements.on_complete = replaced
@@ -1757,6 +1823,7 @@ def create_app(
         return {
             "version": app_version,
             "release": {"tag": release.tag, "url": release.url} if release else None,
+            "setup": setup(),
             "actor": {
                 "owner": True,
                 "viewer": False,

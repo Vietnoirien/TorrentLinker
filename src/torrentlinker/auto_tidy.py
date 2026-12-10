@@ -26,9 +26,15 @@ ACTOR = "Rangement automatique"
 
 
 class AutoTidy:
-    def __init__(self, directory: Path, enqueue: Callable[[str, str, list[dict[str, Any]]], Any]):
+    def __init__(
+        self,
+        directory: Path,
+        enqueue: Callable[[str, str, list[dict[str, Any]]], Any],
+        release_media: Callable[[str, str], dict] = lambda client, key: {},
+    ):
         """`enqueue(label, actor, rows)` queues a batch of {top, prov, kind, title}."""
         self.enqueue = enqueue
+        self.release_media = release_media
         self._lock = threading.RLock()
         self._db = sqlite3.connect(directory / "auto-tidy.sqlite", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -100,9 +106,19 @@ class AutoTidy:
         tops = sorted({Path(name).parts[0] for name in torrent.files})
         videos = sorted(n for n in torrent.files if Path(n).suffix.lower() in VIDEO)
         state, detail = "skipped", "No video in this torrent."
+        kind = ""
         if videos:
             kind = "series" if guessit(videos[0]).get("type") == "episode" else "film"
-            rows = [{"top": str(save / t), "prov": str(root), "kind": kind} for t in tops]
+        elif torrent.files and all(Path(name).suffix.lower() == ".iso" for name in torrent.files):
+            media = self.release_media(client_id, torrent.hash.lower())
+            if media.get("title") and media.get("year"):
+                kind = {"tv": "series", "movie": "film"}.get(media.get("kind", ""), "")
+        if kind:
+            rows: list[dict[str, Any]] = [
+                {"top": str(save / t), "prov": str(root), "kind": kind} for t in tops
+            ]
+            if len(tops) == 1:
+                rows[0]["pack_members"] = [(client_id, torrent.hash.lower())]
             try:
                 self.enqueue(f"Ranger {torrent.name}", ACTOR, rows)
                 state, detail = "queued", str(root)

@@ -302,6 +302,7 @@ def media_routes(app, agent, assistant):
         anime: bool | None = None,
         oav: bool | None = None,
         indexed: bool = False,
+        resume_shelf: bool = False,
     ):
         client_id = target(request, client_id)
         result = media.listing(
@@ -321,6 +322,7 @@ def media_routes(app, agent, assistant):
             anime=anime,
             oav=oav,
             indexed=indexed,
+            resume_shelf=resume_shelf,
             actor=actor(request),
         )
         if edits_ratings(request) and kind != "music" and offset == 0 and view != "continue":
@@ -328,7 +330,7 @@ def media_routes(app, agent, assistant):
             result = {
                 **result,
                 "edit_ratings": True,
-                "unrated": len(media.unrated(client(client_id))),
+                "unrated": media.unrated_count(client_id),
             }
         return result
 
@@ -339,9 +341,10 @@ def media_routes(app, agent, assistant):
         client_id: str = "",
         limit: int = Query(20, ge=1, le=50),
         scope: str = Query("home", pattern="^(home|films|series|anime|adult)$"),
-        include: str = Query("all", pattern="^(all|library|tracker)$"),
+        include: str = Query("all", pattern="^(all|library|tracker|opening)$"),
     ):
-        start_films_index(agent, target(request, client_id))
+        if include in {"all", "tracker"} and scope in {"home", "films"}:
+            start_films_index(agent, target(request, client_id))
         return media.home_rows(
             target(request, client_id),
             kind="video",

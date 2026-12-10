@@ -118,6 +118,7 @@ class Tasks:
         self.link_root_of = link_root_of  # a client id -> its Link Folder ("" when none)
         self.planner, self.refresh = planner, refresh
         self.followed = followed  # settings and grants keyed by a path follow a moved folder
+        self.shutdown_requested: Callable[[], bool] = lambda: False
         self._workers: set[threading.Thread] = set()
         self.tasks: dict[str, dict[str, Any]] = {}
         self._cancel: dict[str, threading.Event] = {}
@@ -215,6 +216,14 @@ class Tasks:
             operation = None
             try:
                 with self.storage.mutations:
+                    # Ranger persists each queued item before submitting its worker. On shutdown
+                    # finish the current mutation and leave the rest for RangerQueue.resume().
+                    if (
+                        task["kind"] == "ranger"
+                        and item["meta"].get("job")
+                        and self.shutdown_requested()
+                    ):
+                        return
                     if stop.is_set():
                         raise InterruptedError("cancelled")
                     task["state"] = item["state"] = "running"
@@ -312,6 +321,9 @@ class Tasks:
         if self.planner is None:
             raise StorageError("Nothing plans the ranging.")
         plan = self.planner({**item["meta"], "from": item["from"], "to": item["to"]})
+        if plan.get("skip"):
+            item.update(state="skipped", reason=plan["skip"])
+            return
         item["meta"]["plan"] = plan
         if plan.get("error"):
             raise StorageError(plan["error"])
@@ -324,7 +336,11 @@ class Tasks:
             return self._duplicate(task, item, plan, cancelled, allowed)
         destination, new_top = Path(plan["dest"]), Path(plan["new_top"])
         landed = destination / new_top.name
-        if plan.get("merge") or not same_device(Path(item["from"]).parent, destination):
+        if (
+            plan.get("move_first")
+            or plan.get("merge")
+            or not same_device(Path(item["from"]).parent, destination)
+        ):
             return self._ranger_across(task, item, plan, cancelled, allowed)
         journal = ranger_undo.RangerSteps(self, item, plan.get("resumed"))
         steps = [
@@ -439,7 +455,9 @@ class Tasks:
         journal = ranger_undo.RangerSteps(self, item, plan.get("resumed"))
         top, destination = Path(item["from"]), Path(plan["dest"])
         base, landed = top.parent, destination / Path(plan["new_top"]).name
-        moved = destination / top.name
+        save_root = landed if plan.get("nested_merge") else destination
+        moved = save_root / top.name
+        owner = plan.get("collection_owner")
         loose = [
             Path(r["from"]) for r in plan["renames"]
             if Path(r["from"]) != top and not Path(r["from"]).is_relative_to(top)
@@ -457,7 +475,9 @@ class Tasks:
                 shutil.rmtree(moved)
             if os.path.lexists(moved) and moved != landed:
                 raise StorageError(f"« {top.name} » existe déjà dans {destination.name}.")
-            part = _Mirror(item, {"from": str(top), "to": str(destination), "state": "running"})
+            part = _Mirror(item, {"from": str(top), "to": str(save_root), "state": "running"})
+            if owner:
+                part["collection_owner"] = owner
             journal.run(move, part, cancelled, allowed)
             if part["state"] == "skipped":
                 raise StorageError(f"« {top.name} » existe déjà dans {destination.name}.")
@@ -472,23 +492,51 @@ class Tasks:
         done: list[tuple[Path, Path]] = []
         try:
             for step in plan["renames"]:
-                old = destination / Path(step["from"]).relative_to(base)
+                old = save_root / Path(step["from"]).relative_to(base)
                 new = destination / Path(step["to"]).relative_to(base)
                 if cancelled():
                     raise InterruptedError("cancelled")
                 if not os.path.lexists(old) and os.path.lexists(new):
                     continue  # renamed before a stop
                 renamed = {"from": str(old), "to": str(new), "state": "running", "note": ""}
+                if owner:
+                    renamed["collection_owner"] = owner
                 journal.run(rename, renamed, cancelled, allowed)
                 if renamed["state"] == "skipped":
                     raise StorageError(f"« {new.relative_to(destination)} » existe déjà.")
                 done.append((old, new))
+            if owner:
+                client_id, key = owner
+                client = self.client_of(client_id)
+                current = client.torrent(key, with_files=True) if client else None
+                names = {
+                    Path(r["from"]).relative_to(base).as_posix(): Path(r["to"])
+                    .relative_to(base / landed.name if plan.get("nested_merge") else base)
+                    .as_posix()
+                    for r in plan["renames"]
+                }
+                expected = {names.get(n, n): size for n, size in plan["collection_files"].items()}
+                if (
+                    current is None
+                    or current.progress != 1
+                    or current.save_path != save_root
+                    or current.files != expected
+                    or any(
+                        not (save_root / n).is_file() or (save_root / n).stat().st_size != size
+                        for n, size in expected.items()
+                    )
+                ):
+                    raise StorageError(
+                        "The client did not confirm every file in the organised film collection."
+                    )
         except BaseException:
             # The item stays in the library under its old names: nothing is lost or half named.
             for old, new in reversed(done):
                 back = {"from": str(new), "to": str(old), "state": "running", "note": ""}
                 try:
-                    self._item(rename, back, cancelled, allowed)
+                    if owner:
+                        back["collection_owner"] = owner
+                    self._item(rename, back, lambda: False, allowed)
                 except Exception:  # noqa: BLE001 - put every other name back too
                     logger.warning("Could not put %s back.", old, exc_info=True)
             raise
@@ -561,7 +609,36 @@ class Tasks:
                 logger.warning("Could not follow %s to %s.", source, final, exc_info=True)
 
     def _transfer_files(self, kind: str, source: Path, target: Path, item, cancelled) -> None:
-        if kind != "copy" and (seeds := self.seeds(source)):
+        seeds = self.seeds(source) if kind != "copy" else []
+        if owner := item.get("collection_owner"):
+            # Once a pack spans multiple folders a client's transient content_path can
+            # name only one of them. Never fall back to a filesystem rename of seeded data.
+            client_id, key = owner
+            client = self.client_of(client_id)
+            current = client.torrent(key, with_files=True) if client else None
+            if current is None or not source.is_relative_to(current.save_path):
+                raise StorageError("The film collection registration changed.")
+            if (
+                source.is_file()
+                and current.files.get(source.relative_to(current.save_path).as_posix())
+                != source.stat().st_size
+            ):
+                raise StorageError(f"The torrent no longer owns {source}.")
+            if not any((info["client_id"], info["hash"]) == (client_id, key) for _, info in seeds):
+                seeds = [
+                    *seeds,
+                    (
+                        source,
+                        {
+                            "client_id": client_id,
+                            "client": client_id,
+                            "hash": key,
+                            "save_path": str(current.save_path),
+                            "name": current.name,
+                        },
+                    ),
+                ]
+        if seeds:
             return self._seeded(kind, source, target, seeds, item, cancelled)
         target.parent.mkdir(parents=True, exist_ok=True)
         same_disk = same_device(source, target.parent)

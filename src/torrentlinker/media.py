@@ -20,10 +20,10 @@ from xml.etree import ElementTree
 
 from guessit import guessit
 
-from torrentlinker import media_artwork, media_tracks
+from torrentlinker import media_artwork, media_shelves, media_tracks
 from torrentlinker.accounts import OWNER, OWNER_ACTOR, Actor, Permission
 from torrentlinker.domain import ContentKind
-from torrentlinker.film_names import VOLUME, volume_title
+from torrentlinker.film_names import FILM_PART, VOLUME, split_film_title, volume_title
 from torrentlinker.library_series import SeriesAliases, library_name, name_key
 from torrentlinker.tracker_films import TrackerFilms
 from torrentlinker.tracker_series import TrackerSeries
@@ -80,6 +80,37 @@ def anime_episode(path: Path) -> tuple[int, bool] | None:
 NUMBERED_EPISODES = re.compile(r"(?i)(?<![a-z0-9])S(\d{1,2})((?:E\d{1,3})+)(?:v\d+)?(?![a-z0-9])")
 
 
+def numbered_anime_pack(paths: list[Path]) -> dict[Path, tuple[int, int, str]]:
+    """Recognize a flat run of numbered episodes alongside a single named OAV."""
+    if len(paths) < 3 or len({p.parent for p in paths}) != 1:
+        return {}
+    declared = re.search(r"(?<!\w)(\d{1,3})\s*EP(?:S|ISODES)?(?!\w)", paths[0].parent.name, re.I)
+    numbered = r"(\d{1,3})(?:\.\s+|\s+[-–]\s+)(.+)"
+    if declared:
+        numbered = r"(\d{1,3})(?:\.\s+|\s+[-–]\s+|\s+)(.+)"
+    result = {}
+    regular = set()
+    specials = 0
+    for path in paths:
+        if path.suffix.lower() not in VIDEO:
+            return {}
+        if match := re.fullmatch(numbered, path.stem):
+            number = int(match[1])
+            regular.add(number)
+            result[path] = (1, number, match[2])
+        elif match := re.fullmatch(r"(?:OAV|OVA|OAD)\s*[-–]\s*(.+)", path.stem, re.I):
+            specials += 1
+            result[path] = (0, 1, match[1])
+        else:
+            return {}
+    count = len(paths) - specials
+    if declared and int(declared[1]) != count:
+        return {}
+    if specials > 1 or (not declared and specials != 1) or regular != set(range(1, count + 1)):
+        return {}
+    return result
+
+
 def numbered_episodes(path: Path) -> tuple[int, list[int]] | None:
     match = NUMBERED_EPISODES.search(path.stem)
     if not match:
@@ -119,6 +150,8 @@ RELEASE_AUDIO_SUFFIX = re.compile(r"multi(?:[ ._-]+(?:ad|vff|vfq|vfi|vf2))*", re
 
 def film_title(guessed, path: Path) -> str:
     """`Star Wars Episode 4 – A New Hope` for a film the guesser split into parts."""
+    if numbered := split_film_title(path.name):
+        return numbered
     title = volume_title(guessed, path.name)
     number, subtitle = guessed.get("episode"), guessed.get("alternative_title")
     if title and isinstance(number, int):
@@ -146,7 +179,7 @@ SEASON_FOLDER = re.compile(r"(?:saison|season)\s*\d{1,3}|specials", re.I)
 def series_folder(path: Path) -> str:
     """The series an episode filed as "<Série (Année)>/Saison NN/…" belongs to: its folder's
     name, without its year or ids. Empty when it is not filed so."""
-    if not SEASON_FOLDER.fullmatch(path.parent.name):
+    if path.parent.name != "Ordre absolu" and not SEASON_FOLDER.fullmatch(path.parent.name):
         return ""
     name = re.sub(r"\s*\[(?:tmdbid|imdbid|tvdbid)-[^\]]*\]", "", path.parent.parent.name)
     return re.sub(r"\s*\(\d{4}\)\s*$", "", name).strip()
@@ -265,7 +298,15 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         import_media(self.db)
         self.index_items()
         self._restore_indexed_library_facts()
+        self._restore_collection_films()
+        self._restore_numbered_films()
         self._restore_catalogue_aliases()
+        key = "migration-flat-anime-v1"
+        with self.lock, self.db:
+            if not self.db.execute("SELECT 1 FROM media_options WHERE key=?", (key,)).fetchone():
+                for (client,) in self.db.execute("SELECT DISTINCT client FROM media_items"):
+                    self._group_numbered_packs(client)
+                self.db.execute("INSERT INTO media_options VALUES (?, 'true')", (key,))
 
     # What a listing narrows by, read out of each item's body so SQLite can index it. The
     # value is computed on read (VIRTUAL), so nothing is stored twice and no write path has
@@ -338,6 +379,12 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             self.db.execute(
                 "CREATE INDEX IF NOT EXISTS media_items_folder ON media_items(client, folder)"
             )
+
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS media_items_rating_groups "
+                "ON media_items(client,c_series,id) WHERE c_kind='video'"
+            )
+            media_shelves.index(self.db)
 
     def migrate_to_actors(self):
         """Give progress, playlists and sessions an actor (ADR-0022); old rows are the Owner's.
@@ -546,7 +593,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             raise UnfinishedMedia("This file is still downloading or awaiting Verification.")
         return path
 
-    def incomplete_paths(self, client_id):
+    def incomplete_paths(self, client_id, *, cached_only=False):
         """Which files belong to a torrent that is not finished, so a listing never offers
         one to play.
 
@@ -584,15 +631,18 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             # The refresh every fifteen seconds lists torrents without their files; an unfinished
             # one's list is asked once and kept while it downloads, so its save folder (often a
             # whole Library Folder) is not taken for it.
-            files = torrent.files or known.get(torrent.hash) or self._torrent_files(target, torrent)
+            files = torrent.files or known.get(torrent.hash)
+            if not files and not cached_only:
+                files = self._torrent_files(target, torrent)
             if files:
                 kept[torrent.hash] = files
                 paths.update((save_path / p).absolute() for p in files)
             else:
                 # An incomplete torrent without its file list cannot establish safe children.
                 paths.add(save_path.absolute())
-        self.unfinished_files[client_id] = kept
-        self.observations[client_id] = (observed, scope, paths)
+        if not cached_only:
+            self.unfinished_files[client_id] = kept
+            self.observations[client_id] = (observed, scope, paths)
         return paths
 
     @staticmethod
@@ -654,6 +704,12 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             followed += self._read_new(new)
         for client, titles in series_changes.items():
             self._resolve_series_folders(client, titles)
+        if followed:
+            with self.lock, self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO media_options VALUES (?,?)",
+                    ("registered-media-move-generation", str(time.time_ns())),
+                )
         return followed
 
     def _library_folder(self, client_id: str, path: Path) -> str | None:
@@ -686,9 +742,37 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         """Refresh filename-derived identity when Ranger files a video under a season."""
         if body.get("kind") != "video" or not (named := series_folder(path)):
             return
+        if path.parent.name == "Ordre absolu" and (number := anime_episode(path)):
+            body.update(series=named, series_from_folder=True, season=None, episode=number[0])
+            return
         if body.get("series_folder_alias") == named:
             named = body["series"]
         if body.get("series"):
+            if (
+                body.get("identity_source") == "filename"
+                and body["series"] != named
+                and self._plain(body["series"]) != self._plain(named)
+                and body.get("original_title")
+                and self._plain(body["original_title"]) != self._plain(named)
+                and re.match(r"^\d{1,2}\.\d{2,3}\s+[-–]", Path(body.get("release") or "").stem)
+            ):
+                # The old scanner used the dotted season number or episode title as a
+                # catalogue key. Only discard facts copied from that catalogue row.
+                with self.lock:
+                    facts = self.db.execute(
+                        "SELECT overview,poster FROM series_c411 WHERE original_title=? "
+                        "AND overview=? AND poster=? LIMIT 1",
+                        (
+                            body["original_title"],
+                            body.get("description"),
+                            body.get("remote_artwork"),
+                        ),
+                    ).fetchone()
+                if facts:
+                    for key in ("description", "remote_artwork", "genre", "original_title"):
+                        body.pop(key, None)
+                    if not body.get("embedded_artwork"):
+                        body.pop("artwork", None)
             body["series"], body["series_from_folder"] = named, True
         numbers = numbered_episodes(path)
         if not numbers or body.get("identity_source") != "filename":
@@ -729,8 +813,102 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         (json.dumps(body), row["client"], row["id"]),
                     )
 
+    def _restore_collection_films(self):
+        """Repair older folder moves whose filename-derived title still names a release month."""
+        key = "migration-dated-collection-films-v1"
+        with self.lock, self.db:
+            if not self.db.execute(
+                "INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,)
+            ).rowcount:
+                return
+            rows = self.db.execute(
+                "SELECT client,id,path,size,body FROM media_items WHERE c_kind='video' "
+                "AND coalesce(c_series,'')='' "
+                "AND json_extract(body,'$.identity_source')='filename' "
+                "AND json_extract(body,'$.release') GLOB '[12][0-9][0-9][0-9]*'"
+            ).fetchall()
+            from torrentlinker.ranger_collections import filed_identity
+
+            for row in rows:
+                body = json.loads(row["body"])
+                path = Path(row["path"])
+                if filed_identity(path, body["release"]):
+                    self._fill_indexed_library_facts(body, path, row["size"])
+                    self.db.execute(
+                        "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                        (json.dumps(body), row["client"], row["id"]),
+                    )
+
+    def _restore_numbered_films(self):
+        key = "migration-library-numbered-film-parts-v1"
+        with self.lock, self.db:
+            if not self.db.execute(
+                "INSERT OR IGNORE INTO media_options VALUES (?, 'true')", (key,)
+            ).rowcount:
+                return
+            rows = self.db.execute(
+                "SELECT client,id,body FROM media_items WHERE c_kind='video' "
+                "AND coalesce(c_series,'')='' AND json_extract(body,'$.release') LIKE '%part%' "
+                "AND json_extract(body,'$.identity_source') IN ('filename','film index')"
+            ).fetchall()
+            for row in rows:
+                body = json.loads(row["body"])
+                title = split_film_title(body.get("release") or "")
+                if title:
+                    before = body.copy()
+                    self._match_film_part(body, title)
+                    if before != body:
+                        self.db.execute(
+                            "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                            (json.dumps(body), row["client"], row["id"]),
+                        )
+
+    def _group_numbered_packs(self, client):
+        """Use original release names retained by the index, including after a Ranger move."""
+        with self.lock, self.db:
+            rows = self.db.execute(
+                "SELECT id,path,json_extract(body,'$.release') AS release FROM media_items"
+                " WHERE client=? AND c_kind='video'",
+                (client,),
+            ).fetchall()
+            groups = {}
+            for row in rows:
+                path = Path(row["path"])
+                groups.setdefault(path.parent, []).append(
+                    (row, path.with_name(Path(row["release"] or path.name).name or path.name))
+                )
+            for folder, entries in groups.items():
+                numbers = numbered_anime_pack([original for _, original in entries])
+                if not numbers:
+                    continue
+                for row, original in entries:
+                    body = json.loads(
+                        self.db.execute(
+                            "SELECT body FROM media_items WHERE client=? AND id=?",
+                            (client, row["id"]),
+                        ).fetchone()[0]
+                    )
+                    if body.get("series") or body.get("identity_source") != "filename":
+                        continue
+                    season, episode, title = numbers[original]
+                    body.update(
+                        series=folder.name,
+                        title=folder.name,
+                        season=season,
+                        episode=episode,
+                        episode_title=title,
+                        series_source="pack",
+                        anime=True,
+                        oav=season == 0,
+                    )
+                    self._fill_indexed_library_facts(body, Path(row["path"]))
+                    self.db.execute(
+                        "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                        (json.dumps(body), client, row["id"]),
+                    )
+
     def _restore_catalogue_aliases(self):
-        key = "migration-catalogue-aliases-v1"
+        key = "migration-catalogue-aliases-v2"
         with self.lock, self.db:
             if self.db.execute("SELECT 1 FROM media_options WHERE key=?", (key,)).fetchone():
                 return
@@ -770,12 +948,32 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 name = series_folder(path)
                 if name:
                     groups.setdefault((path.parent.parent, name), []).append(row)
+            folder_counts = {}
+            for folder, name in groups:
+                key = (folder.parent, name_key(name))
+                folder_counts[key] = folder_counts.get(key, 0) + 1
             for (folder, name), rows in groups.items():
                 missing = []
                 pack_size = 0
                 complete = True
+                dated = re.search(r" \((\d{4})\)(?:\s*\[[^]]+\])*\s*$", folder.name)
+                display_year = (
+                    dated[1] if dated and folder_counts[folder.parent, name_key(name)] > 1 else ""
+                )
                 for row in rows:
                     body = json.loads(row["body"])
+                    if (
+                        not body.get("registered_series_year")
+                        and body.get("series_display_year", "") != display_year
+                    ):
+                        if display_year:
+                            body["series_display_year"] = display_year
+                        else:
+                            body.pop("series_display_year", None)
+                        self.db.execute(
+                            "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                            (json.dumps(body), client, row["id"]),
+                        )
                     pack_size += row["size"]
                     if body.get("incomplete") or body.get("missing"):
                         complete = False
@@ -792,8 +990,19 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     self._library_aliases = SeriesAliases(self.db)
                     self._alias_generation = generation
                 year = re.search(r"\((\d{4})\)(?:\s*\[[^]]+\])*\s*$", folder.name)
+                edition_year = year[1] if year else ""
+                if not edition_year and complete and len(self._series_years(name)) > 1:
+                    # The Media index counts videos only. Registered pack totals include
+                    # the season notes/subtitles that travelled with them.
+                    total = self._series_pack_size(folder, rows)
+                    if total:
+                        try:
+                            store = self.setup(client).store
+                        except (KeyError, ValueError):
+                            store = None  # an old index can outlive its client profile
+                        edition_year = self._registered_pack_year(store, name, total)
                 facts = self._library_aliases.match(
-                    self.db, name, year[1] if year else "", pack_size if complete else 0
+                    self.db, name, edition_year, pack_size if complete else 0
                 )
                 if facts is None:
                     continue
@@ -806,10 +1015,54 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                             (json.dumps(body), client, identifier),
                         )
 
+    @staticmethod
+    def _series_pack_size(folder, rows):
+        """Only use a whole-folder size when every video matches the indexed inventory."""
+        from torrentlinker.organisation import SIDECARS
+
+        videos = {Path(r["path"]): r["size"] for r in rows}
+        if not videos or folder.is_symlink():
+            return 0
+        total = 0
+        try:
+            for path in folder.rglob("*"):
+                if path.is_symlink():
+                    return 0
+                if path.is_dir():
+                    continue
+                size = path.stat().st_size
+                if path in videos:
+                    if size != videos.pop(path):
+                        return 0
+                elif path.suffix.lower() not in SIDECARS | {".nfo", ".sfv"}:
+                    return 0
+                total += size
+        except OSError:
+            return 0
+        return 0 if videos else total
+
     def _fill_indexed_library_facts(self, body, path=None, size=0):
         """Fill gaps from the local tracker index as soon as a video enters the library."""
         from torrentlinker.media_tracker import film_key
+        from torrentlinker.ranger_collections import filed_identity
 
+        filed_film = (
+            path
+            and body.get("kind") == "video"
+            and not body.get("series")
+            and body.get("identity_source") == "filename"
+            and filed_identity(Path(path), body.get("release") or "")
+        )
+        if filed_film:
+            body["title"], body["year"] = filed_film
+
+        if (
+            body.get("kind") == "video"
+            and not body.get("series")
+            and body.get("identity_source") in {"filename", "film index"}
+            and (release_title := split_film_title(Path(body.get("release") or "").name))
+        ):
+            self._match_film_part(body, release_title)
         if body.get("kind") != "video" or (
             body.get("description")
             and body.get("genre")
@@ -849,7 +1102,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     )
                 facts = self._film_facts(keys) or self._film_alias_facts(title, str(year))
                 if facts:
-                    self._library_fill(body, facts)
+                    self._library_fill(body, {**facts, "title": ""} if filed_film else facts)
             elif size and body.get("identity_source") == "filename":
                 facts = self._undated_film_facts(title, size)
                 if facts:
@@ -870,6 +1123,12 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             year_match = re.search(r"\((\d{4})\)(?:\s*\[[^]]+\])*\s*$", path.parent.parent.name)
             if year_match:
                 rows = [r for r in rows if r["year"] == year_match[1]]
+        if not re.search(r"[^\W\d_]", title) or self._plain(title) in {"les", "the", "le", "la"}:
+            rows = [
+                r
+                for r in rows
+                if name_key(title) in {name_key(r["title"]), name_key(r["original_title"])}
+            ]
         if not rows and year_match:
             # Release folders and the French index can use different language variants
             # of the animated-series suffix. Require the complete title and premiere year.
@@ -928,6 +1187,54 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 # Preserve the episode title and the series folder's display name.
                 self._library_fill(body, {**dict(row), "title": ""})
                 break
+
+    def _match_film_part(self, body, release_title):
+        """A release's explicit part beats a conflicting release year or cached film."""
+        original = body.get("original_title") or body.get("title") or ""
+        part = FILM_PART.search(original)
+        wanted = FILM_PART.search(release_title)
+        if not wanted:
+            return
+        exact = release_title
+        if part:
+            if self._plain(original[: part.start()]) != self._plain(
+                release_title[: wanted.start()]
+            ):
+                return
+            exact = original[: part.start(1)] + wanted[1] + original[part.end(1) :]
+            if part[1] == wanted[1] and body.get("description"):
+                return
+        from torrentlinker.media_tracker import film_key
+
+        prefix = film_key(release_title, "")[:-3]
+        with self.lock:
+            rows = [
+                r
+                for r in self.db.execute(
+                    "SELECT * FROM film_c411 WHERE tkey >= ? AND tkey < ?",
+                    (prefix, prefix + "\uffff"),
+                )
+                if name_key(release_title) in {name_key(r["title"]), name_key(r["original_title"])}
+            ] + [
+                r
+                for table in ("film_c411", "film_meta")
+                for r in self.db.execute(
+                    f"SELECT * FROM {table} WHERE original_title=? COLLATE NOCASE "
+                    "OR title=? COLLATE NOCASE",
+                    (exact, exact),
+                )
+            ]
+        conflicts = part and part[1] != wanted[1]
+        if conflicts and body.get("identity_source") == "film index":
+            for field in ("description", "genre", "original_title", "remote_artwork", "tmdb_id"):
+                body.pop(field, None)
+            if not body.get("embedded_artwork"):
+                body.pop("artwork", None)
+            body.update(title=release_title, identity_source="filename")
+        if len({(self._plain(r["original_title"] or r["title"]), r["year"]) for r in rows}) == 1:
+            facts = dict(max(rows, key=lambda r: (bool(r["overview"]), bool(r["poster"]))))
+            body.update(title=facts["title"], year=facts["year"])
+            self._library_fill(body, facts)
 
     def _read_new(self, new: Path) -> int:
         """Read the videos at `new` alone, for each client whose Library Folders hold it."""
@@ -1115,7 +1422,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                             if (
                                 body.get("kind") == "video"
                                 and bool(body.get("series")) != is_episode(path)
-                                and body.get("series_source") != "tags"
+                                and body.get("series_source") not in {"tags", "pack"}
                             ):
                                 # Classified as a series by the older filename rule: read again.
                                 body = self.inspect(path, extension, client_id, base)
@@ -1217,6 +1524,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 "INSERT OR REPLACE INTO media_options VALUES (?,?)",
                 ("errors:" + client_id, json.dumps(errors)),
             )
+        self._group_numbered_packs(client_id)
         details = self.enrich(client_id, setup, stop, progress, target.observed)
         if stop.is_set():
             return {"cancelled": True}
@@ -1228,6 +1536,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             self.series_followed(client_id)
         self.library_facts(client_id)
         self._resolve_series_folders(client_id)
+        from torrentlinker.library_registration import reconcile
+
+        reconcile(self, client_id, setup, target.observed, stop)
         self.prefetch_posters(client_id, stop, progress)
         if stop.is_set():
             return {"cancelled": True}
@@ -1286,6 +1597,43 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
         value = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode()
         return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+    def _series_years(self, title):
+        from torrentlinker.media_tracker import film_key
+
+        prefix = film_key(title, "")[:-3]
+        with self.lock:
+            return {
+                r[0]
+                for r in self.db.execute(
+                    "SELECT DISTINCT year FROM series_c411 WHERE tkey >= ? AND tkey < ? "
+                    "AND year <> ''",
+                    (prefix, prefix + "\uffff"),
+                )
+            }
+
+    @staticmethod
+    def _registered_pack_year(store, title, size):
+        """Disambiguate a registered pack using same-size local listings with TV metadata."""
+        if not size or not hasattr(store, "catalogue_sized"):
+            return ""
+        candidates = store.catalogue_sized(size, limit=51)
+        if not candidates or len(candidates) > 50:
+            return ""
+        rows = store.catalogue_metadata([row.infohash for row in candidates])
+        years = set()
+        for row in rows.values():
+            record = row.get("media") or {}
+            if not record.get("title"):
+                continue
+            if record.get("kind") != "tv" or name_key(title) not in {
+                name_key(record["title"]),
+                name_key(record.get("originalTitle") or ""),
+            }:
+                return ""
+            if re.fullmatch(r"\d{4}", str(record.get("year") or "")):
+                years.add(str(record["year"]))
+        return years.pop() if len(years) == 1 else ""
 
     def _catalogue_release(self, setup, title, year, series):
         """The best seeded Catalogue release whose name guesses to the same title and year."""
@@ -1361,6 +1709,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 "SELECT id, path, body FROM media_items WHERE client=?", (client_id,)
             ).fetchall()
         downloads = self._release_hashes(setup, observed)
+        sizes = {t.hash.lower(): getattr(t, "size", 0) or sum(t.files.values()) for t in observed}
+        series_years = {}
+        registration_years = {}
         wanted: dict[tuple[str, str, bool], list[tuple[str, dict, str]]] = {}
         with self.lock:
             films = {}
@@ -1399,7 +1750,39 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             known = downloads.get(str(Path(row["path"]).absolute()))
             exact = known[0] if known and (known[1] or series) else ""
             if title or exact:
-                query = (title, "" if series else str(body.get("year") or ""), series)
+                year = str(body.get("year") or "")
+                if series:
+                    path = Path(row["path"])
+                    date = (
+                        re.search(r" \((\d{4})\)$", path.parent.parent.name)
+                        if series_folder(path)
+                        else None
+                    )
+                    year = date[1] if date else ""
+                    if not year:
+                        if title not in series_years:
+                            series_years[title] = self._series_years(title)
+                        if len(series_years[title]) > 1 and exact:
+                            key = (exact, title)
+                            if key not in registration_years:
+                                registration_years[key] = self._registered_pack_year(
+                                    setup.store, title, sizes.get(exact)
+                                )
+                            year = registration_years[key]
+                    if year and not body.get("description"):
+                        from torrentlinker.media_tracker import film_key
+
+                        with self.lock, self.db:
+                            facts = self.db.execute(
+                                "SELECT * FROM series_c411 WHERE tkey=? AND year=?",
+                                (film_key(title, year), year),
+                            ).fetchone()
+                            if facts and self._library_fill(body, {**dict(facts), "title": ""}):
+                                self.db.execute(
+                                    "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                                    (json.dumps(body), client_id, row["id"]),
+                                )
+                query = (title, year, series)
                 wanted.setdefault(query, []).append((row["id"], body, exact))
         status, failures, done = "complete", 0, 0
         for (title, year, series), items in wanted.items():
@@ -1421,6 +1804,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         "INSERT OR REPLACE INTO media_options VALUES (?,?)",
                         (match_key, json.dumps(match)),
                     )
+            if series and not year and len(series_years.get(title, ())) > 1:
+                match = {"hash": ""}  # An undated title cannot select among remakes.
             for identifier, body, exact in items:
                 release = exact or match["hash"]
                 if not release:
@@ -1465,6 +1850,13 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                             (details_key, json.dumps(details)),
                         )
                 if not details.get("title"):
+                    continue
+                if (
+                    series
+                    and year
+                    and str(details.get("year") or details.get("releaseDate") or "")[:4]
+                    not in {"", year}
+                ):
                     continue
                 self._apply_release_details(body, details, release)
                 with self.lock, self.db:
@@ -1553,6 +1945,11 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 )
             return str(value or "").strip()[:limit]
 
+        if not body.get("series") and (numbered := split_film_title(body.get("release") or "")):
+            requested = FILM_PART.search(numbered)
+            offered = FILM_PART.search(text("originalTitle") or text("title"))
+            if requested and offered and requested[1] != offered[1]:
+                return
         if wrong_kind(body, details):
             # The release links a film's record to a series' episode (or the reverse): an
             # uploader's mistake, never this item's facts. What it wrote before is undone.
@@ -1731,6 +2128,22 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             else:
                 guessed = guessit(path.name, {"type": "movie"})
                 body.update(title=film_title(guessed, path), year=str(guessed.get("year") or ""))
+            from torrentlinker.library_items import season_layout_episode, series_release_title
+
+            if (layout := season_layout_episode(path)) and re.match(
+                r"^\d{1,2}\.\d{2,3}\s+[-–]", path.stem
+            ):
+                series = series_release_title(path.parent.name)
+                if re.fullmatch(r"(?:saison|season|s)[ ._-]*\d{1,2}", path.parent.name, re.I):
+                    series = series_release_title(path.parent.parent.name)
+                body.update(
+                    series=re.sub(r" \(\d{4}\)$", "", series),
+                    series_source="pack",
+                    season=layout[0],
+                    episode=layout[1],
+                )
+            if path.parent.name == "Ordre absolu" and anime:
+                body.update(series=series_folder(path), series_from_folder=True)
             from torrentlinker.media_info import read_media
 
             facts = read_media(path)
@@ -1883,6 +2296,8 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             watched=bool(saved["watched"]) if saved else False,
             artwork_url=media_artwork.link(record["id"], record["client"], body),
         )
+        if public.get("series") and (year := body.get("series_display_year")):
+            public["series"] = f"{public['series']} ({year})"
         if not check:
             public.update(
                 available=not body.get("incomplete") and not body.get("missing"),
@@ -1937,6 +2352,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         oav=None,
         actor=OWNER_ACTOR,
         indexed=False,
+        resume_shelf=False,
         **unused,
     ):
         setup = self.setup(client_id)
@@ -1976,9 +2392,16 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             where.append("coalesce(c_series,'')=''")
         elif view == "series":
             where.append("coalesce(c_series,'')<>''")
+        if view == "continue" and resume_shelf:
+            # The resume strip has no filter menu and needs only this viewer’s started items.
+            where.append(
+                "id IN (SELECT item FROM media_progress WHERE client=? AND account=? "
+                "AND viewer=? AND position>0 AND NOT watched)"
+            )
+            args.extend((client_id, actor.account, actor.viewer))
         with self.lock:
             records = self.db.execute(
-                f"SELECT * FROM media_items WHERE {' AND '.join(where)} ORDER BY added DESC",
+                f"SELECT * FROM media_items WHERE {' AND '.join(where)} ORDER BY added DESC,id",
                 tuple(args),
             ).fetchall()
             error = self.db.execute(
@@ -2258,8 +2681,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 card["seasons"].append(row["season"])
             if not card.get("artwork_url") and row.get("artwork_url"):
                 card["artwork_url"] = row["artwork_url"]
-            if not card.get("description") and row.get("description"):
-                card["description"] = row["description"]
+            for field in ("description", "genre"):
+                if not card.get(field) and row.get(field):
+                    card[field] = row[field]
         order = {(row["series"], bool(row.get("oav"))): i for i, row in enumerate(rows)}
         return sorted(cards.values(), key=lambda card: order[card["series"], card["oav"]])
 
@@ -2301,6 +2725,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         ask for `library` first, show it, and ask for `tracker` after: the library appears
         without waiting on the tracker. `all` answers both, as one request.
         """
+        if include == "opening":
+            return media_shelves.opening(self, client_id, scope, actor, limit, genres)
+
         rows = []
 
         def add(key, title, **filters):

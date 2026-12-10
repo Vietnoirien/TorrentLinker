@@ -23,18 +23,24 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from torrentlinker.auto_tidy import ACTOR as AUTO_ACTOR
 from torrentlinker.disk_report import place, usage
 from torrentlinker.domain import ContentKind, LibraryFolder
 from torrentlinker.file_storage import TRASH_NAME, FileStorage, StorageError
 from torrentlinker.library_items import (
     Item,
     SeedIndex,
+    absolute_episodes,
     discover,
     episode_number,
     fixed_kind,
     is_main_video,
+    is_pack_extra,
     one,
+    pack_episode_numbers,
     part_number,
+    season_layout_episode,
+    series_release_title,
     video_height,
 )
 from torrentlinker.media import VIDEO
@@ -152,11 +158,13 @@ class Board:
         register_library: Callable[[Path, ContentKind], Any] = lambda path, kind: None,
         swap: Callable[[Path, list[Path]], Any] = lambda old, new: None,
         threaded: bool = True,
+        release_media: Callable[[str, str], dict] = lambda client, key: {},
     ) -> None:
         self.storage, self.organisation, self.media = storage, organisation, media
         self.library_folders, self.download_folders = library_folders, download_folders
         self.seeds, self.client_of, self.default_client = seeds, client_of, default_client
         self.link_root_of, self.register_library, self.swap = link_root_of, register_library, swap
+        self.release_media = release_media
         self.threaded = threaded
         self._scans: dict[str, dict[str, Any]] = {}
         self._bodies: dict[str, dict[str, Any]] = {}
@@ -382,7 +390,9 @@ class Board:
             str(f.path) == path and f.kind == ContentKind.SERIES
             for f in self.library_folders()
         )  # fmt: skip
-        items = discover(Path(path), bodies, board["titles"], series_folder=series)
+        items = discover(
+            Path(path), bodies, board["titles"], series_folder=series, require_folder=True
+        )
         # What the trash holds where it lay (a full disk) is no longer to be ranged.
         trashed = self.storage.trashed_in_place()
         items = [
@@ -392,7 +402,182 @@ class Board:
         index = SeedIndex(self.seeds())
         for item in items:
             item.torrents = index.under(item.path)
+            if not item.recognised:
+                self._catalogued_item(Path(item.path), item, item.torrents)
+        # Disc images are not playable video files. Only an exact registered movie
+        # or TV release can admit them to this board (never a game or installer).
+        root = Path(path)
+        visited = {Path(i.path).relative_to(root).parts[0] for i in items}
+        for registered in index.by_top:
+            top = Path(registered)
+            if not top.is_relative_to(root) or top == root:
+                continue
+            top = root / top.relative_to(root).parts[0]
+            if top.name in visited:
+                continue
+            visited.add(top.name)
+            if any(top == t or top.is_relative_to(t) for t in trashed):
+                continue
+            if top.suffix.lower() != ".iso" and not top.is_dir():
+                continue
+            if recovered := self._catalogued_item(top, None, index.under(str(top))):
+                items.append(recovered)
+        # Older Ranger versions flattened season packs into film-style parts. Recover
+        # only a complete registered folder whose original episode names can be proven.
+        by_folder: set[Path] = set()
+        for item in items:
+            top = Path(item.path)
+            if top.is_file() and part_number(top.name) and top.parent.parent == Path(path):
+                by_folder.add(top.parent)
+            elif (
+                top.is_dir()
+                and top.parent == Path(path)
+                and item.videos
+                and all(part_number(name) for name, _ in item.videos)
+            ):
+                by_folder.add(top)
+            elif top.is_relative_to(path) and any(
+                re.search(r"(?i)S(?:19|20)\d{2}E\d+", Path(n).stem) for n, _ in item.videos
+            ):
+                folder = Path(path) / top.relative_to(path).parts[0]
+                by_folder.add(folder)
+        for folder in sorted(by_folder):
+            if str(folder) in board["titles"]:
+                continue
+            members = index.under(str(folder))
+            if len(members) != 1 or not members[0].get("complete"):
+                continue
+            recovered = self._registered_series(folder, members[0])
+            if recovered:
+                items = [item for item in items if not Path(item.path).is_relative_to(folder)]
+                items.append(recovered)
         return items
+
+    def _catalogued_item(self, top: Path, item: Item | None, members: list[dict]) -> Item | None:
+        """Recover an unreadable title from the complete registration's exact tracker hash."""
+        if len(members) != 1:
+            return None
+        member = members[0]
+        if not member.get("complete") or member.get("verifying") or member.get("linked"):
+            return None
+        key = member["hash"]
+        media = self.release_media(member["client_id"], key)
+        kind = {"movie": "film", "tv": "series"}.get(media.get("kind", ""))
+        title, year = media.get("title"), str(media.get("year") or "")
+        if not kind or not isinstance(title, str) or not title.strip() or not year.isdigit():
+            return None
+        if item is not None and (
+            kind != "film" or not any("sample" not in Path(v).stem.lower() for v, _ in item.videos)
+        ):
+            return None
+        try:
+            client = self.client_of(member["client_id"])
+            torrent = client.torrent(key, with_files=True) if client else None
+        except Exception:  # an offline client cannot establish the registered identity
+            return None
+        if not torrent or torrent.hash.lower() != key or torrent.progress != 1 or not torrent.files:
+            return None
+        physical = {}
+        for name, size in torrent.files.items():
+            path = Path(torrent.save_path) / relative_path(name)
+            if not path.is_relative_to(top) or path.resolve() != path or not path.is_file():
+                return None
+            if path.stat().st_size != size:
+                return None
+            physical[path] = size
+        if top.is_dir() and any(
+            p.is_symlink() or (p.is_file() and p not in physical and not junk(p.name))
+            for p in top.rglob("*")
+        ):
+            return None
+        if item is None:
+            if not all(p.suffix.lower() == ".iso" for p in physical):
+                return None
+            item = Item(
+                str(top),
+                top.name,
+                kind,
+                sum(physical.values()),
+                [(str(p), size) for p, size in physical.items()],
+            )
+        elif len(item.videos) != 1 or Path(item.videos[0][0]) not in physical:
+            return None
+        item.kind = kind
+        item.title = self.storage.board()["titles"].get(str(top)) or (
+            f"{title.strip().replace('/', ' - ')} ({year})"
+        )
+        item.recognised = True
+        item.catalogue_hash = key
+        item.torrents = members
+        return item
+
+    def _registered_files(self, folder: Path, member: dict) -> dict[Path, str]:
+        """Match original names by torrent index, wanted state and current on-disk size."""
+        from torrentlinker.torrent_meta import read_torrent
+
+        if not member.get("complete") or member.get("verifying") or member.get("linked"):
+            return {}
+        client = self.client_of(member["client_id"])
+        try:
+            meta = read_torrent(client.export_torrent(member["hash"]))
+            if meta.infohash.lower() != member["hash"].lower():
+                return {}
+            original = list(meta.files.items())
+            listing = client.file_listing(member["hash"])
+            if sorted(f.index for f in listing) != list(range(len(original))):
+                return {}
+            names = {}
+            for f in listing:
+                source, size = original[f.index]
+                current = Path(member["save_path"]) / relative_path(f.name)
+                if (
+                    not f.wanted
+                    or not current.is_relative_to(folder)
+                    or current.resolve() != current
+                    or not current.is_file()
+                    or current.stat().st_size != size
+                    or f.size != size
+                    or current in names
+                ):
+                    return {}
+                names[current] = relative_path(source).as_posix()
+            return names
+        except Exception:  # client offline or incomplete metadata: don't infer episode order
+            return {}
+
+    def _registered_series(self, folder: Path, member: dict) -> Item | None:
+        files = self._registered_files(folder, member)
+        if not files or any(p.suffix.lower() not in VIDEO for p in files):
+            return None
+        originals = [Path(n) for n in files.values()]
+        flat = pack_episode_numbers(originals)
+        absolute = absolute_episodes(originals)
+        if not (flat or absolute or all(season_layout_episode(p) for p in originals)):
+            return None
+        names = {str(current): source for current, source in files.items()}
+        try:
+            videos = [(str(p), p.stat().st_size) for p in files]
+            entries = list(folder.rglob("*"))
+            if (
+                len(names) < 2
+                or any(p.is_symlink() for p in entries)
+                or {p for p in entries if p.is_file()} != {Path(n) for n in names}
+            ):
+                return None
+        except Exception:  # client offline or incomplete metadata: don't infer episode order
+            return None
+        title = series_release_title(originals[0].parts[0])
+        return Item(
+            str(folder),
+            folder.name,
+            "series",
+            sum(size for _, size in videos),
+            videos,
+            title,
+            True,
+            torrents=[member],
+            original_names=names,
+        )
 
     def todo(self, path: str) -> list[Item]:
         """What ranging a folder takes: a provenance's items, or what an organised library
@@ -418,6 +603,7 @@ class Board:
 
     def _items_to_tidy(self, library: str, items: list[Item]) -> list[Item]:
         found = []
+        library_kind = self._kind_of(library)
         for item in items:
             if not item.recognised:
                 found.append(item)
@@ -432,7 +618,13 @@ class Board:
                 if plan["duplicate"] not in {i.path for i in found}:
                     found.append(item)
                 continue
-            if plan.get("error") or plan["renames"] or Path(plan["new_top"]) != Path(item.path):
+            if (
+                plan.get("error")
+                or plan["renames"]
+                or Path(plan["new_top"]) != Path(item.path)
+                or library_kind in {"films", "series"}
+                and library_kind != _wanted(item.kind)
+            ):
                 found.append(item)
         return found
 
@@ -505,6 +697,10 @@ class Board:
     ) -> dict[str, Any]:
         """The organised library an item goes to, and why not when none."""
         libs = self.libraries()
+        pinned = self.pinned(prov)
+        libs = [lib for lib in libs if Path(lib["path"]).is_dir()]
+        if pinned and all(lib["path"] != pinned for lib in libs):
+            return {"lib": None, "why": "no-library", "routed": False}
         own = next((lib for lib in libs if lib["path"] == prov), None)
         if own is not None and own["kind"] in {_wanted(item.kind), "other"}:
             disk = self._card_of(cards, prov)
@@ -515,7 +711,6 @@ class Board:
         fitting = [lib for lib in libs if lib["kind"] == want] or [
             lib for lib in libs if lib["kind"] == "other"
         ]
-        pinned = self.pinned(prov)
         chosen: dict[str, Any] | None = None
         routed = False
         if pinned:
@@ -709,9 +904,12 @@ class Board:
         out_libs = []
         for lib in libs:
             scan = self._scans.get(lib["path"])
+            state = scan["state"] if scan else "pending"
+            measured = bool(scan and "at" in scan and state != "error")
             items = scan["items"] if scan else []
             out_libs.append({
-                **lib, "name": Path(lib["path"]).name, "n": len(items),
+                **lib, "name": Path(lib["path"]).name, "state": state,
+                "n": len(items) if measured else None,
                 "bytes": sum(i.size for i in items),
                 "pinned": sum(1 for p in self.provenances() if self.pinned(p) == lib["path"]),
                 "todo": len(scan.get("todo", ())) if scan else 0,
@@ -861,7 +1059,12 @@ class Board:
     def _plan_members(self, item: Item, plan: dict, index: SeedIndex) -> list[dict]:
         """Include torrents sharing a loose subtitle that will follow a standalone video."""
         top = Path(item.path)
-        members = {(t["client_id"], t["hash"]): t for t in index.under(item.path)}
+        stationary = {tuple(key) for key in plan.get("stationary_registrations", ())}
+        members = {
+            (t["client_id"], t["hash"]): t
+            for t in index.under(item.path)
+            if (t["client_id"], t["hash"]) not in stationary
+        }
         for step in plan.get("renames", []):
             if not Path(step["from"]).is_relative_to(top):
                 for info in index.under(step["from"]):
@@ -973,8 +1176,82 @@ class Board:
             if client is None:
                 return f"{info['client']} is not reachable.", []
             clients.append(client)
+        # If both series folders have the same name, moving to the library root
+        # would overlay the existing series. Land inside it under the original
+        # pack name, then rename each registered file into its season folder.
+        nested_merge = plan.get("merge") and not in_place and top.name == Path(plan["new_top"]).name
+        if plan.get("film_collection") or nested_merge:
+            if (
+                len(members) != 1
+                or not callable(getattr(clients[0], "set_location", None))
+                or not callable(getattr(clients[0], "rename_file", None))
+                or getattr(clients[0], "rename_within_parent_only", False)
+            ):
+                return (
+                    "This collection needs a client that can move files between folders.",
+                    [],
+                )
+            info = members[0]
+            current = clients[0].torrent(info["hash"], with_files=True)
+            if (
+                current is None
+                or current.progress != 1
+                or Path(current.save_path) != top.parent
+                or not current.files
+            ):
+                return "The client could not confirm the complete collection.", []
+            registered_sizes = {
+                top.parent / relative_path(name): size for name, size in current.files.items()
+            }
+            paths = [p for p in top.rglob("*") if p.is_file()]
+            if (
+                any(p.is_symlink() for p in top.rglob("*"))
+                or set(registered_sizes) != set(paths)
+                or any(p.stat().st_size != registered_sizes[p] for p in paths)
+            ):
+                return "The torrent and collection folder do not contain the same files.", []
+            plan["collection_owner"] = [info["client_id"], info["hash"]]
+            plan["collection_files"] = dict(current.files)
+            if nested_merge:
+                landing = destination / top.name / top.name
+                if os.path.lexists(landing):
+                    return f"The temporary pack destination already exists: {landing}", []
+                by_source = {Path(r["from"]): Path(r["to"]) for r in renames}
+                for source in registered_sizes:
+                    target = destination / by_source.get(source, source).relative_to(top.parent)
+                    if os.path.lexists(target) or target.is_relative_to(landing):
+                        return f"The series destination is already occupied: {target}", []
+                    if source not in by_source:
+                        renames.append({"from": str(source), "to": str(source)})
+                plan["nested_merge"] = True
+            return "", []
         repoints = [callable(getattr(client, "repoint", None)) for client in clients]
         cross_parent = any(Path(step["from"]).parent != Path(step["to"]).parent for step in renames)
+        # In a common series folder, different seasons can have independent owners.
+        # The in-place executor journals each filename separately. Check the original
+        # registrations before treating these as independent native renames.
+        if (
+            len(members) > 1
+            and in_place
+            and Path(plan["new_top"]) == top
+            and not plan.get("merge")
+            and not plan.get("duplicate")
+            and renames
+            and not any(repoints)
+            and all(callable(getattr(c, "rename_file", None)) for c in clients)
+            and not any(
+                getattr(c, "rename_within_parent_only", False) and cross_parent for c in clients
+            )
+            and all(Path(step["to"]).is_relative_to(destination) for step in renames)
+        ):
+            layouts = [self._registered_files(top, info) for info in members]
+            owned = {path for layout in layouts for path in layout}
+            if (
+                all(layouts)
+                and len(owned) == sum(map(len, layouts))
+                and all(Path(step["from"]) in owned for step in renames)
+            ):
+                return "", []
         single_rename = (
             len(members) == 1
             and top.is_file()
@@ -1060,6 +1337,71 @@ class Board:
 
     # -- Planning one item ---------------------------------------------------------------------
 
+    def _split_editions(self, item: Item, lib: Path, main: list[Path], template: str):
+        """Undo an old merge of same-named series when their registrations prove the split."""
+        top = Path(item.path)
+        if top.parent != lib or len(item.torrents) < 2 or not top.is_dir():
+            return None
+        slots = [p.with_suffix("") for p in main]
+        if len(set(slots)) == len(slots) or str(top) in self.storage.board()["titles"]:
+            return None
+        registrations = [self._registered_files(top, t) for t in item.torrents]
+        if not all(registrations):
+            return None
+        editions: dict[Path, str] = {}
+        for files in registrations:
+            for current, original in files.items():
+                if current in editions:  # genuine cross-seed
+                    return None
+                filename = Path(original).stem
+                match = re.match(
+                    r"^(.+?)[ ._(\-]+((?:19|20)\d{2})[ ._)\-]+S\d{1,2}E\d+", filename, re.I
+                )
+                editions[current] = (
+                    match[2] if match and folded(match[1]) == folded(top.name) else ""
+                )
+        if any(p not in editions for p in main):
+            return None
+        by_slot: dict[Path, set[str]] = {}
+        for path in main:
+            by_slot.setdefault(path.with_suffix(""), set()).add(editions[path])
+        years = {y for values in by_slot.values() if len(values) > 1 for y in values if y}
+        if not years:
+            return None
+        renames = []
+        targets = set()
+        stationary = []
+        for member, files in zip(item.torrents, registrations, strict=True):
+            if not any(editions[p] in years for p in files):
+                # Its verified files stay in the shared folder. It does not participate
+                # in the rename, even when both registrations use the same native client.
+                stationary.append([member["client_id"], member["hash"]])
+                continue
+            if any(p.suffix.lower() not in VIDEO or editions[p] not in years for p in files):
+                return {"error": "The release does not establish one edition for all its files."}
+            for p, original in files.items():
+                facts = facts_of({"series": top.name, "year": editions[p]}, original)
+                segments = fill(template, facts)
+                dest = lib.joinpath(*segments).with_name(segments[-1] + p.suffix.lower())
+                if (
+                    len(segments) < 2
+                    or dest.is_relative_to(top)
+                    or os.path.lexists(dest)
+                    or dest in targets
+                ):
+                    return {"error": "The series editions need distinct available destinations."}
+                targets.add(dest)
+                renames.append({"from": str(p), "to": str(dest)})
+        # Only the listed file renames are journaled. No operation on the common folder.
+        return {
+            "error": "",
+            "renames": renames,
+            "dest": str(lib),
+            "new_top": str(top),
+            "merge": False,
+            "stationary_registrations": stationary,
+        }
+
     def plan_item(self, item: Item, library: str) -> dict[str, Any]:
         """The renames (inside the item's own folder) and the move that put an item in a
         library under its template, or why not."""
@@ -1075,7 +1417,35 @@ class Board:
             )  # fmt: skip
         else:
             files = [top]
-        videos = [p for p in files if p.suffix.lower() in VIDEO]
+        discs = item.catalogue_hash and all(
+            Path(name).suffix.lower() == ".iso" for name, _ in item.videos
+        )
+        if discs and (item.kind == "series" or len(item.videos) > 1):
+            # Optical discs can hold several episodes or films. Retain the supplied
+            # disc names and ordering instead of inventing episode or film numbers.
+            folder = fill(template, facts_of(self._body(item, ""), top.name))[0]
+            if not folder or Path(folder).name != folder or folder in {".", ".."}:
+                return {"error": "The disc collection needs a valid library folder."}
+            new_top = base / folder
+            renames = []
+            for source in files:
+                target = new_top / (source.relative_to(top) if top.is_dir() else source.name)
+                landed = lib / target.relative_to(base)
+                if source != landed and os.path.lexists(landed):
+                    return {"error": f"The disc destination is already occupied: {landed}"}
+                if source != target:
+                    renames.append({"from": str(source), "to": str(target)})
+            return {
+                "renames": renames,
+                "dest": str(lib),
+                "new_top": str(new_top),
+                "merge": False,
+                "move_first": lib != base,
+                "error": "",
+            }
+        videos = [
+            p for p in files if p.suffix.lower() in VIDEO or (discs and p.suffix.lower() == ".iso")
+        ]
         sizes = {p: p.stat().st_size for p in videos}
         if not videos:
             return {"error": f"{top.name} no longer holds a video."}
@@ -1083,7 +1453,21 @@ class Board:
         main = [p for p in videos if is_main_video(p, sizes[p], biggest)]
         if not main:
             return {"error": "Only sample videos are present.", "review": True}
+        if item.kind == "series" and (split := self._split_editions(item, lib, main, template)):
+            return split
         if item.kind == "film":
+            from torrentlinker.ranger_collections import edition_layout, plan_collection
+
+            if edition_layout(top, lib, main):
+                return {
+                    "renames": [],
+                    "new_top": str(top),
+                    "dest": str(lib),
+                    "merge": False,
+                    "error": "",
+                }
+            if collection := plan_collection(top, lib, files, main, template):
+                return collection
             parts = {p: part_number(p.name) for p in main}
             if len(main) > 1 and None not in parts.values():
                 main = sorted(main, key=lambda p: (parts[p], p.name))  # CD1, CD2… in order
@@ -1107,28 +1491,100 @@ class Board:
                 )
             }
             main = [v for v in main if v not in features]
+        if item.kind == "series":
+            # A French hors-série has its own numbering within a season. Retain its
+            # explicit release name in Extras; mapping HS01 to E01 loses that distinction.
+            features.update(
+                v
+                for v in main
+                if re.search(r"(?<![a-z0-9])S\d{1,2}[ ._-]+HS\d{1,3}(?![a-z0-9])", v.stem, re.I)
+            )
+            # Credit sequences and explicitly labelled bonus directories describe the
+            # parent episode(s), but do not take those episodes' slots.
+            for v in videos:
+                entry_path = v.relative_to(top) if top.is_dir() else Path(v.name)
+                if is_pack_extra(entry_path):
+                    features.add(v)
+            # When the release supplies a main episode and a separately suffixed cut,
+            # keep the latter by its supplied name. Never choose between unrelated files.
+            stems = {(v.parent, v.stem.casefold()) for v in main}
+            for v in main:
+                suffix = re.search(
+                    r"(?i)[ ._-]+(?:alternative|alternate|version[ ._-].+|\d{2})$", v.stem
+                )
+                if (
+                    suffix
+                    and (v.parent, v.stem[: suffix.start()].casefold()) in stems
+                    and re.search(r"(?i)S\d+E\d+", v.stem)
+                ):
+                    features.add(v)
+            main = [v for v in main if v not in features]
+            if not main:
+                return {"error": "Only specials in this release.", "review": True}
         keep_folder_alias = (
             item.kind == "series" and base == lib and str(top) not in self.storage.board()["titles"]
+        )
+        # A country and year distinguish the original series from a foreign remake.
+        edition = (
+            re.match(
+                r"^(.+?)[ ._-]+(UK|US|AU)(?:[ ._(\-]+((?:19|20)\d{2})(?=[ )._-]|$)|$)",
+                top.name,
+                re.I,
+            )
+            if item.kind == "series" and str(top) not in self.storage.board()["titles"]
+            else None
+        )
+        flat_pack = (
+            pack_episode_numbers([Path(item.original_names.get(str(v), str(v))) for v in videos])
+            if item.kind == "series"
+            else {}
+        )
+        absolute = (
+            absolute_episodes([Path(item.original_names.get(str(v), str(v))) for v in videos])
+            if item.kind == "series"
+            else {}
         )
         video_facts = {}
         for video in main:
             relative = (
                 f"{top.name}/{video.relative_to(top).as_posix()}" if top.is_dir() else video.name
             )
-            body = self._body(item, str(video))
+            body = self._body(item, "" if item.original_names else str(video))
+            if item.kind == "series" and top.parent == lib and re.search(r" \(\d{4}\)$", top.name):
+                body = {**body, "year": top.name[-5:-1]}
+            if edition:
+                body = {
+                    **body,
+                    "series": re.sub(r"[._]+", " ", edition[1]) + " " + edition[2].upper(),
+                    "year": edition[3] or "",
+                }
             # Enrichment may translate a series after it was filed. Its verified
             # folder alias remains the on-disk title on subsequent organisation passes.
             if keep_folder_alias and body.get("series_folder_alias") == top.name:
                 body = {**body, "series": top.name}
-            if item.kind == "series" and not body.get("episode"):
+            if item.kind == "series" and not flat_pack and not body.get("episode"):
                 # "Cowboy Bebop Session - part1.mkv" lost its number; the video still says
                 # "Session #12".
                 if (number := episode_number(str(video))) is not None:
                     body = {**body, "episode": number}
+            relative = item.original_names.get(str(video), relative)
+            flat = flat_pack.get(Path(item.original_names.get(str(video), str(video))))
+            if flat:
+                body = {**body, "season": flat[0], "episode": flat[1][0]}
+            elif item.kind == "series" and (numbering := season_layout_episode(Path(relative))):
+                body = {**body, "season": numbering[0], "episode": numbering[1]}
             video_facts[video] = facts_of(body, relative)
+            if flat:
+                video_facts[video]["épisode"] = "E".join(f"{n:02}" for n in flat[1])
         if item.kind == "series" and "{année}" in template.split("/")[0]:
             years = {v["année"] for v in video_facts.values()}
-            if len(years) > 1:
+            # A year attached to a season number may date that season rather than
+            # the series. Only an unambiguous series catalogue identity can replace it.
+            season_date = re.search(
+                r"(?i)(?:^|[ ._-])(?:S|(?:season|saison)[ ._-]*)\d{1,2}[ ._-]+\(((?:19|20)\d{2})\)",
+                top.name,
+            )
+            if len(years) > 1 or (season_date and years == {season_date[1]}):
                 from torrentlinker.media_tracker import plain
 
                 title = plain(item.title)
@@ -1141,8 +1597,16 @@ class Board:
                     for facts in video_facts.values():
                         facts["année"] = year
         targets: dict[Path, Path] = {}
+        revised_episode = False
         for index, (video, facts) in enumerate(video_facts.items()):
             segments = fill(template, facts)
+            original = Path(item.original_names.get(str(video), str(video)))
+            if original in absolute and template == DEFAULTS["series"]:
+                segments = [
+                    segments[0],
+                    "Ordre absolu",
+                    clean(f"{facts['titre']} E{absolute[original]:02}"),
+                ]
             segments[-1] += f" - part{index + 1}" if item.kind == "film" and len(main) > 1 else ""
             if (
                 item.kind == "series"
@@ -1150,7 +1614,28 @@ class Board:
                 and (part := part_number(video.name)) is not None
             ):
                 segments[-1] += f" - part{part}"
+            if item.kind == "series" and (
+                cut := re.search(
+                    r"(?i)S\d+E\d+(?:E\d+)*[ ._-]+"
+                    r"(SPECIAL|CGI|EXTENDED[ ._-]CUT|ALTERNATE[ ._-]CUT|THEATRICAL[ ._-]CUT|"
+                    r"DIRECTOR'?S[ ._-]CUT)(?=$|[ ._-]+(?:MULTI|CUSTOM|FINAL|VFF|VOSTFR|"
+                    r"WEB|BluRay|REPACK\d*|PROPER\d*|\d{3,4}p)\b)",
+                    original.stem,
+                )
+            ):
+                label = re.sub(r"[._-]+", " ", cut[1]).title()
+                segments[-1] += " - " + ("CGI" if label == "Cgi" else label)
+            if item.kind == "series" and (
+                marker := re.search(
+                    r"(?i)(?:^|[ ._-])S\d+E\d+.*?[ ._-](REPACK\d*|PROPER\d*)(?=$|[ ._-])",
+                    original.stem,
+                )
+            ):
+                revised_episode = True
+                segments[-1] += " - " + marker[1].upper()
             segments[-1] += video.suffix.lower()
+            if any(len(os.fsencode(segment)) > 255 for segment in segments):
+                return {"error": "The organisation template produced a filename that is too long."}
             targets[video] = base.joinpath(*segments)
         tops = {t.relative_to(base).parts[0] for t in targets.values()}
         if len(tops) > 1:
@@ -1160,7 +1645,19 @@ class Board:
         new_top = base / first[0]
         target_dir = new_top if item.kind == "series" else next(iter(targets.values())).parent
         for feature in features:
-            targets[feature] = target_dir / "Extras" / feature.name
+            extra_path = feature.relative_to(top) if top.is_dir() else Path(feature.name)
+            extra = target_dir / "Extras"
+            if extra_path.parts[0].casefold() == "extras":
+                extra_path = Path(*extra_path.parts[1:])
+            elif len(extra_path.parts) > 1 and extra_path.parts[0].casefold() in {
+                "bonus",
+                "featurettes",
+            }:
+                seasons = {facts["saison"] for facts in video_facts.values()}
+                if len(seasons) == 1:
+                    extra /= "Saison " + next(iter(seasons))
+                extra_path = Path(*extra_path.parts[1:])
+            targets[feature] = extra / extra_path
         for other in files:
             if other in targets:
                 continue
@@ -1190,6 +1687,11 @@ class Board:
             # Or under another of its names: the indexes know a series' French and original
             # titles, so "L'Attaque des Titans" joins "Shingeki no Kyojin".
             names = self.series_names(new_top.name)
+            dated = re.search(r" \(\d{4}\)$", new_top.name)
+            if dated and top.parent != lib:
+                # A dated release may be a remake of the undated series already here.
+                # Only collapse a proven cosmetic alias of the same dated edition.
+                names = {folded(new_top.name)}
             twin = next((d for d in lib.iterdir() if d.is_dir() and folded(d.name) in names), None)
             if twin is not None:
                 # Its episodes take the series' name too: "Monty Python's Flying Circus S03E27".
@@ -1269,6 +1771,8 @@ class Board:
         return {
             "renames": renames, "new_top": str(new_top), "dest": str(lib), "merge": merge,
             "error": "",
+            **({"move_first": True}
+               if (item.original_names or revised_episode) and top.parent != lib else {}),
         }  # fmt: skip
 
     def plan(self, entry: dict[str, Any]) -> dict[str, Any]:
@@ -1277,9 +1781,25 @@ class Board:
         if entry.get("plan"):
             return {**entry["plan"], "resumed": True}
         top = Path(entry["from"])
+        # A queued scan can reach the worker just after the move removes its
+        # temporary landing folder. Resume saved work above, and distinguish a
+        # vanished automatic item from a missing root or an inaccessible path.
+        if entry.get("automatic_backlog") and entry.get("prov"):
+            root = Path(entry["prov"])
+            if top != root and top.is_relative_to(root) and root.is_dir():
+                try:
+                    top.lstat()
+                except FileNotFoundError:
+                    return {"skip": "Source no longer present in the managed folder."}
         if not os.path.lexists(top):
             return {"error": f"{top} n'existe plus."}
         index = SeedIndex(self.seeds())
+        if entry.get("automatic_backlog") and top.is_file() and part_number(top.name):
+            for member in index.under(str(top)):
+                if top.parent != Path(member["save_path"]) and self._registered_series(
+                    top.parent, member
+                ):
+                    return {"error": "The complete registered series is scheduled as one item."}
         item = self._item_of(entry, index)
         if item is None:
             return {"error": f"{top.name} no longer holds a video."}
@@ -1303,6 +1823,21 @@ class Board:
     def _item_of(self, entry: dict[str, Any], index: SeedIndex) -> Item | None:
         path = entry["from"]
         item = self._find(path)
+        if item is not None and item.catalogue_hash:
+            if [m["hash"] for m in index.under(path)] != [item.catalogue_hash]:
+                return None
+            return self._catalogued_item(
+                Path(path),
+                None if Path(item.videos[0][0]).suffix.lower() == ".iso" else item,
+                index.under(path),
+            )
+        if item is not None and item.original_names:
+            members = index.under(path)
+            return self._registered_series(Path(path), members[0]) if len(members) == 1 else None
+        if Path(path).is_dir() and (item is None or item.kind != "series"):
+            members = index.under(path)
+            if len(members) == 1 and any(part_number(p.name) for p in Path(path).iterdir()):
+                item = self._registered_series(Path(path), members[0]) or item
         if item is not None:
             item.torrents = index.under(path)
             return item
@@ -1317,6 +1852,8 @@ class Board:
             match.kind = "series"
         if match is not None:
             match.torrents = index.under(path)
+        if match is None or not match.recognised:
+            return self._catalogued_item(Path(path), match, index.under(path)) or match
         return match
 
     # -- After a job ----------------------------------------------------------------------------
@@ -1359,6 +1896,9 @@ class RangerQueue:
                     job TEXT, seq INTEGER, prov TEXT, top TEXT, kind TEXT, title TEXT,
                     state TEXT, reason TEXT DEFAULT '', note TEXT DEFAULT '',
                     dest TEXT DEFAULT '', plan TEXT DEFAULT '', PRIMARY KEY (job, seq));
+                CREATE TABLE IF NOT EXISTS pack_members (
+                    job TEXT, seq INTEGER, client TEXT, hash TEXT,
+                    PRIMARY KEY(job, seq, client, hash));
                 """
             )
 
@@ -1366,10 +1906,60 @@ class RangerQueue:
         with self._lock:
             self._db.close()
 
+    def _arrivals(self) -> dict[Path, str]:
+        """A cross-folder move lands under the release name before the client follows it."""
+        return {
+            Path(dest) / Path(top).name: job
+            for top, dest, job in self._db.execute(
+                "SELECT top,dest,job FROM items WHERE state IN ('running','queued') "
+                "AND dest!='' AND plan!=''"
+            )
+            if Path(top).parent != Path(dest)
+        }
+
     def enqueue(self, label: str, actor: str, rows: list[dict[str, Any]]) -> str:
         """Keep a batch, then run it as one Tâche. `rows`: {top, prov, kind, title}."""
         identifier = uuid.uuid4().hex[:12]
         with self._lock, self._db:
+            if actor in (AUTO_ACTOR, BACKLOG_ACTOR):
+                active = {
+                    r["top"]: r["job"]
+                    for r in self._db.execute(
+                        "SELECT top,job FROM items WHERE state IN ('queued','running')"
+                    )
+                }
+                claims = {
+                    (r["client"], r["hash"]): r["job"]
+                    for r in self._db.execute(
+                        "SELECT m.* FROM pack_members m JOIN items i USING(job,seq) "
+                        "WHERE i.state IN ('queued','running')"
+                    )
+                }
+                arrivals = self._arrivals()
+                pending = []
+                for row in rows:
+                    members = row.get("pack_members", ())
+                    existing = active.get(row["top"]) or next(
+                        (claims[key] for key in members if key in claims), None
+                    )
+                    if not existing and not members:
+                        existing = next(
+                            (
+                                job
+                                for path, job in arrivals.items()
+                                if Path(row["top"]).is_relative_to(path)
+                            ),
+                            None,
+                        )
+                    if existing:
+                        continue
+                    pending.append(row)
+                    active[row["top"]] = identifier
+                    claims.update((key, identifier) for key in members)
+                if rows and not pending:
+                    assert existing is not None
+                    return existing
+                rows = pending
             self._db.execute(
                 "INSERT INTO jobs VALUES (?,?,?,?,'queued')", (identifier, label, actor, self.now())
             )
@@ -1381,21 +1971,71 @@ class RangerQueue:
                     for n, r in enumerate(rows)
                 ],
             )
+            self._db.executemany(
+                "INSERT OR IGNORE INTO pack_members VALUES (?,?,?,?)",
+                [
+                    (identifier, n, client, infohash)
+                    for n, row in enumerate(rows)
+                    for client, infohash in row.get("pack_members", ())
+                ],
+            )
         self._launch(identifier)
         return identifier
 
+    def _retire_stale(self, index: SeedIndex) -> None:
+        """Retain journal history and any saved move, retire obsolete automatic work."""
+        rows = self._db.execute(
+            "SELECT i.job,i.seq,i.top,i.prov FROM items i JOIN jobs j ON i.job=j.id "
+            "WHERE i.state='queued' AND COALESCE(i.plan,'')='' AND j.actor IN (?,?) "
+            "ORDER BY j.created,i.seq",
+            (AUTO_ACTOR, BACKLOG_ACTOR),
+        ).fetchall()
+        seen = set()
+        arrivals = self._arrivals()
+        for row in rows:
+            path, root = Path(row["top"]), Path(row["prov"])
+            if not path.is_relative_to(root) or not root.is_dir():
+                continue
+            try:
+                path.stat()
+            except FileNotFoundError:
+                reason = "Source no longer present in the managed folder."
+            except OSError:
+                continue
+            else:
+                if any(
+                    str(p) in index.by_top
+                    for p in path.parents
+                    if p.is_relative_to(root) and p != root
+                ):
+                    reason = "Superseded by whole torrent pack."
+                elif any(path.is_relative_to(arrival) for arrival in arrivals):
+                    reason = "The running move already owns this destination."
+                elif path in seen:
+                    reason = "Already queued for organisation."
+                else:
+                    seen.add(path)
+                    continue
+            self._db.execute(
+                "UPDATE items SET state='skipped',reason=? WHERE job=? AND seq=?",
+                (reason, row["job"], row["seq"]),
+            )
+
     def reconcile(self) -> None:
         """Finish eligible work left in managed folders, even after a restart or missed poll."""
-        roots = {lib["path"] for lib in self.board.libraries()}
+        library_kinds = {lib["path"]: lib["kind"] for lib in self.board.libraries()}
+        roots = set(library_kinds)
         sources = {str(path) for path in self.board.auto_roots()}
         folders = roots | sources
         if not folders:
             return
         self.board.refresh_backlog(folders)
-        with self._lock:
+        index = SeedIndex(self.board.seeds())
+        with self._lock, self._db:
+            self._retire_stale(index)
             recent = self._db.execute(
                 "SELECT i.top FROM items i JOIN jobs j ON i.job=j.id "
-                "WHERE i.state IN ('queued','running') OR j.created > ?",
+                "WHERE i.state IN ('queued','running') OR (j.created > ? AND i.state != 'skipped')",
                 (self.now() - 900,),
             ).fetchall()
         busy = {Path(row[0]) for row in recent}
@@ -1405,13 +2045,21 @@ class RangerQueue:
                 continue
             for item in self.board.todo(folder):
                 path = Path(item.path)
-                if folder in sources:
+                if folder in sources or item.torrents:
                     if not item.torrents:
                         continue
                     # Discovery can split a season with independently titled episodes into
                     # several entries. Move the registered release as a unit, like AutoTidy.
                     tops = set()
-                    for torrent in item.torrents:
+                    for parent in (path, *path.parents):
+                        if (
+                            str(parent) in index.by_top
+                            and parent.is_relative_to(folder)
+                            and str(parent) != folder
+                        ):
+                            tops.add(parent)
+                            break
+                    for torrent in () if tops else item.torrents:
                         save = Path(torrent["save_path"])
                         if path.is_relative_to(save) and (parts := path.relative_to(save).parts):
                             tops.add(save / parts[0])
@@ -1420,6 +2068,10 @@ class RangerQueue:
                     path = tops.pop()
                     if not path.is_relative_to(folder) or str(path) == folder:
                         continue
+                # A library scan can overlap a move. Its snapshot may still name the
+                # former source after the stale queue row was retired.
+                if not path.exists():
+                    continue
                 if not item.recognised or any(
                     path.is_relative_to(other) or other.is_relative_to(path) for other in busy
                 ):
@@ -1430,17 +2082,33 @@ class RangerQueue:
                 ):
                     continue
                 if folder in roots:
+                    if path != Path(item.path):
+                        whole = self.board._item_of({"from": str(path), "prov": folder}, index)
+                        if whole is None or not whole.recognised:
+                            continue
+                        item = whole
                     try:
                         plan = self.board.plan_item(item, folder)
                     except FileNotFoundError:
                         continue
                     if plan.get("error") or plan.get("duplicate"):
                         continue
+                    if (
+                        not plan["renames"]
+                        and str(path) == plan["new_top"]
+                        and library_kinds[folder] == ("films" if item.kind == "film" else "series")
+                    ):
+                        continue
                 rows.append(
                     {
                         "top": str(path),
                         "prov": folder,
                         "kind": item.kind if path == Path(item.path) else "",
+                        "pack_members": [
+                            (t["client_id"], t["hash"])
+                            for t in item.torrents
+                            if t.get("client_id") and t.get("hash")
+                        ],
                     }
                 )
                 busy.add(path)
@@ -1452,12 +2120,38 @@ class RangerQueue:
         items left is run again; items already done are never repeated."""
         with self._lock, self._db:
             self._db.execute("UPDATE items SET state='queued' WHERE state='running'")
+            if self._db.execute("SELECT 1 FROM items WHERE state='queued' LIMIT 1").fetchone():
+                try:
+                    index = SeedIndex(self.board.seeds())
+                except StorageError:
+                    logger.warning("Client unavailable during startup queue reconciliation.")
+                else:
+                    self._retire_stale(index)
+                    for row in self._db.execute(
+                        "SELECT job,seq,top FROM items WHERE state='queued'"
+                    ).fetchall():
+                        self._db.executemany(
+                            "INSERT OR IGNORE INTO pack_members VALUES (?,?,?,?)",
+                            [
+                                (row["job"], row["seq"], t["client_id"], t["hash"])
+                                for t in index.by_top.get(row["top"], ())
+                            ],
+                        )
             jobs = [
                 r["job"]
                 for r in self._db.execute(
                     "SELECT DISTINCT job FROM items WHERE state='queued'"
                 ).fetchall()
             ]
+            finished = [
+                row[0]
+                for row in self._db.execute(
+                    "SELECT id FROM jobs WHERE state IN ('queued','running') AND NOT EXISTS "
+                    "(SELECT 1 FROM items WHERE job=jobs.id AND state='queued')"
+                )
+            ]
+        for identifier in finished:
+            self._job_done(identifier)
         for identifier in jobs:
             self._launch(identifier, resumed=True)
         return len(jobs)
@@ -1482,11 +2176,20 @@ class RangerQueue:
         label = job["label"] + (" (reprise)" if resumed else "")
         self.tasks().submit(
             "ranger", items, job["actor"], "skip", label=label,
-            on_item=self._item_done, on_done=lambda task: self._job_done(identifier, task),
+            on_item=self._item_done, on_done=lambda _: self._job_done(identifier),
         )  # fmt: skip
 
     def planner(self, entry: dict[str, Any]) -> dict[str, Any]:
         with self._lock, self._db:
+            current = self._db.execute(
+                "SELECT state,reason FROM items WHERE job=? AND seq=?", (entry["job"], entry["seq"])
+            ).fetchone()
+            if current and current["state"] == "skipped":
+                return {"skip": current["reason"]}
+            self._db.execute(
+                "UPDATE items SET state='running' WHERE job=? AND seq=?",
+                (entry["job"], entry["seq"]),
+            )
             self._db.execute("UPDATE jobs SET state='running' WHERE id=?", (entry["job"],))
         if (
             entry.get("automatic_backlog")
@@ -1527,16 +2230,25 @@ class RangerQueue:
             # its library is read again now and then.
             self.board.moved(row["prov"], row["top"], row["dest"])
 
-    def _job_done(self, identifier: str, task: dict[str, Any]) -> None:
+    def _job_done(self, identifier: str) -> None:
         with self._lock, self._db:
-            left = self._db.execute(
-                "SELECT COUNT(*) FROM items WHERE job=? AND state IN ('queued','running')",
-                (identifier,),
-            ).fetchone()[0]
-            self._db.execute(
-                "UPDATE jobs SET state=? WHERE id=?",
-                ("running" if left else task["state"], identifier),
-            )
+            # A resumed worker only sees the unfinished items. The journal includes
+            # outcomes from before the restart as well.
+            states = {
+                row[0]
+                for row in self._db.execute(
+                    "SELECT DISTINCT state FROM items WHERE job=?", (identifier,)
+                )
+            }
+            if states & {"queued", "running"}:
+                state = "running"
+            elif "cancelled" in states:
+                state = "cancelled"
+            elif states <= {"done", "skipped"}:
+                state = "done"
+            else:
+                state = "failed"
+            self._db.execute("UPDATE jobs SET state=? WHERE id=?", (state, identifier))
             rows = self._db.execute(
                 "SELECT prov, dest FROM items WHERE job=? AND state='done'", (identifier,)
             ).fetchall()

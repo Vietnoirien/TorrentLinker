@@ -83,6 +83,7 @@ def test_nfo_then_tmdb_then_a_person(tmp_path):
     )
     library.tmdb_client = lambda key: tmdb
 
+    assert library.unrated_count("default") == len(library.unrated("default")) == 6
     apply(library)  # no key: only the NFO
     assert library.age_rating("default", "vice-versa")["rating"] == "TP"
     assert library.age_rating("default", "vice-versa")["source"] == "nfo"
@@ -109,6 +110,7 @@ def test_nfo_then_tmdb_then_a_person(tmp_path):
 
     # The page lists each unrated title once; a person's rating stays through scans.
     unrated = library.unrated("default")
+    assert library.unrated_count("default") == len(unrated)
     assert {r["id"] for r in unrated} == {"machine", "saw", "monde"}
     assert library.confirm_suggestions("default", setter="owner", name="") == 2
     assert [r["id"] for r in library.unrated("default")] == ["machine"]

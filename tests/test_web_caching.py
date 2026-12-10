@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from tests.test_media_api import login, media_app, scan
 from tests.test_web_jobs import login as owner_login
-from torrentlinker.web.app import STATIC_MAX_AGE, create_app
+from torrentlinker.web.app import ASSETS_TOKEN, STATIC_MAX_AGE, create_app
 from torrentlinker.web.compression import TextGZip
 
 
@@ -20,6 +20,10 @@ def test_static_files_revalidate_and_answer_304(tmp_path):
         # load cost a remote shell a round trip per file (STATIC_MAX_AGE).
         assert first.headers["cache-control"] == f"max-age={STATIC_MAX_AGE}"
         assert first.headers["etag"]
+        assert browser.get(f"/static/app.js?v={ASSETS_TOKEN}").headers["cache-control"] == (
+            "private, max-age=31536000, immutable"
+        )
+        assert "immutable" not in browser.get("/static/app.js?v=old").headers["cache-control"]
         # Its markup still revalidates, so a new build is picked up on the next load.
         markup = browser.get("/static/shell/view.html")
         assert markup.headers["cache-control"] == "no-cache"

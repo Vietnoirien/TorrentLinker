@@ -81,6 +81,11 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         Path(filename).stem,
         re.I,
     )
+    cross = (
+        re.search(r"(?<![a-z0-9])(\d{1,2})x(\d{1,3})(?![a-z0-9])", Path(filename).stem, re.I)
+        if series
+        else None
+    )
     # Some single-season packs use "01 - Episode title" for every video.
     # A year in the episode title is not the year of the series.
     prefix = re.match(r"^(\d{1,3})\s+[-–]\s+", Path(filename).stem)
@@ -92,13 +97,15 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
     numbered_pack = series and prefix and named_season
     if spelled:
         season, episode = int(spelled.group(1)), int(spelled.group(2))
+    elif cross:
+        season, episode = int(cross[1]), int(cross[2])
     elif series and named_season and prefix:
         season, episode = int(named_season[1]), int(prefix[1])
     else:
         season = first(body.get("season"), guessed.get("season"), 1)
         episode = first(body.get("episode"), guessed.get("episode"))
     found = EPISODE.search(Path(filename).stem)
-    if not episode:  # "tenjo.tenge.e01m", "oav02": a number guessit misses
+    if episode is None:  # "tenjo.tenge.e01m", "oav02": a number guessit misses
         episode = int(found.group(1)) if found else 1
     if found and re.search(r"o[av]{2}", found.group(0), re.I):
         # An OAV is a special: season 0, as Jellyfin files them, even when Médias or guessit
@@ -110,12 +117,20 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
     year = body.get("year") or (
         guessit(Path(filename).parent.name).get("year") if numbered_pack else guessed.get("year")
     )
+    if isinstance(year, (list, tuple)):
+        year = next((y for y in year if re.fullmatch(r"\d{4}", str(y))), "")
+    title = str(
+        (body.get("series") or guessed.get("title") or "")
+        if series
+        else body.get("title") or volume_title(guessed, filename)
+    )
+    legacy = re.search(r"(?: \(\[(\d{4}), \d{4}\]\))+$", title)
+    if legacy:
+        year = legacy[1]
+        title = title[: legacy.start()]
+    season_token = f"{int(season):02d}" if str(season).isdigit() and int(season) < 100 else "01"
     return {
-        "titre": str(
-            (body.get("series") or guessed.get("title") or "")
-            if series
-            else body.get("title") or volume_title(guessed, filename)
-        ),
+        "titre": title,
         "année": str(year or ""),
         "tmdbid": str(body.get("tmdb_id") or ""),
         "résolution": str(guessed.get("screen_size") or ""),
@@ -123,7 +138,7 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
         "source": str(guessed.get("source") or ""),
         "langue": "MULTI" if any(getattr(x, "alpha3", "") == "mul" for x in languages)
         else "".join(str(x) for x in languages[:1]),
-        "saison": f"{int(season):02d}" if str(season).isdigit() else "01",
+        "saison": season_token,
         "épisode": episode_token,
         "groupe": str(guessed.get("release_group") or ""),
     }  # fmt: skip

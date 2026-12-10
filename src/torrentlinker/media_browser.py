@@ -148,25 +148,29 @@ class MediaBrowserService:
                 "anime",
                 "oav",
                 "indexed",
+                "resume_shelf",
             }
             if query.keys() - allowed:
                 raise ValueError("Unknown Media filter")
             for key in ("offset", "limit"):
                 if key in query:
                     query[key] = int(query[key])
-            for key in ("adult", "anime", "oav", "indexed"):
+            for key in ("adult", "anime", "oav", "indexed", "resume_shelf"):
                 if key in query:
                     if query[key] not in {"true", "false"}:
                         raise ValueError("Invalid Media filter")
                     query[key] = query[key] == "true"
             return media.listing(client, **query)
         if parts == ["media", "home"] and method == "GET":
-            start_films_index(self.agent, client)
+            include = query.get("include", "all")
+            if include in {"all", "tracker"} and query.get("scope", "home") in {"home", "films"}:
+                start_films_index(self.agent, client)
             return media.home_rows(
                 client,
                 kind="video",
                 scope=query.get("scope", "home"),
-                limit=int(query.get("limit", 20)),
+                include=include,
+                limit=max(1, min(50, int(query.get("limit", 20)))),
             )
         if parts[:2] == ["media", "tracker-films"]:
             return self.tracker_films(
