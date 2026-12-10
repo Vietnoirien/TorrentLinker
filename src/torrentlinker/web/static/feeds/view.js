@@ -1661,7 +1661,8 @@ async function editFeed(existing = null, query = "") {
       const line = element("span"); line.style.cssText = "display:flex;align-items:center;gap:6px;max-width:440px"; const label = element("span", r.title); label.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0"; line.append(label);
       if (e.from_name?.length) {
         const mark = element("span", feedText("name", "nom"), "tracker-badge feed-from-name");
-        const tip = element("span"); tip.innerHTML = TLInfo.html(feedText(`Read from the release name: ${e.from_name.join(", ")}.`, `Lu dans le nom de la release : ${e.from_name.join(", ")}.`), feedText("More info", "Plus d’infos"));
+        const facts = (fr) => e.from_name.map((k) => (fr ? { quality: "qualité", codec: "codec", audio: "langue audio", subtitles: "sous-titres" } : { quality: "quality", codec: "codec", audio: "audio language", subtitles: "subtitles" })[k] || k).join(", ");
+        const tip = element("span"); tip.innerHTML = TLInfo.html(feedText(`Read from the release name: ${facts(false)}.`, `Lu dans le nom de la release : ${facts(true)}.`), feedText("More info", "Plus d’infos"));
         line.append(mark, tip.firstChild);
       }
       stripTitles.append(line);
