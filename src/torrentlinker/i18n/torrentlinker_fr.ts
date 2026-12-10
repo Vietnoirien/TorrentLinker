@@ -11339,6 +11339,18 @@ c411 refuse un upload dont l’uploader ne partage pas : ne le publiez pas avant
 <context>
     <name>ReseedBoard</name>
     <message>
+        <source>The reseed workflow is paused.</source>
+        <translation>La remise en seed est en pause.</translation>
+    </message>
+    <message>
+        <source>The library operation is running in the background.</source>
+        <translation>Le traitement de la bibliothèque se poursuit en arrière-plan.</translation>
+    </message>
+    <message>
+        <source>No library scan or reseed workflow is running.</source>
+        <translation>Aucune analyse ni remise en seed en cours.</translation>
+    </message>
+    <message>
         <source>Choose folder</source>
         <translation>Choisir un dossier</translation>
     </message>

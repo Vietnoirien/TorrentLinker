@@ -179,7 +179,22 @@ class ReseedBoard(BundledView):
             self.rows = self.service().rows()
         self.refresh()
 
+    def _renderer_message(self) -> str:
+        message = super()._renderer_message()
+        if self.running and self.stop.paused.is_set():
+            status = self.tr("The reseed workflow is paused.")
+        elif self.running or self.scanning:
+            status = self.tr("The library operation is running in the background.")
+        elif self.error:
+            status = self.error
+        else:
+            status = self.tr("No library scan or reseed workflow is running.")
+        return message + "\n" + status
+
     def refresh(self):
+        if getattr(self, "_renderer_stopped", False):
+            self._error_message.setText(self._renderer_message())
+            return
         self.bridge.environment_value = json.dumps(
             {
                 "mode": "desktop",
@@ -437,7 +452,7 @@ class ReseedBoard(BundledView):
     def progress(self, value):
         if value.get("scan_complete") and self.current_service:
             self.owner.library_model.set_entries(list(self.current_service.library.entries))
-        self.progress_value = value
+        self.progress_value = {key: data for key, data in value.items() if key != "rows"}
         # Item decisions and failures live on their rows. Replacing the global error
         # with the cumulative list makes the panel create a new sticky toast at every
         # step of a large run, each one containing all earlier errors again.

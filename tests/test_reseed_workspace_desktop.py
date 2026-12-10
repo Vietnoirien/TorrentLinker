@@ -23,6 +23,7 @@ def test_batch_item_errors_stay_on_rows_without_flooding_the_global_toast():
         )
         assert board.error == ""
         assert len(board.rows) == count
+        assert "rows" not in board.progress_value
     ReseedBoard.finished(
         board,
         {"errors": [{"path": row["path"], "message": row["error"]} for row in rows], "rows": rows},
@@ -360,3 +361,61 @@ def test_shared_desktop_combines_without_moving_files_and_retains_group(
     window.settings.select_client(other.id)
     board.refresh_rows()
     assert not any(r.get("members") for r in board.request("state", {})["rows"])
+
+
+def test_reseed_finishes_while_renderer_is_down_and_retry_recovers(
+    qtbot, tmp_path, monkeypatch, request
+):
+    import os
+    import signal
+    import threading
+
+    from PySide6.QtWidgets import QPushButton
+
+    from tests.test_community_interfaces import wait_js
+    from tests.webengine_support import isolated_webengine_render
+
+    if isolated_webengine_render(request):
+        return
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    service, client, original, links, meta = workspace(fixture)
+    window, _ = window_for(qtbot, tmp_path, monkeypatch)
+    view = window.library_workspace.reseed
+    monkeypatch.setattr(view, "service", lambda: service)
+    monkeypatch.setattr(window, "indexer", service.setup.indexer)
+    window.settings.profile().reseed_link_root = str(links)
+    view.refresh_rows()
+    view.setParent(None)
+    qtbot.addWidget(view)
+    view.show()
+    entered, resume = threading.Event(), threading.Event()
+    run = service.run
+
+    def gated(*args):
+        entered.set()
+        assert resume.wait(30)
+        return run(*args)
+
+    monkeypatch.setattr(service, "run", gated)
+    try:
+        wait_js(qtbot, view, "document.querySelectorAll('.torrent').length === 1")
+        view.request("run", {"paths": [str(original)]})
+        qtbot.waitUntil(entered.is_set)
+        pid = view.web.page().renderProcessPid()
+        assert pid > 1 and pid != os.getpid()
+        os.kill(pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
+        retry = view.findChild(QPushButton)
+        qtbot.waitUntil(retry.isVisible, timeout=10000)
+        assert "running in the background" in view._error_message.text()
+        resume.set()
+        qtbot.waitUntil(lambda: not view.running, timeout=20000)
+        assert view.rows[0]["stage"] == "seeding", view.error
+        assert retry.isVisible()
+        assert "No library scan or reseed" in view._error_message.text()
+        retry.click()
+        wait_js(qtbot, view, "!!document.querySelector('[data-item][data-stage=seeding]')")
+        assert client.started == [meta.infohash]
+    finally:
+        resume.set()
+        view.close()
