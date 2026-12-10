@@ -41,9 +41,7 @@ def follow_routes(app: FastAPI, service):
             raise HTTPException(404, "Poster unavailable.") from error
         if found is None:
             raise HTTPException(404, "Poster unavailable.")
-        return FileResponse(
-            found, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"}
-        )
+        return FileResponse(found, headers={"Cache-Control": "private, max-age=86400"})
 
     @app.patch("/api/follows/{identifier}")
     def update(identifier: str, body: dict):

@@ -1,6 +1,6 @@
 /* The Owner's film follows (#245-#247): the Suivre switch, the Suivis tab, its header and the sheet. */
 .follow-line { margin-left: 14px; }
-.follow-dialog { background: #202932; color: #e2e9ed; border: 1px solid #33404b; border-radius: 14px; padding: 20px; width: min(460px, 92vw); font: 14px/1.4 system-ui, sans-serif; }
+.follow-dialog { background: var(--panel, #202932); color: var(--text, #e2e9ed); border: 1px solid var(--line, #33404b); border-radius: 14px; padding: 20px; width: min(460px, 92vw); font: 14px/1.4 system-ui, sans-serif; }
 .follow-dialog::backdrop { background: #0009; }
 .follow-head { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
 .follow-head .follow-poster { width: 52px; height: 78px; }
@@ -8,13 +8,13 @@
 .follow-sub { margin: 4px 0 0; opacity: .8; font-size: 13px; }
 .follow-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 11px 0; }
 .follow-field > span { display: inline-flex; align-items: center; gap: 4px; }
-.follow-field select { padding: 6px 8px; border-radius: 8px; border: 1px solid #33404b; background: #26323c; color: inherit; font: inherit; min-width: 150px; }
+.follow-field select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: inherit; font: inherit; min-width: 150px; }
 .follow-switch { justify-content: flex-start; }
 .follow-actions { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
 .follow-actions .follow-stop { margin-left: auto; }
-.follow-actions button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid #33404b; background: #26323c; color: #e2e9ed; cursor: pointer; }
+.follow-actions button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--text, #e2e9ed); cursor: pointer; }
 .follow-actions .primary { background: #80bdb6; color: #102a2b; border-color: #80bdb6; font-weight: 600; }
-.follow-poster { display: inline-block; flex: none; border-radius: 4px; object-fit: cover; background: #26323c; }
+.follow-poster { display: inline-block; flex: none; border-radius: 4px; object-fit: cover; background: var(--raised, #26323c); }
 .follow-state { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--text, #cdd8df); white-space: nowrap; }
 .follow-state.found { background: #fff3d6; border-color: #c98a1b; color: #7a4f00; }
 :root[data-theme="dark"] .follow-state.found { background: #3a2f12; border-color: #edbf73; color: #edbf73; }
