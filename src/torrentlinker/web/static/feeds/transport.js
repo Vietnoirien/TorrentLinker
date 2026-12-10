@@ -85,13 +85,14 @@ function aMenu(anchor, items) {
   document.querySelectorAll(".assistant-menu").forEach((x) => x.remove());
   const menu = element("div", undefined, "assistant-menu");
   menu.setAttribute("role", "menu");
-  for (const [label, action, disabled] of items) {
+  for (const [label, action, disabled, reason] of items) {
     const b = button(label, async () => {
       menu.remove();
       await action();
     });
     b.setAttribute("role", "menuitem");
     b.disabled = !!disabled;
+    if (reason) b.title = reason;
     menu.append(b);
   }
   anchor.after(menu);

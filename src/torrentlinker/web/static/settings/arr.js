@@ -28,11 +28,14 @@ async function arrConnections(root) {
       await arrConnections(root);
     }));
     const preview = element("div");
+    const flow = id === "radarr" && saved ? arrImportFlow() : null;
     if (saved) actions.append(button(say("Preview import", "Simuler l’importation"), async () => {
       const report = await request("arr", {action: "preview", app: id});
       showImportPreview(preview, report);
+      flow?.showControls();
     }));
     fields.append(actions, result, preview);
+    if (flow) fields.append(flow.node);
   }
 }
 

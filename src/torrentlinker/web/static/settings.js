@@ -114,9 +114,13 @@ window.addEventListener("message", async (event) => {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         value = null;
       } else if (body.action === "state") value = await api("arr");
+      else if (body.action === "import-status" && body.app === "radarr")
+        value = await api("arr/radarr/import");
+      else if (body.action === "download-clients" && body.app === "radarr")
+        value = await api("arr/radarr/download-clients");
       else {
         if (!["sonarr", "radarr"].includes(body.app) ||
-            !["test", "connect", "disconnect", "preview"].includes(body.action))
+            !["test", "connect", "disconnect", "preview", "import"].includes(body.action))
           throw Error("Unknown source operation.");
         value = await api(`arr/${body.app}/${body.action}`, body.value || {});
       }

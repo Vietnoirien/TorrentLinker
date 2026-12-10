@@ -22,7 +22,13 @@
     sent: [say("Sent", "Envoyé"), "sent"],
     library: [say("In the library", "Dans la bibliothèque"), "lib"],
   });
-  const badge = (f, cls = "") => { const [t, k] = STATES()[f.state]; return el("span", t, `follow-state ${k} ${cls}`); };
+  // A film imported from Radarr stays inactive until Radarr stops (#256).
+  const heldText = (f) => say(`Starts when ${titleCase(f.held_source)} stops`, `Démarre quand ${titleCase(f.held_source)} s’arrête`);
+  const titleCase = (name) => name ? name[0].toUpperCase() + name.slice(1) : "";
+  const badge = (f, cls = "") => {
+    if (f.held_until_takeover) return el("span", heldText(f), `follow-state wait ${cls}`);
+    const [t, k] = STATES()[f.state]; return el("span", t, `follow-state ${k} ${cls}`);
+  };
   const score = (r) => {
     const s = el("span", r.score === null || r.score === undefined ? "?" : String(r.score), `media-score score-${r.color || "grey"} follow-score`);
     s.title = "ReleaseScore"; return s;
@@ -215,10 +221,11 @@
     if (f.note === "ignored") return say("Release ignored; the search goes on.", "Release ignorée ; la recherche continue.");
     return date + (f.detail ? say(`No release found (${f.detail}).`, `Aucune release trouvée (${f.detail}).`) : say("No release on the Indexers.", "Aucune release sur les Indexers."));
   };
+  const held = (f, node) => { if (f.held_until_takeover) { node.disabled = true; node.title = heldText(f); } return node; };
   function review(f) {
     const box = el("span", undefined, "follow-review");
     box.append(
-      btn(say("Approve", "Valider"), async () => { const r = await api(`follows/${f.id}/validate`, {}); toast(say(`Sent: ${f.found?.name || f.title}.`, `Envoyé : ${f.found?.name || f.title}.`)); void r; await changed(); }, "primary follow-validate"),
+      held(f, btn(say("Approve", "Valider"), async () => { const r = await api(`follows/${f.id}/validate`, {}); toast(say(`Sent: ${f.found?.name || f.title}.`, `Envoyé : ${f.found?.name || f.title}.`)); void r; await changed(); }, "primary follow-validate")),
       btn(say("Ignore", "Ignorer"), async () => { await api(`follows/${f.id}/ignore`, {}); toast(say(`Release ignored: ${f.title}. The search goes on.`, `Release ignorée : ${f.title}. La recherche continue.`)); await changed(); }, "follow-ignore"),
     );
     return box;
@@ -226,7 +233,7 @@
   function menuItems(f) {
     return [
       [say("Edit…", "Modifier…"), () => sheet(f)],
-      [say("Search now", "Chercher maintenant"), async () => { await api(`follows/${f.id}/search`, {}); toast(say(`Search done: ${f.title}.`, `Recherche faite : ${f.title}.`)); await changed(); }],
+      [say("Search now", "Chercher maintenant"), async () => { await api(`follows/${f.id}/search`, {}); toast(say(`Search done: ${f.title}.`, `Recherche faite : ${f.title}.`)); await changed(); }, !!f.held_until_takeover, f.held_until_takeover ? heldText(f) : ""],
       [say("Stop following", "Ne plus suivre"), () => stop(f)],
     ];
   }
