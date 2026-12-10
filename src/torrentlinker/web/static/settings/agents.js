@@ -160,95 +160,126 @@ async function loadAgents(background = false) {
         "empty",
       ),
     );
-  $("agent-proposals").replaceChildren(
-    ...data.proposals.map((p) => {
-      const row = element("details", undefined, "card");
-      const name =
-        data.connections.find((g) => g.id === p.grant_id)?.name || p.grant_id;
+  const pendingCount = data.proposals.filter((p) => p.status === "pending").length;
+  const activityTab = document.querySelector('[data-agent-tab="activity"]');
+  activityTab.textContent = say("Proposals and activity", "Propositions et activité") +
+    (pendingCount ? ` (${pendingCount})` : "");
+  const proposals = $("agent-proposals");
+  const history = element("details");
+  history.append(element("summary", say("Recent jobs", "Tâches récentes")));
+  proposals.replaceChildren(element("h3", pendingCount
+    ? say(`Awaiting approval (${pendingCount})`, `À approuver (${pendingCount})`)
+    : say("No decisions pending", "Aucune décision en attente")));
+  for (const p of data.proposals) {
+    const pending = p.status === "pending";
+    const row = element(pending ? "article" : "details", undefined, "card");
+    const name =
+      data.connections.find((g) => g.id === p.grant_id)?.name || p.grant_id;
+    const count = p.body.selection_rows?.length || p.body.hashes?.length || 0;
+    const client = clientNames.get(p.body.client_id) || p.body.client_id;
+    let action = p.body.kind === "manage" ? p.body.action : p.body.kind;
+    if (p.body.kind === "edit-queue-selection" && p.body.queue_action === "remove")
+      action = say(`Remove entries from the queue (${count})`, `Retirer des entrées de la file (${count})`);
+    if (p.body.kind === "send-queue")
+      action = say(`Start downloads (${count})`, `Démarrer les téléchargements (${count})`);
+    row.append(element(pending ? "h4" : "summary",
+      pending ? action : `${name} · ${action} · ${client} · ${p.status}`));
+    const details = element("pre");
+    if (pending) {
+      row.append(element("p", `${name} · ${client} · ${new Date(p.created * 1000).toLocaleString(language)}`));
+      const titles = (p.body.selection_rows || []).map((r) => r.title || r.name).filter(Boolean);
+      if (titles.length) {
+        const list = element("details");
+        list.append(element("summary", say("Affected titles", "Titres concernés")));
+        const items = element("ul");
+        for (const title of titles) items.append(element("li", title));
+        list.append(items);
+        row.append(list);
+      }
       row.append(
-        element(
-          "summary",
-          `${name} · ${p.body.kind} · ${p.body.client_id} · ${p.status}`,
+        button(say("Approve", "Approuver"), async () => {
+          if (
+            ["upload-send", "upload-reset", "upload-remove"].includes(
+              p.body.kind,
+            ) ||
+            (p.body.kind === "edit-queue-selection" &&
+              p.body.queue_action === "remove")
+          ) {
+            await aReview(p.id, loadAgents);
+            return;
+          }
+          const destructive =
+            p.body.kind === "manage" &&
+            ["remove", "delete"].includes(p.body.action);
+          if (destructive) {
+            const preview = await agentApi(`agents/proposals/${p.id}/review`);
+            if (
+              !confirm(
+                preview.client +
+                  "\n" +
+                  preview.warning +
+                  "\n\n" +
+                  preview.torrents
+                    .map((t) => t.name + "\n" + t.folder)
+                    .join("\n"),
+              )
+            )
+              return;
+          }
+          await approveAgentProposal(p.id);
+          await loadAgents();
+        }),
+        button(say("Reject", "Refuser"), async () => {
+          await agentApi(`agents/proposals/${p.id}/reject`, {});
+          await loadAgents();
+        }),
+      );
+    }
+    if (!pending) {
+      const technical = element("details");
+      technical.append(element("summary", say("Technical details", "Détails techniques")), details);
+      technical.ontoggle = () => {
+        if (technical.open && !details.textContent) details.textContent = JSON.stringify(p.body, null, 2);
+      };
+      row.append(technical);
+    }
+    if (!pending && p.job_id)
+      row.append(
+        button(say("View job", "Voir la tâche"), async () => {
+          const job = await agentApi(`jobs/${p.job_id}`);
+          details.parentElement.open = true;
+          details.textContent = JSON.stringify(job, null, 2);
+        }),
+        button(say("Cancel job", "Annuler la tâche"), async () => {
+          await agentApi(`jobs/${p.job_id}/cancel`, {});
+          await loadAgents();
+        }),
+      );
+    if (!pending && p.body.kind === "send-queue")
+      row.append(
+        button(
+          say(
+            "Release uncertain storage reservation",
+            "Libérer la réserve disque incertaine",
+          ),
+          async () => {
+            if (
+              !confirm(
+                say(
+                  "Check the Torrent Client first. Confirm that this send has finished or did not start. Daily spending stays counted.",
+                  "Vérifiez d'abord le client torrent. Confirmez que cet envoi est terminé ou n'a pas démarré. Le budget quotidien reste débité.",
+                ),
+              )
+            )
+              return;
+            await agentApi(`agents/proposals/${p.id}/release-storage`, {});
+            await loadAgents();
+          },
         ),
       );
-      const details = element("pre", JSON.stringify(p.body, null, 2));
-      row.append(details);
-      if (p.status === "pending") {
-        row.append(
-          button(say("Approve", "Approuver"), async () => {
-            if (
-              ["upload-send", "upload-reset", "upload-remove"].includes(
-                p.body.kind,
-              ) ||
-              (p.body.kind === "edit-queue-selection" &&
-                p.body.queue_action === "remove")
-            ) {
-              await aReview(p.id, loadAgents);
-              return;
-            }
-            const destructive =
-              p.body.kind === "manage" &&
-              ["remove", "delete"].includes(p.body.action);
-            if (destructive) {
-              const preview = await agentApi(`agents/proposals/${p.id}/review`);
-              if (
-                !confirm(
-                  preview.client +
-                    "\n" +
-                    preview.warning +
-                    "\n\n" +
-                    preview.torrents
-                      .map((t) => t.name + "\n" + t.folder)
-                      .join("\n"),
-                )
-              )
-                return;
-            }
-            await approveAgentProposal(p.id);
-            await loadAgents();
-          }),
-          button(say("Reject", "Refuser"), async () => {
-            await agentApi(`agents/proposals/${p.id}/reject`, {});
-            await loadAgents();
-          }),
-        );
-      }
-      if (p.job_id)
-        row.append(
-          button(say("View job", "Voir la tâche"), async () => {
-            const job = await agentApi(`jobs/${p.job_id}`);
-            details.textContent = JSON.stringify(job, null, 2);
-          }),
-          button(say("Cancel job", "Annuler la tâche"), async () => {
-            await agentApi(`jobs/${p.job_id}/cancel`, {});
-            await loadAgents();
-          }),
-        );
-      if (p.body.kind === "send-queue")
-        row.append(
-          button(
-            say(
-              "Release uncertain storage reservation",
-              "Libérer la réserve disque incertaine",
-            ),
-            async () => {
-              if (
-                !confirm(
-                  say(
-                    "Check the Torrent Client first. Confirm that this send has finished or did not start. Daily spending stays counted.",
-                    "Vérifiez d'abord le client torrent. Confirmez que cet envoi est terminé ou n'a pas démarré. Le budget quotidien reste débité.",
-                  ),
-                )
-              )
-                return;
-              await agentApi(`agents/proposals/${p.id}/release-storage`, {});
-              await loadAgents();
-            },
-          ),
-        );
-      return row;
-    }),
-  );
+    (pending ? proposals : history).append(row);
+  }
+  if (data.proposals.length > pendingCount) proposals.append(history);
   $("agent-goals").replaceChildren(
     ...data.goals.map((g) => element("pre", JSON.stringify(g.body, null, 2))),
   );

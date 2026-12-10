@@ -493,3 +493,20 @@ def test_disabling_agent_access_cancels_jobs_beyond_the_display_page(tmp_path):
         assert browser.put("/api/agents", json={"enabled": False}).status_code == 200
         assert stopped.wait(2)
         assert finished(browser, pending["job_id"])["status"] == "cancelled"
+
+
+def test_snapshot_keeps_all_pending_proposals_ahead_of_recent_history(tmp_path):
+    from torrentlinker.agent.access import Access
+
+    access = Access(tmp_path)
+    try:
+        with access.db:
+            access.db.executemany(
+                "INSERT INTO proposals (id, body, created, status) VALUES (?, '{}', ?, ?)",
+                [(str(i), i, "pending" if i < 105 else "finished") for i in range(210)],
+            )
+        proposals = access.snapshot()["proposals"]
+        assert [p["created"] for p in proposals[:105]] == list(range(104, -1, -1))
+        assert [p["created"] for p in proposals[105:]] == list(range(209, 109, -1))
+    finally:
+        access.db.close()

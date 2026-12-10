@@ -169,7 +169,12 @@ class Access:
             ]
             proposals = [
                 {**dict(r), "body": json.loads(r["body"])}
-                for r in self.db.execute("SELECT * FROM proposals ORDER BY created DESC LIMIT 100")
+                for query in (
+                    "SELECT * FROM proposals WHERE status='pending' ORDER BY created DESC",
+                    "SELECT * FROM proposals WHERE status!='pending' "
+                    "ORDER BY created DESC LIMIT 100",
+                )
+                for r in self.db.execute(query)
             ]
             return {
                 "enabled": self.enabled,
