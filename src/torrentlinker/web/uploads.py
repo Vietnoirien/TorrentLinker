@@ -121,7 +121,7 @@ class Uploads:
         )
         chosen = (
             form.options
-            if stored
+            if stored and form.options
             else (form.options or profile.suggested_options(item, ignore, types))
         )
         for kind in types:
