@@ -7,6 +7,7 @@ import ntpath
 import os
 import posixpath
 import stat
+import time
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,34 @@ def _related(entry: Path, other: Path) -> bool:
     return entry == other or entry.is_relative_to(other) or other.is_relative_to(entry)
 
 
+# The torrents' hard-linked files, per disk: walking every torrent's tree is slow on a large
+# library, so the map is kept a short while for the same torrents (#248).
+_SHARED_FOR = 120.0
+_shared_cache: dict[int, tuple[float, frozenset[str], dict[tuple[int, int], dict[str, Any]]]] = {}
+
+
+def _shared(
+    device: int, seeds: list[tuple[Path, dict[str, Any]]]
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """The identities of the hard-linked files of the torrents on this disk, to their torrent."""
+    tops = frozenset(str(top) for top, _ in seeds)
+    kept = _shared_cache.get(device)
+    now = time.monotonic()
+    if kept is not None and kept[1] == tops and now - kept[0] < _SHARED_FOR:
+        return kept[2]
+    shared: dict[tuple[int, int], dict[str, Any]] = {}
+    for top, info in seeds:
+        try:
+            if top.lstat().st_dev != device:
+                continue  # a hard link never crosses disks
+        except OSError:
+            continue
+        for identity in _hardlinks(top):
+            shared.setdefault(identity, info)
+    _shared_cache[device] = (now, tops, shared)
+    return shared
+
+
 def annotate(
     folder: Path,
     entries: list[dict[str, Any]],
@@ -150,10 +179,7 @@ def annotate(
             names = _hardlinks(path)
             if names:
                 if shared is None:
-                    shared = {}
-                    for top, info in seeds:
-                        for identity in _hardlinks(top):
-                            shared.setdefault(identity, info)
+                    shared = _shared(next(iter(names))[0], seeds)
                 found = next((shared[i] for i in names if i in shared), None)
                 if found:
                     related = [found]
