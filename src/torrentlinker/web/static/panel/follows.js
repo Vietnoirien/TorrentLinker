@@ -26,6 +26,7 @@
   const heldText = (f) => say(`Starts when ${titleCase(f.held_source)} stops`, `Démarre quand ${titleCase(f.held_source)} s’arrête`);
   const titleCase = (name) => name ? name[0].toUpperCase() + name.slice(1) : "";
   const badge = (f, cls = "") => {
+    if (isSeries(f)) { const [t, k] = STATES()[seriesState(f)]; return el("span", t, `follow-state ${k} ${cls}`); }
     if (f.held_until_takeover) return el("span", heldText(f), `follow-state wait ${cls}`);
     const [t, k] = STATES()[f.state]; return el("span", t, `follow-state ${k} ${cls}`);
   };
@@ -47,6 +48,39 @@
     cutoff: [say("Cutoff", "Seuil"), say("A ReleaseScore score. Once the film’s file reaches it, it is no longer replaced.", "Un score ReleaseScore. Dès que le fichier du film l’atteint, il n’est plus remplacé.")],
     retry: [say("Try another release", "Essayer une autre release"), say("A download that fails cleanly (client error, failed Verification, stalled too long) is blocked, and the follow picks the next release. An uncertain send still waits for your review.", "Un téléchargement qui échoue nettement (erreur du client, Vérification échouée, bloqué trop longtemps) est bloqué, et le suivi prend la release suivante. Un envoi incertain attend toujours votre validation.")],
   });
+  // Proposé (#253-#255): the three switches of a series follow.
+  const SERIES_SW = () => ({
+    newSeasons: [say("Follow new seasons", "Suivre les nouvelles saisons"), say("A season that comes out after this follow was made is followed too. Off: only the ticked seasons.", "Une saison qui sort après la création du suivi est suivie aussi. Désactivé : seulement les saisons cochées.")],
+    specials: [say("Specials (season 0)", "Épisodes spéciaux (saison 0)"), say("Takes the specials of the series, the episodes of season 0. Off by default: they are rarely wanted.", "Prend les épisodes spéciaux de la série, ceux de la saison 0. Désactivé par défaut : ils sont rarement voulus.")],
+    episodes: [say("Episodes as they air", "Épisodes à la diffusion"), say("Takes each episode as it appears instead of waiting for the season pack. A season that already has an episode never takes a pack later, except as an upgrade.", "Prend chaque épisode dès qu’il paraît au lieu d’attendre le pack de la saison. Une saison qui a déjà un épisode ne prend plus de pack ensuite, sauf en mise à niveau.")],
+    seasons: [say("Seasons", "Saisons"), say("Tick the seasons this follow takes. A season already in the library, or already sent, is not taken again.", "Cochez les saisons que ce suivi prend. Une saison déjà dans la médiathèque, ou déjà envoyée, n’est pas reprise.")],
+  });
+  const SEASON_STATES = () => ({
+    library: [say("In the library", "Dans la médiathèque"), "lib", "✓"],
+    sent: [say("Sent", "Envoyée"), "sent", say("sent", "envoyé")],
+    found: [say("To review", "À valider"), "found", say("to review", "à valider")],
+    waiting: [say("Waiting", "En attente"), "wait", say("waiting", "en attente")],
+    none: [say("Waiting", "En attente"), "wait", say("waiting", "en attente")],
+  });
+  const seasonKey = (st) => (!st.followed ? "off" : st.state);
+  const seasonsShown = (f) => f.season_states.filter((st) => st.season > 0 || st.followed);
+  // The state of a series follow as a whole, for its badge and the Suivis filters.
+  const seriesState = (f) => {
+    if (f.held_until_takeover) return "waiting";
+    if (f.targets.some((t) => t.state === "found")) return "found";
+    const followed = f.season_states.filter((st) => st.followed);
+    if (followed.length && followed.every((st) => st.state === "library")) return "library";
+    if (followed.some((st) => st.state === "sent")) return "sent";
+    return "waiting";
+  };
+  const chip = (st) => {
+    const [full, tone, short] = SEASON_STATES()[st.state] || SEASON_STATES().none;
+    const off = !st.followed, label = off ? say("not followed", "non suivie") : short;
+    const c = el("span", off ? `S${st.season} ${label}` : st.state === "library" ? `S${st.season} ✓` : `S${st.season} ${label}`, `follow-chip ${off ? "off" : tone}`);
+    c.title = off ? say(`Season ${st.season}: not followed`, `Saison ${st.season} : non suivie`) : say(`Season ${st.season}: ${full}`, `Saison ${st.season} : ${full}`);
+    return c;
+  };
+  const seasonChips = (f) => { const box = el("div", undefined, "follow-chips"); for (const st of seasonsShown(f)) box.append(chip(st)); return box; };
   const cutoffInput = (get, on) => { const i = el("input"); i.type = "number"; i.min = 0; i.max = 100; i.value = get(); i.setAttribute("aria-label", SW().cutoff[0]); i.className = "follow-cutoff"; i.onchange = () => on(Number(i.value)); return i; };
   const GLOBAL_TIP = () => ({
     auto: say("Starting value of new follows; each one can change it. Off: a release found waits for your approval.", "Valeur de départ des nouveaux suivis ; chacun peut la changer. Désactivé : une release trouvée attend votre validation."),
@@ -54,8 +88,13 @@
   });
   const delayLabel = (m) => (m === 0 ? say("None", "Aucun") : m < 1440 ? `${m / 60} h` : say(`${m / 1440} d`, `${m / 1440} j`));
 
-  let cache = null;
-  const load = async () => (cache = await api("follows"));
+  let cache = null, scache = null;
+  // Proposé (#253-#255): the Owner's series follows come from their own route and are read beside the films'.
+  const load = async () => { const [films, series] = await Promise.all([api("follows"), api("follows/series")]); scache = series; return (cache = films); };
+  const seriesList = () => scache?.follows || [];
+  const seriesByTmdb = (tmdb) => seriesList().find((f) => f.tmdb === String(tmdb));
+  const isSeries = (f) => Array.isArray(f.season_states);
+  const route = (f) => (isSeries(f) ? `follows/series/${f.id}` : `follows/${f.id}`);
   const list = () => cache?.follows || [];
   const byTmdb = (tmdb) => list().find((f) => f.tmdb === String(tmdb));
   const libraryName = (id, options = cache?.options) => (id === "auto" ? say("Auto", "Auto") : options?.libraries.find((l) => l.id === id)?.label || id);
@@ -67,6 +106,7 @@
 
   // ---- The follow's sheet (Modifier…) -------------------------------------------------------
   function sheet(f) {
+    if (isSeries(f)) return seriesSheet(f);
     const o = cache.options, d = { library: f.library, auto: f.auto, delay: f.delay, profile: f.profile, keep_library: f.keep_library, upgrade: f.upgrade, cutoff: f.cutoff, retry: f.retry };
     const dialog = el("dialog", undefined, "follow-dialog");
     const head = el("div", undefined, "follow-head");
@@ -98,7 +138,7 @@
     document.body.append(dialog); dialog.showModal();
     return dialog;
   }
-  async function stop(f) { await api(`follows/${f.id}`, undefined, "DELETE"); toast(say(`Follow stopped: ${f.title}.`, `Suivi arrêté : ${f.title}.`)); await changed(); }
+  async function stop(f) { await api(route(f), undefined, "DELETE"); toast(say(`Follow stopped: ${f.title}.`, `Suivi arrêté : ${f.title}.`)); await changed(); }
   async function changed() { await load(); document.dispatchEvent(new CustomEvent("follows-changed")); }
 
   function switchNode(on, label, tip, onChange) {
@@ -114,6 +154,80 @@
     t.addEventListener("click", (e) => { if (e.target.closest(".info")) return; flip(); });
     t.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && e.target === t) { e.preventDefault(); flip(); } });
     return t;
+  }
+
+  // ---- Proposé (#253-#255): the sheet of a series follow (Modifier…) -------------------------------
+  function seriesSheet(f) {
+    const o = cache.options;
+    const d = { seasons: [...f.seasons], new_seasons: f.new_seasons, specials: f.specials, episodes: f.episodes, library: f.library, auto: f.auto, delay: f.delay, profile: f.profile, keep_library: f.keep_library, upgrade: f.upgrade, cutoff: f.cutoff, retry: f.retry };
+    const dialog = el("dialog", undefined, "follow-dialog follow-dialog-series");
+    const head = el("div", undefined, "follow-head");
+    const title = el("div"); const h2 = el("h2", say("Follow of the series", "Suivi de la série")); h2.append(" ", info(say("A follow keeps this series complete: it takes the seasons ticked here, and the new ones when the switch is on, from every Indexer.", "Un suivi garde cette série complète : il prend les saisons cochées ici, et les nouvelles si l’interrupteur est actif, sur tous les Indexers.")));
+    const airing = f.status && !/ended|canceled/i.test(f.status) ? say(" · airing", " · en cours") : f.status ? say(" · ended", " · terminée") : "";
+    title.append(h2, el("p", `${f.title} (${f.year})${airing}`, "follow-sub"));
+    head.append(posterNode(f), title); dialog.append(head);
+    // the seasons, each with its state
+    const box = el("div", undefined, "follow-seasons");
+    const lab = el("div", undefined, "follow-seasons-title"); lab.append(el("span", SERIES_SW().seasons[0]), " ", info(SERIES_SW().seasons[1])); box.append(lab);
+    const known = f.season_states.filter((st) => st.season > 0);
+    const list = el("ul", undefined, "follow-season-list");
+    for (const st of known) {
+      const li = el("li"), l = el("label", undefined, "follow-season"), c = el("input"); c.type = "checkbox"; c.checked = d.seasons.includes(st.season) || (d.new_seasons && st.season > f.baseline);
+      c.onchange = () => { d.seasons = c.checked ? [...new Set([...d.seasons, st.season])].sort((a, b) => a - b) : d.seasons.filter((n) => n !== st.season); };
+      const [full, tone] = SEASON_STATES()[st.state] || SEASON_STATES().none;
+      l.append(c, el("span", say(`Season ${st.season}`, `Saison ${st.season}`), "follow-season-name"));
+      li.append(l, el("span", c.checked ? full : say("Not followed", "Non suivie"), `follow-state ${c.checked ? tone : "off"} follow-season-state`));
+      c.addEventListener("change", () => { li.lastChild.textContent = c.checked ? full : say("Not followed", "Non suivie"); li.lastChild.className = `follow-state ${c.checked ? tone : "off"} follow-season-state`; });
+      list.append(li);
+    }
+    box.append(list); dialog.append(box);
+    const own = (pair, key) => { const b = el("div", undefined, "follow-field follow-switch"); b.append(switchNode(d[key], pair[0], pair[1], (v) => { d[key] = v; })); return b; };
+    dialog.append(own(SERIES_SW().newSeasons, "new_seasons"), own(SERIES_SW().specials, "specials"), own(SERIES_SW().episodes, "episodes"));
+    const field = (label, tip, input) => { const l = el("label", undefined, "follow-field"); const t = el("span", label); t.append(" ", info(tip)); l.append(t, input); return l; };
+    const select = (options, value, on) => { const n = el("select"); for (const [v, t] of options) n.append(new Option(t, v)); n.value = value; n.onchange = () => on(n.value); return n; };
+    dialog.append(el("div", undefined, "follow-sheet-rule"),
+      field(say("Library", "Bibliothèque"), TEXT().library.replace(/film/, "series"), select(o.libraries.map((l) => [l.id, libraryName(l.id)]), d.library, (v) => (d.library = v))),
+      (() => { const b = el("div", undefined, "follow-field follow-switch"); b.append(switchNode(d.auto, say("Download automatically", "Télécharger automatiquement"), TEXT().auto, (v) => (d.auto = v))); return b; })(),
+      field(say("Delay before choosing", "Délai avant de choisir"), TEXT().delay, select(o.delays.map((m) => [String(m), delayLabel(m)]), String(d.delay), (v) => (d.delay = Number(v)))),
+      field(say("ReleaseScore profile", "Profil ReleaseScore"), TEXT().profile, select([["", say(`Active profile (${o.profiles.active})`, `Profil actif (${o.profiles.active})`)], ...o.profiles.names.map((p) => [p, p])], d.profile, (v) => (d.profile = v))));
+    const own2 = (label, tip, key) => { const b = el("div", undefined, "follow-field follow-switch"); b.append(switchNode(d[key], label, tip, (v) => { d[key] = v; if (key === "upgrade") cutoffRow.hidden = !v; })); return b; };
+    const cutoffRow = el("label", undefined, "follow-field follow-cutoff-row"); cutoffRow.hidden = !d.upgrade;
+    { const t = el("span", SW().cutoff[0] + " ReleaseScore"); t.append(" ", info(SW().cutoff[1])); cutoffRow.append(t, cutoffInput(() => d.cutoff, (v) => (d.cutoff = v))); }
+    dialog.append(own2(SW().keep[0], SW().keep[1], "keep_library"), own2(SW().upgrade[0], SW().upgrade[1], "upgrade"), cutoffRow, own2(SW().retry[0], SW().retry[1], "retry"));
+    const actions = el("div", undefined, "follow-actions");
+    actions.append(
+      btn(say("Save", "Enregistrer"), async () => { await api(`follows/series/${f.id}`, d, "PATCH"); toast(say(`Follow saved: ${f.title}.`, `Suivi enregistré : ${f.title}.`)); dialog.close(); await changed(); }, "primary"),
+      btn(say("Cancel", "Annuler"), () => dialog.close()),
+      btn(say("Stop following", "Ne plus suivre"), async () => { await stop(f); dialog.close(); }, "follow-stop"),
+    );
+    dialog.append(actions);
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog); dialog.showModal();
+    return dialog;
+  }
+
+  // ---- Proposé: Suivre on the Owner's series panel (Médias, Séries) ---------------------------------
+  function seriesActions(s, host) {
+    const tmdb = String(s.tmdb || "");
+    if (!/^\d{1,9}$/.test(tmdb) || (typeof state !== "undefined" && state.setup?.owner === false)) return;
+    const box = el("div", undefined, "media-replace follow-line");
+    const tip = () => say(
+      `Follows every known season, plus the new ones as they come. Specials off, episodes as they air ${cache?.settings.episodes ? "on" : "off"}, the other settings by default. Edit the details afterwards in RSS > Suivis.`,
+      `Suit toutes les saisons connues, et les nouvelles à leur sortie. Épisodes spéciaux désactivés, épisodes à la diffusion ${cache?.settings.episodes ? "activé" : "désactivé"}, autres réglages par défaut. Détails modifiables ensuite dans RSS > Suivis.`);
+    const node = switchNode(!!seriesByTmdb(tmdb), say("Follow", "Suivre"), tip(), async (v) => {
+      if (v) {
+        await api("follows/series", { tmdb, title: s.title, year: String(s.year || ""), client_id: typeof mediaClient === "function" ? mediaClient() : undefined });
+        toast(say(`Following: ${s.title}. All the seasons, editable in RSS > Suivis.`, `Suivi : ${s.title}. Toutes les saisons, modifiable dans RSS > Suivis.`));
+      } else {
+        const f = seriesByTmdb(tmdb);
+        if (f) { await api(`follows/series/${f.id}`, undefined, "DELETE"); toast(say(`Follow stopped: ${s.title}.`, `Suivi arrêté : ${s.title}.`)); }
+      }
+      await changed();
+    });
+    node.dataset.follow = tmdb;
+    box.append(node); host.append(box);
+    if (!cache) load().then(() => { node.setAttribute("aria-checked", String(!!seriesByTmdb(tmdb))); }).catch(() => {});
+    else node.setAttribute("aria-checked", String(!!seriesByTmdb(tmdb)));
   }
 
   // ---- Suivre on a film's panel (Médias) -----------------------------------------------------
@@ -161,11 +275,11 @@
     const o = cache.settings, bar = el("div", undefined, "follow-global");
     if (folded()) {
       bar.classList.add("folded");
-      const on = [o.keep_library, o.upgrade, o.retry].filter(Boolean).length;
+      const on = [o.keep_library, o.upgrade, o.retry, o.episodes].filter(Boolean).length;
       bar.append(
         el("span", say(`Auto download: ${o.auto ? "on" : "off"}`, `Téléchargement auto : ${o.auto ? "activé" : "désactivé"}`), "follow-sum-main"),
         el("span", say(`${o.daily_gb} GB · ${o.daily_torrents} torrents a day · reserve ${o.reserve_gb} GB`, `${o.daily_gb} Go · ${o.daily_torrents} torrents/jour · réserve ${o.reserve_gb} Go`), "muted"),
-        el("span", say(`New follows: ${on}/3 options`, `Nouveaux suivis : ${on}/3 options`), "muted"),
+        el("span", say(`New follows: ${on}/4 options`, `Nouveaux suivis : ${on}/4 options`), "muted"),
         chevron(true, bar));
       return bar;
     }
@@ -188,7 +302,9 @@
       const up = el("span", undefined, "follow-upgrade-group");
       const cut = el("label", undefined, "follow-cutoff-label"); cut.append(el("span", say("up to score", "jusqu’au score")), cutoffInput(() => o.upgrade_cutoff, (v) => setSettings({ upgrade_cutoff: v })));
       up.append(sw("upgrade", "upgrade"), cut);
-      row.append(el("span", say("For new follows", "Pour les nouveaux suivis"), "follow-limits-title"), sw("keep", "keep_library"), up, sw("retry", "retry"));
+      const eps = switchNode(o.episodes, SERIES_SW().episodes[0], SERIES_SW().episodes[1], (v) => setSettings({ episodes: v })); // Proposé: the default of new series follows
+      eps.classList.add("follow-proposed");
+      row.append(el("span", say("For new follows", "Pour les nouveaux suivis"), "follow-limits-title"), sw("keep", "keep_library"), up, sw("retry", "retry"), eps);
       bar.append(row);
     }
     return bar;
@@ -230,13 +346,39 @@
     );
     return box;
   }
+  // Proposé: the targets of a series follow awaiting the Owner (a season pack, or an episode when they air).
+  const targetLabel = (t) => (t.kind === "episode" ? `S${t.season}E${t.episode}` : t.kind === "integrale" ? say("Complete", "Intégrale") : `S${t.season}`);
+  const targetLine = (f, t) => {
+    const r = t.release, line = el("div", undefined, "follow-release");
+    const name = el("span", r.name, "follow-release-name"); name.title = r.name;
+    line.append(el("span", targetLabel(t), "follow-target"), score(r), name, el("span", `${size(r.size)} · ${say(`${r.seeders} seeders`, `${r.seeders} sources`)} · ${r.indexer}`, "follow-release-facts"));
+    return line;
+  };
+  const seriesNote = (f) => {
+    const waiting = f.targets.filter((t) => t.state === "waiting");
+    if (f.note === "blocked") return say(`Waiting: ${f.detail}`, `En attente : ${f.detail}`);
+    if (waiting.length) return say("A release was seen; the choice is made after the delay.", "Une release a été vue ; le choix se fait après le délai.");
+    if (f.season_states.length && seriesState(f) === "library") return say("Every followed season is in the library.", "Toutes les saisons suivies sont dans la médiathèque.");
+    const last = f.sent[f.sent.length - 1];
+    if (seriesState(f) === "sent" && last) return say(`Sent ${ago(last.at)}${last.auto ? " automatically" : ""}: ${last.name}`, `Envoyé ${ago(last.at)}${last.auto ? " automatiquement" : ""} : ${last.name}`);
+    return say("No release on the Indexers.", "Aucune release sur les Indexers.");
+  };
+  function seriesReview(f, t) {
+    const box = el("span", undefined, "follow-review");
+    box.append(
+      held(f, btn(say("Approve", "Valider"), async () => { await api(`follows/series/${f.id}/validate`, { target: t.target }); toast(say(`Sent: ${t.release.name}.`, `Envoyé : ${t.release.name}.`)); await changed(); }, "primary follow-validate")),
+      btn(say("Ignore", "Ignorer"), async () => { await api(`follows/series/${f.id}/ignore`, { target: t.target }); toast(say(`Release ignored: ${f.title} ${targetLabel(t)}. The search goes on.`, `Release ignorée : ${f.title} ${targetLabel(t)}. La recherche continue.`)); await changed(); }, "follow-ignore"),
+    );
+    box.firstChild.title = `${say("Approve", "Valider")} ${targetLabel(t)}`; box.lastChild.title = `${say("Ignore", "Ignorer")} ${targetLabel(t)}`;
+    return box;
+  }
   function menuItems(f) {
     return [
       [say("Edit…", "Modifier…"), () => sheet(f)],
-      [say("Search now", "Chercher maintenant"), async () => { await api(`follows/${f.id}/search`, {}); toast(say(`Search done: ${f.title}.`, `Recherche faite : ${f.title}.`)); await changed(); }, !!f.held_until_takeover, f.held_until_takeover ? heldText(f) : ""],
+      [say("Search now", "Chercher maintenant"), async () => { await api(`${route(f)}/search`, {}); toast(say(`Search done: ${f.title}.`, `Recherche faite : ${f.title}.`)); await changed(); }, !!f.held_until_takeover, f.held_until_takeover ? heldText(f) : ""],
       [say("Stop following", "Ne plus suivre"), () => stop(f)],
     ];
   }
 
-  window.TLFollow = { SW, cutoffInput, load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, globalBar, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
+  window.TLFollow = { seriesList, seriesByTmdb, isSeries, seriesState, seasonChips, targetLine, seriesNote, seriesReview, seriesActions, SERIES_SW, SW, cutoffInput, load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, globalBar, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
 })();

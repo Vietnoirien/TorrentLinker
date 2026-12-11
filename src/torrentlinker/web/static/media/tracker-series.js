@@ -162,7 +162,7 @@
     return asking(s).some(r => seasonOfAsk(r) === season.n) ? [say("Requested", "Demandée"), "asked"] : null;
   };
   TS.actions = (s, copy, actions) => {
-    if (owner()) return;
+    if (owner()) { TLFollow.seriesActions(s, actions); return; } // Proposé (#253): the Owner's Suivre switch
     const mine = asking(s), seasons = mine.map(seasonOfAsk).sort((a, b) => a - b);
     if (mine.length) {
       const first = mine[0], [label, tone] = requestState(first), line = element("div", undefined, "media-request-state");

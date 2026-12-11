@@ -335,6 +335,7 @@ def detail(
         ),
         "seasons": out,
         "status": (entry["meta"] or {}).get("status") or "",
+        **({"tmdb": str(entry["tmdb"] or "")} if actor.owner else {}),  # the Owner follows by it
     }
 
 

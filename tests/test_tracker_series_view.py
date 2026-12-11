@@ -111,6 +111,7 @@ def test_a_pack_can_be_asked_for_and_the_owner_sees_every_release(media):
     owner = view.detail(media, "c", "a", OWNER_ACTOR)
     assert [r["name"] for r in owner["seasons"][2]["releases"]] == ["Show.S03E01", "Show.S03E02"]
     assert owner["seasons"][0]["releases"][0]["kind"] == "season"
+    assert owner["tmdb"] == "1" and "tmdb" not in panel  # the Owner follows a series by it
 
 
 def test_a_hidden_series_is_as_missing_as_an_unknown_one(media):

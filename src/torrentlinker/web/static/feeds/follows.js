@@ -3,20 +3,22 @@
    last search, the release found, and Valider / Ignorer / ⋯. The header holds the automatic-download
    default and the daily limits (#246). */
 const feedFollow = { tab: "subs", filter: "all" };
+// Proposé (#253-#255): a series follow is listed beside the films; its state is the one of the whole.
+const feedFollowState = (f) => (TLFollow.isSeries(f) ? TLFollow.seriesState(f) : f.state);
 const feedFollowFilters = () => [
   ["all", feedText("All", "Tous"), () => true],
-  ["found", feedText("To review", "À valider"), (f) => f.state === "found"],
-  ["waiting", feedText("Waiting", "En attente"), (f) => f.state === "waiting"],
-  ["sent", feedText("Sent", "Envoyés"), (f) => f.state === "sent"],
-  ["library", feedText("In the library", "Dans la bibliothèque"), (f) => f.state === "library"],
+  ["found", feedText("To review", "À valider"), (f) => feedFollowState(f) === "found"],
+  ["waiting", feedText("Waiting", "En attente"), (f) => feedFollowState(f) === "waiting"],
+  ["sent", feedText("Sent", "Envoyés"), (f) => feedFollowState(f) === "sent"],
+  ["library", feedText("In the library", "Dans la bibliothèque"), (f) => feedFollowState(f) === "library"],
 ];
 // Called by loadFeeds once the side head is drawn; true when the Suivis tab took the page over.
 async function feedFollowsHook(sequence) {
   const head = $("feeds-side-head");
   let list = [];
-  try { await TLFollow.load(); list = TLFollow.list(); } catch { /* the tab still draws, empty */ }
+  try { await TLFollow.load(); list = [...TLFollow.list(), ...TLFollow.seriesList()]; } catch { /* the tab still draws, empty */ }
   if (sequence !== loadSequence) return true;
-  const toValidate = list.filter((f) => f.state === "found").length;
+  const toValidate = list.filter((f) => feedFollowState(f) === "found").length;
   const tabs = element("div", undefined, "follow-tabs");
   tabs.setAttribute("role", "tablist");
   const tab = (id, label, extra) => {
@@ -49,31 +51,41 @@ function feedFollowsBody(list, toValidate) {
   const titles = element("div", undefined, "feed-titles");
   titles.append(
     element("h2", feedFollow.filter === "all" ? feedText("Follows", "Suivis") : label),
-    element("p", feedText(`${list.length} followed films${toValidate ? ` · ${toValidate} to review` : ""}`, `${list.length} films suivis${toValidate ? ` · ${toValidate} à valider` : ""}`), "muted"),
+    element("p", (() => { const nf = list.filter((f) => !TLFollow.isSeries(f)).length, ns = list.length - nf; return feedText(`${nf} followed films · ${ns} series${toValidate ? ` · ${toValidate} to review` : ""}`, `${nf} films suivis · ${ns} séries${toValidate ? ` · ${toValidate} à valider` : ""}`); })(), "muted"),
   );
   const info = element("span");
   info.innerHTML = TLInfo.html(feedText(
-    "A follow is the Owner’s wish to have a film: it looks on every Indexer (the c411 Catalogue, RSS, paced searches) and waits for your approval, or sends the best verified release on its own when Download automatically is on. You follow a film from Médias.",
-    "Un suivi est la volonté de l’Owner d’avoir un film : il cherche sur tous les Indexers (Catalogue c411, RSS, recherches espacées) et attend votre validation, ou envoie seul la meilleure release vérifiée si Télécharger automatiquement est actif. On suit un film depuis Médias."), feedText("More info", "Plus d’infos"));
+    "A follow is the Owner’s wish to have a film or a series: it looks on every Indexer (the c411 Catalogue, RSS, paced searches) and waits for your approval, or sends the best verified release on its own when Download automatically is on. You follow a film or a series from Médias.",
+    "Un suivi est la volonté de l’Owner d’avoir un film ou une série : il cherche sur tous les Indexers (Catalogue c411, RSS, recherches espacées) et attend votre validation, ou envoie seul la meilleure release vérifiée si Télécharger automatiquement est actif. On suit un film ou une série depuis Médias."), feedText("More info", "Plus d’infos"));
   const header = element("div", undefined, "feed-header");
   header.append(titles, info.firstChild);
   body.replaceChildren(header, TLFollow.globalBar());
   const wrap = element("div", undefined, "table-wrap"), table = element("table"), thead = element("thead"), hr = element("tr");
-  for (const h of [feedText("Film", "Film"), feedText("State", "État"), feedText("Release found", "Release trouvée"), ""]) hr.append(element("th", h));
+  for (const h of [feedText("Title", "Titre"), feedText("State", "État"), feedText("Release found", "Release trouvée"), ""]) hr.append(element("th", h));
   thead.append(hr); table.append(thead);
   const tbody = element("tbody");
   if (!rows.length) { const tr = element("tr"), td = element("td", feedText("No follow here.", "Aucun suivi ici."), "muted"); td.colSpan = 4; tr.append(td); tbody.append(tr); }
   for (const f of rows) {
+    const series = TLFollow.isSeries(f);
     const tr = element("tr"); tr.dataset.follow = f.id;
     const film = element("td"), cell = element("div", undefined, "follow-film"), name = element("div");
-    name.append(element("strong", f.title), element("div", `${f.year} · ${TLFollow.libraryName(f.library)}${f.auto ? feedText(" · auto", " · auto") : ""}`, "muted"));
+    const title = element("strong", f.title); if (series) title.append(element("span", feedText("Series", "Série"), "follow-kind"));
+    name.append(title, element("div", `${f.year} · ${TLFollow.libraryName(f.library)}${f.auto ? feedText(" · auto", " · auto") : ""}`, "muted"));
     cell.append(TLFollow.posterNode(f), name); film.append(cell);
-    const stateCell = element("td");
-    stateCell.append(TLFollow.badge(f), element("div", f.last_search ? feedText("Search ", "Recherche ") + TLFollow.ago(f.last_search) : feedText("Not searched yet", "Pas encore cherché"), "muted follow-last"));
-    const releaseCell = element("td"), line = TLFollow.foundLine(f);
-    if (line) releaseCell.append(line); else releaseCell.append(element("span", TLFollow.stateNote(f), "muted"));
-    const actions = element("td", undefined, "follow-row-actions");
-    if (f.state === "found") actions.append(TLFollow.review(f));
+    const stateCell = element("td"), releaseCell = element("td"), actions = element("td", undefined, "follow-row-actions");
+    stateCell.append(TLFollow.badge(f));
+    if (series) {
+      stateCell.append(TLFollow.seasonChips(f)); // a chip per season
+      const found = f.targets.filter((t) => t.state === "found");
+      for (const t of found) releaseCell.append(TLFollow.targetLine(f, t));
+      if (!found.length) releaseCell.append(element("span", TLFollow.seriesNote(f), "muted"));
+      for (const t of found) actions.append(TLFollow.seriesReview(f, t));
+    } else {
+      stateCell.append(element("div", f.last_search ? feedText("Search ", "Recherche ") + TLFollow.ago(f.last_search) : feedText("Not searched yet", "Pas encore cherché"), "muted follow-last"));
+      const line = TLFollow.foundLine(f);
+      if (line) releaseCell.append(line); else releaseCell.append(element("span", TLFollow.stateNote(f), "muted"));
+      if (f.state === "found") actions.append(TLFollow.review(f));
+    }
     actions.append(feedIconMenu(TLFollow.menuItems(f)));
     tr.append(film, stateCell, releaseCell, actions);
     tbody.append(tr);

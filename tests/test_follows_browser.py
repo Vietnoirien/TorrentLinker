@@ -361,7 +361,7 @@ def test_the_three_switches_in_the_header_and_the_sheet_of_a_follow(served):
         retry = defaults.get_by_role("switch", name="Essayer une autre release")
         for switch in (keep, upgrade, retry):
             expect(switch).to_have_attribute("aria-checked", "false")
-        assert defaults.get_by_role("button", name="Plus d’infos").count() == 3
+        assert defaults.get_by_role("button", name="Plus d’infos").count() == 4
         keep.click()
         until(lambda: follows.settings()["keep_library"] is True)
         upgrade.click()
@@ -379,7 +379,7 @@ def test_the_three_switches_in_the_header_and_the_sheet_of_a_follow(served):
         # -- the header folds to one line, and the state is remembered after a reload -----------
         header.get_by_role("button", name="Replier les réglages").click()
         expect(header).to_have_class(re.compile("folded"))
-        expect(header).to_contain_text("Nouveaux suivis : 3/3 options")
+        expect(header).to_contain_text("Nouveaux suivis : 3/4 options")
         expect(defaults).to_have_count(0)
         shot(page, "A-entete-replie")
         rss = open_suivis(page, base)

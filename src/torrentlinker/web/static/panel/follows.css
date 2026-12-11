@@ -82,3 +82,27 @@
 .follow-sum-main { font-weight: 600; white-space: nowrap; }
 .follow-fold { margin-left: auto; font: inherit; padding: 2px 9px; border: 1px solid var(--line, #33404b); border-radius: 8px; background: var(--raised, #26323c); color: inherit; cursor: pointer; }
 .follow-spacer { flex: 1; }
+
+/* Proposé (#253-#255): series follows. */
+.follow-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; max-width: 210px; }
+.follow-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--text, #cdd8df); white-space: nowrap; }
+.follow-chip.found { background: #fff3d6; border-color: #c98a1b; color: #7a4f00; }
+:root[data-theme="dark"] .follow-chip.found { background: #3a2f12; border-color: #edbf73; color: #edbf73; }
+.follow-chip.sent { background: #dcf6e8; border-color: #1f9d63; color: #11633f; }
+:root[data-theme="dark"] .follow-chip.sent { background: #123a2a; border-color: #4ad394; color: #4ad394; }
+.follow-chip.lib { background: #d6ece9; border-color: #3f9a90; color: #0f5b53; }
+:root[data-theme="dark"] .follow-chip.lib { background: #263e43; border-color: #80bdb6; color: #80bdb6; }
+.follow-chip.wait { color: var(--muted, #98aab7); }
+.follow-chip.off { background: transparent; border-style: dashed; color: var(--muted, #98aab7); font-weight: 500; }
+.follow-kind { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line, #33404b); font-size: 11px; font-weight: 600; color: var(--muted, #98aab7); vertical-align: 1px; }
+.follow-target { display: inline-block; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 700; background: var(--raised, #26323c); border: 1px solid var(--line, #33404b); }
+.follow-review-target { display: block; margin-bottom: 4px; }
+.follow-dialog-series { width: min(520px, 94vw); max-height: 94vh; overflow: auto; }
+.follow-seasons-title { display: flex; align-items: center; gap: 4px; font-weight: 600; margin-bottom: 6px; }
+.follow-season-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 5px; }
+.follow-season-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 10px; border: 1px solid var(--line, #33404b); border-radius: 8px; }
+.follow-season-name { white-space: nowrap; }
+.follow-season { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+.follow-season-state { font-size: 11px; padding: 1px 7px; }
+.follow-state.off { background: transparent; border-style: dashed; color: var(--muted, #98aab7); font-weight: 500; }
+.follow-proposed { outline: none; }
