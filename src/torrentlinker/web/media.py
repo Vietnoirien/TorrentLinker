@@ -859,8 +859,9 @@ def media_routes(app, agent, assistant):
         except (OSError, ValueError) as error:
             raise HTTPException(404, "Subtitle unavailable.") from error
 
-    @app.get("/api/media/items/{identifier}/embedded-subtitles")
-    @needs(Permission.MANAGE_FILES)
+    @app.get(
+        "/api/media/items/{identifier}/embedded-subtitles"
+    )  # no declaration: the Owner's alone
     def embedded_subtitles(identifier: str, request: Request, client_id: str = ""):
         chosen = item(request, client_id, identifier)
         try:
@@ -868,8 +869,9 @@ def media_routes(app, agent, assistant):
         except (OSError, ValueError) as error:
             raise HTTPException(404, NOT_FOUND) from error
 
-    @app.post("/api/media/items/{identifier}/embedded-subtitles/{number}/extract")
-    @needs(Permission.MANAGE_FILES)
+    @app.post(
+        "/api/media/items/{identifier}/embedded-subtitles/{number}/extract"
+    )  # no declaration: the Owner's alone
     def extract_subtitle(identifier: str, number: int, body: MediaClient, request: Request):
         """Write an embedded text track as a sidecar .srt beside the video."""
         chosen = item(request, body.client_id, identifier)
