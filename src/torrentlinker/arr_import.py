@@ -23,6 +23,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -36,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 NO_LIMIT_GB = 1_000_000  # the daily limits are lifted for a migrating user; the reserve stays
 NO_LIMIT_TORRENTS = 1000
+RANGE_EVERY = 60.0  # seconds between two looks at the adopted downloads
 PROBE_EVERY = 300.0  # seconds between two probes of a Source waiting to be taken over
 STOPPED_AFTER = 3  # consecutive probes that find the Source gone
 FLUSH_EVERY = 25
@@ -51,10 +53,10 @@ class ArrImport:
         *,
         clock: Callable[[], float] = time.time,
         make_source: Callable[[App], ArrSource] | None = None,
-        board=None,
+        range_one: Callable[..., str] | None = None,
     ) -> None:
         self.setup, self.follows, self.storage, self.clock = setup, follows, storage, clock
-        self.board = board  # Organisation's board: the roles an adopted download's folder gets
+        self.range_one = range_one  # Auto's single-torrent ranging, for adopted downloads
         self.connections = ArrConnections(setup)
         self.make_source = make_source or self.connections.source
         self.dir = self.connections.path.parent / "arr-import"
@@ -81,7 +83,7 @@ class ArrImport:
                 CREATE TABLE IF NOT EXISTS arr_adoption (
                     source TEXT, download_id TEXT, title TEXT DEFAULT '', movie_id TEXT DEFAULT '',
                     follow TEXT DEFAULT '', marked INTEGER DEFAULT 0, folder TEXT DEFAULT '',
-                    provenance TEXT DEFAULT '', role_set INTEGER DEFAULT 0,
+                    client TEXT DEFAULT '', ranged REAL DEFAULT 0,
                     created_run TEXT, run TEXT, updated REAL,
                     PRIMARY KEY(source, download_id));
                 """
@@ -93,6 +95,10 @@ class ArrImport:
             ):
                 if column not in have:
                     self.db.execute(f"ALTER TABLE arr_record ADD COLUMN {column} {ddl}")
+            have = {r[1] for r in self.db.execute("PRAGMA table_info(arr_adoption)")}
+            for column, ddl in (("client", "TEXT DEFAULT ''"), ("ranged", "REAL DEFAULT 0")):
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE arr_adoption ADD COLUMN {column} {ddl}")
 
     # -- Runs --------------------------------------------------------------------------------
 
@@ -546,21 +552,10 @@ class ArrImport:
 
     # -- Adoption of the queue (#258) -------------------------------------------------------
 
-    def _provenance(self, folder: str) -> str:
-        """The configured Download Folder that is, or holds, the download's folder: the only
-        folders a role goes to. The narrowest one wins."""
-        if self.board is None:
-            return ""
-        here = Path(folder)
-        inside = [p for p in map(Path, self.board.download_folders()) if here.is_relative_to(p)]
-        return str(max(inside, key=lambda p: len(p.parts))) if inside else ""
-
     def _adopt(self, app: str, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
         """Downloads pending in the Source's queue: the title's follow counts the torrent as
-        sent, and its folder becomes an Auto provenance, so the torrent is ranged when it
-        completes after the takeover. Until then #241's guard keeps the folder the Source's."""
-        from torrentlinker.file_storage import StorageError
-
+        sent. No folder gets a role and Auto is not turned on: once the Source is taken over,
+        `range_adopted` ranges these torrents, and only these, into their title's library."""
         adopted = []
         for entry in snapshot["preview"].get("adoption", []):
             download, reason = entry["download_id"], entry["reason"]
@@ -570,42 +565,27 @@ class ArrImport:
                     (app, str(entry["movie_id"])),
                 ).fetchone()
                 old = self.db.execute(
-                    "SELECT * FROM arr_adoption WHERE source=? AND download_id=?", (app, download)
+                    "SELECT marked FROM arr_adoption WHERE source=? AND download_id=?",
+                    (app, download),
                 ).fetchone()
             follow = record["follow"] if record else ""
             marked = bool(old and old["marked"])
             if follow and download and not marked:
                 marked = self.follows.adopt(follow, download, entry["title"])
-            provenance, role_set = "", bool(old and old["role_set"])
-            auto = False
-            if entry["folder"]:
-                provenance = self._provenance(entry["folder"])
-                board = self.board
-                role = board.roles().get(provenance) if board and provenance else None
-                if not provenance:
-                    reason = "no_download_folder"
-                elif role == "lib":
-                    reason = "folder_is_library"
-                else:
-                    if role != "prov":
-                        try:
-                            board.set_role(provenance, "prov")
-                            role_set = True
-                        except StorageError:
-                            reason = "role_refused"
-                    if board.roles().get(provenance) == "prov":
-                        auto = board.auto_of(provenance)
-                        reason = "adopted" if auto else "auto_off"
-            if download and (follow or auto):
+            ranges = bool(follow and entry["client_id"])
+            if entry["client_id"] and not follow:
+                reason = "no_follow"
+            if download and ranges:
                 with self.lock, self.db:
                     self.db.execute(
-                        "INSERT INTO arr_adoption VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                        "INSERT INTO arr_adoption (source, download_id, title, movie_id, follow, "
+                        "marked, folder, client, created_run, run, updated) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
                         "ON CONFLICT(source, download_id) DO UPDATE SET title=excluded.title, "
                         "follow=excluded.follow, marked=excluded.marked, folder=excluded.folder, "
-                        "provenance=excluded.provenance, role_set=excluded.role_set, "
-                        "run=excluded.run, updated=excluded.updated",
+                        "client=excluded.client, run=excluded.run, updated=excluded.updated",
                         (app, download, entry["title"], str(entry["movie_id"] or ""), follow,
-                         int(marked), entry["folder"] or "", provenance, int(role_set),
+                         int(marked), entry["folder"] or "", entry["client_id"],
                          journal["run_id"], journal["run_id"], self.clock()),
                     )  # fmt: skip
             adopted.append(
@@ -613,22 +593,55 @@ class ArrImport:
                     "title": entry["title"],
                     "download_id": download,
                     "follow": bool(follow),
-                    "auto": auto,
+                    "range": ranges,
                     "folder": entry["folder"],
-                    "provenance": provenance,
                     "reason": reason,
                 }
             )
         journal["adopted"] = adopted
         self._save(journal)
 
+    def range_adopted(self, app: str) -> int:
+        """After the Source's takeover, hand each adopted torrent that has completed to Ranger,
+        once, into its title's library (#247). Before it the Source still owns the download."""
+        if self.range_one is None or not self._taken(app):
+            return 0
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM arr_adoption WHERE source=? AND ranged=0", (app,)
+            ).fetchall()
+        from torrentlinker.paths import PathMapper
+
+        done = 0
+        for row in rows:
+            try:
+                scope = self.setup.for_client(row["client"])
+                client = scope.client()
+                torrent = client.torrent(row["download_id"], with_files=False)
+                if torrent is None:
+                    continue
+                mapper = PathMapper(scope.settings.path_mappings)
+                torrent = replace(torrent, save_path=Path(mapper.to_local(str(torrent.save_path))))
+                state = self.range_one(row["client"], torrent, client.files)
+            except Exception:  # noqa: BLE001 - the client does not answer: looked at again
+                logger.warning("An adopted download could not be checked.", exc_info=True)
+                continue
+            if state:
+                with self.lock, self.db:
+                    self.db.execute(
+                        "UPDATE arr_adoption SET ranged=? WHERE source=? AND download_id=?",
+                        (self.clock(), app, row["download_id"]),
+                    )
+                done += 1
+        return done
+
     # -- Rollback (#258) ---------------------------------------------------------------------
 
     def rollback(self, app: App, run_id: str) -> dict[str, Any]:
         """Undo one run. Before the takeover every record stamped with its id goes; after it,
-        only the records unchanged since, and the switches it ticked are unticked. The others
-        are kept and listed. Files stay where Tâches put them, and nothing is written to the
-        Source: this never opens a connection to it."""
+        only the records unchanged since. The switches it ticked are unticked when unchanged
+        since, in both cases; the others are kept and listed. Files stay where Tâches put
+        them, and nothing is written to the Source: this never opens a connection to it."""
         if not self._running.acquire(blocking=False):
             raise ValueError("An import is running.")
         try:
@@ -642,21 +655,18 @@ class ArrImport:
             kept: list[dict[str, str]] = []
             unticked: list[dict[str, Any]] = []
             kept_follows = self._rollback_records(app, run_id, taken, removed, kept)
-            self._rollback_adoptions(app, run_id, taken, removed, kept)
+            self._rollback_adoptions(app, run_id, removed)
             self._rollback_never_propose(app, run_id, removed)
             self._rollback_profiles(journal, taken, kept_follows, removed, kept)
-            if taken:
-                for change in journal.get("switch_changes", []):
-                    key = change["switch"]
-                    if self._switch_get(key) != change["after"]:
-                        kept.append(
-                            {"kind": "switch", "title": key, "id": key, "reason": "changed_since"}
-                        )
-                        continue
-                    self._switch_set(key, change["before"])
-                    unticked.append(
-                        {"switch": key, "from": change["after"], "to": change["before"]}
+            for change in journal.get("switch_changes", []):
+                key = change["switch"]
+                if self._switch_get(key) != change["after"]:
+                    kept.append(
+                        {"kind": "switch", "title": key, "id": key, "reason": "changed_since"}
                     )
+                    continue
+                self._switch_set(key, change["before"])
+                unticked.append({"switch": key, "from": change["after"], "to": change["before"]})
             result = {
                 "run_id": run_id,
                 "source": app,
@@ -703,29 +713,15 @@ class ArrImport:
             removed.append(item)
         return kept_follows
 
-    def _rollback_adoptions(self, app, run_id, taken, removed, kept) -> None:
+    def _rollback_adoptions(self, app, run_id, removed) -> None:
+        """Adopted downloads stop being watched; the follow's "sent" mark is undone. A torrent
+        already ranged stays where Tâches put it."""
         with self.lock:
             rows = self.db.execute(
                 "SELECT * FROM arr_adoption WHERE source=? AND created_run=? ORDER BY download_id",
                 (app, run_id),
             ).fetchall()
-        board = self.board
         for row in rows:
-            item = {"kind": "adoption", "title": row["title"], "id": row["download_id"]}
-            prov = row["provenance"]
-            if row["role_set"] and board is not None and board.roles().get(prov) == "prov":
-                with self.lock:
-                    shared = self.db.execute(
-                        "SELECT 1 FROM arr_adoption WHERE provenance=? AND role_set=1 "
-                        "AND NOT (source=? AND download_id=?)",
-                        (prov, app, row["download_id"]),
-                    ).fetchone()
-                link = board.storage.board()["links"].get(prov, {})
-                if taken and link:
-                    kept.append({**item, "reason": "changed_since"})
-                    continue
-                if not shared:
-                    board.set_role(prov, "none")
             if row["marked"] and row["follow"]:
                 self.follows.unadopt(row["follow"], row["download_id"])
             with self.lock, self.db:
@@ -733,7 +729,7 @@ class ArrImport:
                     "DELETE FROM arr_adoption WHERE source=? AND download_id=?",
                     (app, row["download_id"]),
                 )
-            removed.append(item)
+            removed.append({"kind": "adoption", "title": row["title"], "id": row["download_id"]})
 
     def _rollback_never_propose(self, app, run_id, removed) -> None:
         with self.lock:
@@ -831,6 +827,9 @@ class ArrImport:
         """Called from a background loop: a Source waiting for its takeover is probed every
         PROBE_EVERY seconds, and taken over once it has not answered STOPPED_AFTER times."""
         now = self.clock()
+        if now - self._probed.get("range", -RANGE_EVERY) >= RANGE_EVERY:
+            self._probed["range"] = now
+            self.range_adopted("radarr")
         for app in ("radarr",):
             waiting = [j for j in self._journals(app) if j["status"] == "waiting"]
             if not waiting or now - self._probed.get(app, -PROBE_EVERY) < PROBE_EVERY:

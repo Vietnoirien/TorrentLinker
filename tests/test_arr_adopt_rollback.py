@@ -39,13 +39,6 @@ def queue(w, *, movie=2, hash_=PENDING, progress=0.5):
     )  # fmt: skip
 
 
-def local(w, progress):
-    return Torrent(
-        PENDING, "Furiosa.2024.1080p.WEB-GRP", w.films / "radarr", files={FILE: SIZE},
-        progress=progress, state="downloading" if progress < 1 else "uploading", category="radarr",
-    )  # fmt: skip
-
-
 def take_over(w):
     w.radarr.allow_write = True
     done = run(w, confirm_disable_clients=True)
@@ -73,42 +66,60 @@ def test_the_preview_lists_the_downloads_import_would_adopt(radarr):
     )
     shown = radarr.browser.post("/api/arr/radarr/preview").json()
     pending = {a["title"]: a for a in shown["adoption"]}
-    assert pending["Furiosa"]["follow"] is True and pending["Furiosa"]["auto"] is True
+    assert pending["Furiosa"]["follow"] is True and pending["Furiosa"]["range"] is True
     assert pending["Furiosa"]["folder"] == str(radarr.films / "radarr")
-    assert pending["Old usenet"]["follow"] is False and pending["Old usenet"]["auto"] is False
+    assert pending["Old usenet"]["follow"] is False and pending["Old usenet"]["range"] is False
     assert pending["Old usenet"]["reason"] == "usenet"
+
+
+def other_torrent(w):
+    """The Owner's own finished download, in the very same folder."""
+    w.client.by_hash["e" * 40] = Torrent(
+        "e" * 40, "Some.Other.2020.1080p-GRP", Path("/downloads/radarr"),
+        files={"Some.Other.2020.1080p-GRP.mkv": SIZE}, progress=1.0, state="uploading",
+    )  # fmt: skip
 
 
 def test_a_pending_torrent_completes_after_the_takeover_and_lands_in_its_library(radarr):
     queue(radarr)
+    other_torrent(radarr)
     waiting = run(radarr)
     [adopted] = waiting["adopted"]
-    assert adopted["title"] == "Furiosa" and adopted["follow"] is True and adopted["auto"] is True
-    assert adopted["folder"] == str(radarr.films / "radarr")
-    assert adopted["provenance"] == str(radarr.films)
-    board = radarr.importer.board
-    assert board.roles()[str(radarr.films)] == "prov" and board.auto_of(str(radarr.films))
+    assert adopted["title"] == "Furiosa" and adopted["follow"] is True and adopted["range"] is True
+    assert adopted["folder"] == str(radarr.films / "radarr") and adopted["reason"] == "adopted"
+    assert radarr.storage.board()["roles"] == {}  # no folder got a role
     assert follows(radarr)[FURIOSA]["state"] == "sent"  # already downloading: not searched again
     ranged: list[list[dict]] = []
-    tidy = radarr.app.state.auto_tidy
-    tidy.enqueue = lambda label, actor, rows: ranged.append(rows)
-    roots = board.auto_roots()
-    assert tidy.tick("default", [local(radarr, 0.5)], roots) == []  # seen while downloading
-    assert tidy.tick("default", [local(radarr, 1.0)], roots) == []  # Radarr still owns it
-    assert ranged == []
+    radarr.app.state.auto_tidy.enqueue = lambda label, actor, rows: ranged.append(rows)
+    clock = radarr.clock_now
+    radarr.client.by_hash[PENDING] = local_done(radarr)  # it completes before the takeover
+    clock[0] += 120
+    radarr.importer.watch()
+    assert ranged == []  # Radarr still owns it
     take_over(radarr)
     assert owner(radarr) is None
-    assert tidy.tick("default", [local(radarr, 1.0)], board.auto_roots()) == ["queued"]
-    [[row]] = ranged
-    assert row["top"] == str(radarr.films / "radarr" / FILE) and row["prov"] == str(radarr.films)
+    clock[0] += 120
+    radarr.importer.watch()
+    [[row]] = ranged  # that torrent only, not the other one in the same folder
+    assert row["top"] == str(radarr.films / "radarr" / FILE)
     assert row["keep"] == str(radarr.films)  # the title's library, as Radarr would have chosen
+    clock[0] += 120
+    radarr.importer.watch()
+    assert len(ranged) == 1  # once per torrent
 
 
-def test_an_adopted_title_without_a_monitored_follow_still_gets_its_folder(radarr):
+def local_done(w):
+    return Torrent(
+        PENDING, "Furiosa.2024.1080p.WEB-GRP", Path("/downloads/radarr"), files={FILE: SIZE},
+        progress=1.0, state="uploading", category="radarr",
+    )  # fmt: skip
+
+
+def test_an_adopted_title_without_a_monitored_follow_is_not_ranged(radarr):
     queue(radarr, movie=3)  # Mickey 17 is not monitored: no follow
     [adopted] = run(radarr)["adopted"]
-    assert adopted["follow"] is False and adopted["auto"] is True
-    assert MICKEY not in follows(radarr)
+    assert adopted["follow"] is False and adopted["range"] is False
+    assert adopted["reason"] == "no_follow" and MICKEY not in follows(radarr)
 
 
 def test_adoption_is_not_repeated_by_a_second_run(radarr):
@@ -126,7 +137,9 @@ def test_rollback_before_the_takeover_removes_everything_the_run_stamped(radarr)
     queue(radarr)
     result = run(radarr)
     gone = rollback(radarr, result["run_id"])
-    assert gone["taken_over"] is False and gone["kept"] == [] and gone["unticked"] == []
+    assert gone["taken_over"] is False and gone["kept"] == []
+    assert {u["switch"] for u in gone["unticked"]} >= {"follows.auto", "link_into_library"}
+    assert radarr.storage.link_into_library() is False  # ticked during the run: unticked
     assert {(r["kind"], r["title"]) for r in gone["removed"]} >= {
         ("movie", "Dune"),
         ("movie", "Furiosa"),
@@ -134,7 +147,6 @@ def test_rollback_before_the_takeover_removes_everything_the_run_stamped(radarr)
         ("adoption", "Furiosa"),
     }
     assert records(radarr) == [] and follows(radarr) == {}
-    assert radarr.importer.board.roles().get(str(radarr.films)) in (None, "none")
     assert not radarr.importer.never_proposed("915935")
 
 
@@ -160,8 +172,6 @@ def test_rollback_after_the_takeover_removes_unchanged_records_and_lists_the_cha
     assert {u["switch"] for u in gone["unticked"]} >= {"follows.auto", "link_into_library"}
     assert radarr.storage.link_into_library() is False
     assert radarr.setup.settings.release_score.get("trust_names") in (None, False)
-    # The adopted folder is Auto no more once its adoption is rolled back (unchanged since).
-    assert radarr.importer.board.roles().get(str(radarr.films)) in (None, "none")
     assert Path(radarr.films / "Dune (2024)" / "Dune.mkv").exists()  # files stay
 
 

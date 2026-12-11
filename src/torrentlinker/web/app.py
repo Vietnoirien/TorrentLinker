@@ -1382,7 +1382,10 @@ def create_app(
     from torrentlinker.arr_import import ArrImport
 
     arr_import = app.state.arr_import = ArrImport(
-        service, agent_service.feed_control.follows, file_storage, board=board
+        service,
+        agent_service.feed_control.follows,
+        file_storage,
+        range_one=auto_tidy.range_one,
     )
     agent_service.feed_control.watchers.append(arr_import.watch)
 

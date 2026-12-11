@@ -108,6 +108,30 @@ class AutoTidy:
             queued.append(self._queue(client_id, torrent, root))
         return queued
 
+    def range_one(
+        self, client_id: str, torrent, files: Callable[[str], dict[str, int]] | None = None
+    ) -> str:
+        """Range one finished torrent where it lies, whatever its folder's role (an adopted
+        download, #258). "" while it cannot be ranged yet; else what happened, once: the
+        torrent is remembered like any other Auto completion."""
+        key = (client_id, torrent.hash.lower())
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM tidied WHERE client=? AND hash=?", key).fetchone():
+                return "done"
+        where = Path(torrent.save_path)
+        if torrent.progress < 1 or "check" in torrent.state.lower() or refusal(torrent):
+            return ""
+        if self.owner_of(where):
+            return ""
+        if not torrent.files and files is not None:
+            try:
+                torrent = replace(torrent, files=files(torrent.hash))
+            except Exception:  # noqa: BLE001 - the client did not answer: tried again
+                return ""
+        if not torrent.files:
+            return ""
+        return self._queue(client_id, torrent, where)
+
     def _kept(self, client_id: str, infohash: str) -> str:
         if self.kept_library is None:
             return ""

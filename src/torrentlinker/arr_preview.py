@@ -162,7 +162,8 @@ def follows_title(bucket, record):
 
 def adoption(queue, parent_key, found, titles):
     """The downloads still pending in the Source's queue, as Import would adopt them (#258):
-    the title's follow, and the folder the torrent downloads in (an Auto provenance)."""
+    the title's follow, and whether TorrentLinker ranges the torrent once it completes after
+    the takeover (it needs the follow's title and a torrent in a client)."""
     adopted = []
     for row in queue:
         download = str(row.get("downloadId") or "").casefold()
@@ -172,7 +173,7 @@ def adoption(queue, parent_key, found, titles):
             movie_id=row.get(parent_key),
             download_id=download,
             follow=bool(title and follows_title(*title)),
-            auto=False,
+            range=False,
             folder=None,
             client_id=None,
             reason="adopted",
@@ -183,8 +184,12 @@ def adoption(queue, parent_key, found, titles):
             entry["reason"] = "torrent_missing"
         else:
             profile, torrent, mapper, _ = found[download][0]
-            folder = Path(mapper.to_local(str(torrent.save_path)))
-            entry.update(auto=True, folder=str(folder), client_id=profile)
+            entry.update(
+                folder=str(Path(mapper.to_local(str(torrent.save_path)))), client_id=profile
+            )
+            entry["range"] = entry["follow"]
+            if not entry["follow"]:
+                entry["reason"] = "no_follow"
         adopted.append(entry)
     return adopted
 
