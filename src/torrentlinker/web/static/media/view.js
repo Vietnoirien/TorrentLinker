@@ -53,7 +53,6 @@ $("media-toolbar-chat").onclick=()=>guard(mediaToggleChat);
 $("media-toolbar-chat").title=say("Assistant","Assistant");
 $("media-center-mode").onclick=()=>guard(()=>host("center"));
 $("media-client").onchange=()=>guard(()=>host("client",{client_id:$("media-client").value}));
-$("media-center-mode").title=say("Media Center mode","Mode Media Center");
 $("media-layout-switch").onchange=event=>mediaSetLayout(event.target.value);
 $("media-horizon-switch").onchange=event=>mediaSetHorizon(event.target.value);
 $("media-library-options").addEventListener("toggle", () => {

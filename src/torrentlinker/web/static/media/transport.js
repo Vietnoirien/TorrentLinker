@@ -48,7 +48,7 @@ function pumpArt(){
 function translate(){
   for(const node of document.querySelectorAll("[data-aria-en]"))node.setAttribute("aria-label",say(node.dataset.ariaEn,node.dataset.ariaFr));
   for(const node of document.querySelectorAll("[data-en][data-fr]"))node.textContent=say(node.dataset.en,node.dataset.fr);
-  for(const [id,en,fr] of [["media-toolbar-refresh","Refresh library","Actualiser la médiathèque"],["media-toolbar-chat","Assistant","Assistant"],["media-center-mode","Media Center mode","Mode Media Center"]]){const node=$(id);node.title=say(en,fr);node.setAttribute("aria-label",node.title)}
+  for(const [id,en,fr] of [["media-toolbar-refresh","Refresh library","Actualiser la médiathèque"],["media-toolbar-chat","Assistant","Assistant"]]){const node=$(id);node.title=say(en,fr);node.setAttribute("aria-label",node.title)}
   for(const node of document.querySelectorAll("[data-adult]"))node.hidden=!state.setup.adult_content;
 }
 window.addEventListener("media-environment",event=>{

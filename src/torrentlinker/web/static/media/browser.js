@@ -165,13 +165,14 @@ async function mediaRenderEpisodes(row) {
     e.id, e.episode, e.episode_numbers, e.season, e.episode_title, e.release, e.title,
     e.duration, e.position, e.watched, e.available, e.availability, e.preview_supported,
   ])]);
+  // An opening shelf temporarily hides a series even when its episode list is cached.
+  root.hidden = !episodes.length;
   if (sameSeries && episodeShelfSignature === signature) return;
   const previousSeason = sameSeries ? Number(root.querySelector("[data-season][aria-pressed=true]")?.dataset.season) : row.season;
   const previousList = sameSeries && root.querySelector(".media-episode-track");
   const previousScroll = previousList ? previousList.scrollLeft : 0;
   episodeShelfSignature = signature;
   root.dataset.owner = owner;
-  root.hidden = !episodes.length;
   if (!previousList || !episodes.length) root.replaceChildren();
   if (!episodes.length) return;
   const header = element("div", undefined, "media-episodes-header"), list = previousList || element("div", undefined, "media-row-track media-episode-track");

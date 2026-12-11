@@ -43,7 +43,8 @@ def test_the_url_opens_media_center_with_or_without_a_session(tmp_path):
             time.sleep(0.02)
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
-            page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
+            context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US")
+            page = context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             centered = "document.body.classList.contains('media-center-mode')"
@@ -58,22 +59,51 @@ def test_the_url_opens_media_center_with_or_without_a_session(tmp_path):
             expect(page.locator("#app-sidebar")).to_be_hidden()
             expect(page.locator("#media-frame")).to_be_visible()
             assert page.url.endswith("#/media") or "#/media/" in page.url
-            # No real full screen was needed: leaving full screen cannot end the layout.
-            assert page.evaluate("document.fullscreenElement === null")
-            page.evaluate("document.dispatchEvent(new Event('fullscreenchange'))")
-            assert page.evaluate(centered)
-            # Escape leaves the mode as it does today.
+            # The login click may grant native fullscreen. Escape leaves either layout.
             page.keyboard.press("Escape")
             page.wait_for_function(f"() => !{centered}")
             expect(page.locator("#app-sidebar")).to_be_visible()
             # The parameter chooses the starting state only: no saved preference.
             assert not page.evaluate("Object.keys(localStorage).some(k => /center/i.test(k))")
 
-            # Signed in: the session is kept and the next load opens in Media Center at once.
-            page.goto(base + "?mode=center")
-            page.wait_for_function(f"() => {centered}")
+            # A fresh tab shares the session but has received no user gesture.
+            page = context.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.add_init_script("""
+                document.addEventListener('fullscreenerror', () => {
+                    console.info('Media Center fullscreen refused');
+                }, {once: true});
+            """)
+            with page.expect_console_message(lambda m: m.text == "Media Center fullscreen refused"):
+                page.goto(base + "?mode=center")
+            assert page.evaluate("document.fullscreenElement === null")
+            assert page.evaluate(centered)
             expect(page.locator("#app-sidebar")).to_be_hidden()
+
+            # An unrelated native fullscreen change does not own this layout.
+            page.evaluate("document.dispatchEvent(new Event('fullscreenchange'))")
+            assert page.evaluate(centered)
+            center = page.frame_locator("#media-frame").locator("#media-center-mode")
+            expect(center).to_have_attribute("aria-label", "Return to TorrentLinker")
+            expect(center).to_have_attribute("title", "Return to TorrentLinker")
+            expect(center).to_have_attribute("aria-pressed", "true")
+            center.click()
+            expect(page.locator("#app-sidebar")).to_be_visible()
+
+            # A direct click requests native fullscreen and restores the layout on native exit.
+            center.click()
+            page.wait_for_function("() => document.fullscreenElement === document.documentElement")
+            expect(page.locator("#app-sidebar")).to_be_hidden()
+            page.evaluate("document.exitFullscreen()")
+            expect(page.locator("#app-sidebar")).to_be_visible()
+            expect(center).to_have_attribute("title", "Media Center mode")
+            expect(center).to_have_attribute("aria-label", "Media Center mode")
+            expect(center).to_have_attribute("aria-pressed", "false")
+            assert not page.evaluate(centered)
+
             # Leaving the media view exits the mode.
+            page.reload()
+            page.wait_for_function(f"() => {centered}")
             page.evaluate("navigate('torrents')")
             page.wait_for_function(f"() => !{centered}")
 

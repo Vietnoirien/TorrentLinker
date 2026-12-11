@@ -204,7 +204,11 @@ def test_web_video_library_uses_the_shared_panel(tmp_path):
         (root / name).write_bytes(b"\0" * 64)
     app.state.agent_service.media.scan("default", threading.Event(), lambda _: None)
     library = app.state.agent_service.media
-    video = library.listing("default", kind="video")["rows"][0]
+    video = next(
+        row
+        for row in library.listing("default", kind="video")["rows"]
+        if row["title"] == "A Journey"
+    )
     session = library.open_session("default", "web")
     library.session(
         session["id"],
@@ -260,9 +264,11 @@ def test_web_video_library_uses_the_shared_panel(tmp_path):
                 )
             ).to_be_visible()
             panel.get_by_role("button", name="Close details", exact=True).click()
-            panel.locator('[data-media-view="series"]').click()
-            expect(panel.locator("#media-home-rows")).to_contain_text("Show")
-            panel.locator(".media-row-card").first.click()
+            series = panel.locator('[data-media-view="series"]')
+            series.click()
+            expect(series).to_have_attribute("aria-current", "page")
+            shelf = panel.locator('#media-home-rows [data-shelf="recent:"]')
+            shelf.get_by_role("button", name="Show", exact=True).click()
             expect(panel.get_by_role("button", name="Season 2", exact=True)).to_be_visible()
             page.frame_locator("#shell-navigation-frame").locator("#theme").select_option("dark")
             panel.locator("body").evaluate("() => window.scrollTo(0,0)")

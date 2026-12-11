@@ -139,14 +139,19 @@ def test_settings_web_keyboard_and_zoom(tmp_path, language, theme, zoom):
                 nav.locator("#language").select_option(language)
                 nav.locator("#theme").select_option(theme)
                 panel = page.frame_locator("#settings-frame")
-                expect(panel.locator("#settings-navigation button")).to_have_count(len(SECTIONS))
+                web_sections = (*SECTIONS, "notifications")
+                buttons = panel.locator("#settings-navigation button")
+                expect(buttons).to_have_count(len(web_sections))
                 # Match browser zoom: fewer CSS pixels with the same physical screenshot size.
-                for index, section in enumerate(SECTIONS):
-                    button = panel.locator("#settings-navigation button").nth(index)
+                for index, section in enumerate(web_sections):
+                    button = buttons.nth(index)
                     button.focus()
                     button.press("Enter")
                     expect(button).to_have_attribute("aria-current", "page")
                     expect(panel.locator(".settings-form")).to_be_visible()
+                    if section == "notifications":
+                        expect(button).to_have_text("Notifications")
+                        expect(panel.locator("#webhooks-card")).to_be_visible()
                     assert panel.locator("html").evaluate("el=>el.scrollWidth<=innerWidth+1")
                     expect(panel.locator("#settings-error")).to_be_empty()
                     button.focus()
