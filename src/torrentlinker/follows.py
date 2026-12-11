@@ -1251,15 +1251,33 @@ class Follows:
         """Send a Newznab release to the first enabled Usenet client. The film's category and
         the client's own folders decide where it lands; no torrent queue is involved. Returns
         the release with where it went, which is what the follow remembers as sent."""
-        from torrentlinker.usenet_clients import send_release
+        return {**found, "usenet": self.send_usenet(row["client"], found)}
 
-        setup = self._setup(row["client"])
-        identifier = found["indexer"]
+    def send_usenet(self, client: str, release: dict[str, Any]) -> dict[str, Any]:
+        """Send a Usenet release under the follows' grant, as a torrent is: the daily byte and
+        count limits (shared with the torrents) and the disk reserve on the client's completed
+        folder are checked first, and the send is counted once it has gone (#290)."""
+        from torrentlinker import usenet_budget
+        from torrentlinker.usenet_clients import UsenetClients, send_release
+
+        setup = self._setup(client)
         candidate = Candidate(
-            found["name"], found["size"], found["download_url"], 0, None,
-            categories=tuple(found.get("categories") or ()), tracker=identifier, protocol="usenet",
+            release["name"], release["size"], release["download_url"], 0, None,
+            categories=tuple(release.get("categories") or ()), tracker=release["indexer"],
+            protocol="usenet",
         )  # fmt: skip
-        return {**found, "usenet": send_release(setup, candidate)}
+        clients = UsenetClients(setup)
+        enabled = clients.enabled()
+        if not enabled:
+            raise ValueError("Connect SABnzbd or NZBGet in Settings first.")
+        actor = self._grant(client)
+        access = self.service.access
+        disk = usenet_budget.check(
+            access, actor, access.grant(actor), clients, enabled[0].id, int(release["size"])
+        )
+        sent = send_release(setup, candidate)
+        usenet_budget.record(access, actor, int(release["size"]), disk)
+        return sent
 
     # -- Running -----------------------------------------------------------------------------
 

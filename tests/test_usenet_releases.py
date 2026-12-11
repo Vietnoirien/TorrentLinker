@@ -18,6 +18,7 @@ from tests.test_follows import (  # noqa: F401 - the fixture and its helpers
     NAME,
     follow,
     item,
+    limits,
     listed,
     world,
 )
@@ -310,3 +311,83 @@ def test_search_lists_a_newznab_release_and_sends_it_to_sabnzbd(usenet_world):
     assert sent.json()["job_id"] == "SABnzbd_nzo_abc" and len(world.sab.added) == 1
     assert world.sab.added[0][2] == "movies"
     assert world.browser.get("/api/queue").json() == []
+
+
+# -- #290: the follows' limits apply to a Usenet send -----------------------------------------
+
+
+def _client_folders(world, tmp_path):
+    """The SABnzbd completed folder (/downloads/complete) is a folder on this machine."""
+    from torrentlinker.domain import PathMapping
+
+    (tmp_path / "complete").mkdir(parents=True, exist_ok=True)
+    world.setup.settings.usenet_clients[0].path_mappings = [
+        PathMapping(str(tmp_path), "/downloads")
+    ]
+
+
+def _free(monkeypatch, free):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        "torrentlinker.usenet_budget.shutil.disk_usage",
+        lambda _: SimpleNamespace(total=10**12, used=0, free=free),
+    )
+
+
+def test_the_disk_reserve_blocks_a_usenet_send_until_it_is_lowered(
+    usenet_world, tmp_path, monkeypatch
+):
+    world = usenet_world
+    _client_folders(world, tmp_path)
+    _free(monkeypatch, 6 * 1024**3)  # the NZB takes 5 Go of the 6 Go left
+    limits(world, reserve_gb=2)
+    follow(world, auto=True)
+    fit = "Dune.Part.Two.2024.FRENCH.1080p.WEB.x265-GRP"
+    world.indexers.items["nebula.example"] = [
+        nzb_item(
+            fit,
+            url=f"https://nebula.example/file?h=nzb&amp;apikey={KEY}",
+            tmdb=DUNE,
+            size=5 * 1024**3,
+        )
+    ]
+    world.follows.tick()
+    blocked = listed(world)
+    assert blocked["state"] == "found" and blocked["note"] == "blocked"
+    assert "free-space reserve" in blocked["detail"]
+    assert world.sab.added == []  # the NZB was not even fetched
+    assert [r for r in world.indexers.requests if r.url.path == "/file"] == []
+    limits(world, reserve_gb=0)
+    world.follows.refresh(blocked["id"])
+    world.follows.tick()
+    assert listed(world)["state"] == "sent" and len(world.sab.added) == 1
+
+
+def test_a_usenet_send_counts_in_the_daily_limits(usenet_world):
+    world = usenet_world
+    limits(world, daily_torrents=1)
+    made = follow(world)
+    world.indexers.items["nebula.example"] = [usenet_release(world)]
+    world.follows.tick()
+    assert world.browser.post(f"/api/follows/{made['id']}/validate").status_code == 200
+    assert len(world.sab.added) == 1
+    from torrentlinker import usenet_budget
+
+    actor = world.follows._grant(world.follows._row(made["id"])["client"])
+    assert usenet_budget.used_today(world.service.access, actor) == (4_000_000_000, 1)
+    grant = world.service.access.grant(actor)
+    import pytest as _pytest
+
+    from torrentlinker.usenet_clients import UsenetClients
+
+    with _pytest.raises(ValueError, match="daily download budget"):
+        usenet_budget.check(
+            world.service.access, actor, grant, UsenetClients(world.setup), "sab1", 1
+        )
+    limits(world, daily_torrents=5, daily_gb=1)  # bytes too: 4 Go sent, 1 Go allowed
+    grant = world.service.access.grant(actor)
+    with _pytest.raises(ValueError, match="daily download budget"):
+        usenet_budget.check(
+            world.service.access, actor, grant, UsenetClients(world.setup), "sab1", 1
+        )

@@ -109,9 +109,12 @@ def reserve(
         "WHERE grant_id=? AND day=?",
         (actor, day),
     ).fetchone()
+    from torrentlinker.usenet_budget import used_today
+
+    nzb = used_today(access, actor)  # the NZBs this grant sent today count too (#290)
     if (
-        used[0] + sum(sizes.values()) > grant.daily_bytes
-        or used[1] + len(sizes) > grant.daily_torrents
+        used[0] + nzb[0] + sum(sizes.values()) > grant.daily_bytes
+        or used[1] + nzb[1] + len(sizes) > grant.daily_torrents
     ):
         raise ValueError("This operation exceeds the connection's daily download budget.")
     destinations = {e.folder for e in queued.values()}
