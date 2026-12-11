@@ -166,3 +166,17 @@ def test_stopping_leaves_the_other_follower_downloading_and_charged_alone(lodge)
 def test_a_member_without_the_series_permission_cannot_follow(lodge):
     member(lodge.app, "lea", Permission.REQUEST)
     assert follow(lodge, "lea").status_code == 403
+
+
+def anime_details(self, tmdb_id, media_type):
+    info = ORIGINAL(self, tmdb_id, media_type)
+    info.raw.update(genres=[{"id": 16}], origin_country=["JP"])
+    return info
+
+
+def test_an_anime_series_is_followed_only_with_the_anime_permission(lodge, monkeypatch):
+    monkeypatch.setattr(SeriesTmdb, "details", anime_details)
+    member(lodge.app, "lea", *ALLOWED)
+    member(lodge.app, "hugo", Permission.REQUEST, Permission.ANIME)
+    assert follow(lodge, "lea").status_code == 403
+    assert follow(lodge, "hugo").status_code == 200

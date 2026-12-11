@@ -42,7 +42,13 @@ def member_follow_routes(app: FastAPI, follows: MemberFollows) -> None:
     def follow(body: FollowAsk, request: Request) -> dict:
         """Follow an airing series with automatic download; the Approver approves it once."""
         found = actor(request)
-        if not found.holds(Permission.SERIES):
+        try:
+            need = app.state.title_requests.series_permission(body.tmdb_id)
+        except KeyError:
+            raise HTTPException(404, "TMDb does not know this series.") from None
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        if not found.holds(need):  # an anime series needs the Anime Permission, as a Request
             raise HTTPException(403, "This is not allowed for your account.")
         try:
             return follows.follow(

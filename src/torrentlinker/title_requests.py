@@ -69,6 +69,12 @@ class TitleRequests:
             raise KeyError(tmdb_id)
         return info
 
+    def series_permission(self, tmdb_id: str) -> Permission:
+        """The Permission a Member needs for a series: Anime for a Japanese animation, else
+        Series. KeyError when TMDb does not know it."""
+        info = self._info(tmdb_id, "tv")
+        return Permission.ANIME if is_anime(info.raw) else Permission.SERIES
+
     def _may_see(self, actor: Actor, tmdb_id: str, media_type: str) -> bool:
         """Under an Age Rating limit a title without a known rating stays hidden (ADR-0028)."""
         if actor.age_limit is None:
