@@ -145,6 +145,9 @@ class Follows:
         from torrentlinker.owner_music import OwnerMusic
 
         self.music = OwnerMusic(self)  # the Owner's follows of artists and albums (#267)
+        from torrentlinker.owner_books import OwnerBooks
+
+        self.books = OwnerBooks(self)  # the Owner's follows of books and authors (#269)
 
     # -- Settings ---------------------------------------------------------------------------
 
@@ -239,6 +242,19 @@ class Follows:
                 return (
                     str(album["library"])
                     if album["keep_library"] and album["library"] != "auto"
+                    else ""
+                )
+        if title is None:  # a book follow keeps its own library
+            with self.lock:
+                book = self.db.execute(
+                    "SELECT o.library, o.keep_library FROM owner_books_sent s"
+                    " JOIN owner_books o ON o.id=s.follow WHERE s.hash=?",
+                    (key,),
+                ).fetchone()
+            if book is not None:
+                return (
+                    str(book["library"])
+                    if book["keep_library"] and book["library"] != "auto"
                     else ""
                 )
         if title is None:
@@ -708,7 +724,11 @@ class Follows:
             films = self.db.execute(
                 "UPDATE follow SET held_by='' WHERE held_by LIKE ?", (f"{source}:%",)
             ).rowcount
-        return films + self.series.release_holds(source) + self.music.release_holds(source)
+        return films + (
+            self.series.release_holds(source)
+            + self.music.release_holds(source)
+            + self.books.release_holds(source)
+        )
 
     def validate(self, identifier: str) -> dict[str, Any]:
         """Send the proposed release through the download queue into its Download Folder."""
@@ -1208,6 +1228,7 @@ class Follows:
             searched += 1
         self.series.tick()
         self.music.tick()
+        self.books.tick()
         return searched
 
     # -- Upgrade automatically (#250) -------------------------------------------------------
@@ -1349,6 +1370,8 @@ class Follows:
             return self.series.request(parts[1:], body, method)
         if parts and parts[0] == "music":
             return self.music.request(parts[1:], body, method)
+        if parts and parts[0] == "books":
+            return self.books.request(parts[1:], body, method)
         if not parts:
             if method == "GET":
                 return self.listing()

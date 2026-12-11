@@ -101,6 +101,35 @@ def follow_routes(app: FastAPI, service):
     def music_search(identifier: str):
         return follows.music.search_now(identifier)
 
+    @app.get("/api/follows/books")
+    def books_listing():
+        return follows.books.listing()
+
+    @app.post("/api/follows/books")
+    def books_create(body: dict):
+        return follows.books.create(body)
+
+    @app.patch("/api/follows/books/{identifier}")
+    def books_update(identifier: str, body: dict):
+        return follows.books.update(identifier, body)
+
+    @app.delete("/api/follows/books/{identifier}")
+    def books_delete(identifier: str):
+        follows.books.remove(identifier)
+        return {"deleted": identifier}
+
+    @app.post("/api/follows/books/{identifier}/validate")
+    def books_validate(identifier: str, body: dict):
+        return follows.books.validate(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/books/{identifier}/ignore")
+    def books_ignore(identifier: str, body: dict):
+        return follows.books.ignore(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/books/{identifier}/search")
+    def books_search(identifier: str):
+        return follows.books.search_now(identifier)
+
     @app.patch("/api/follows/{identifier}")
     def update(identifier: str, body: dict):
         return follows.update(identifier, body)

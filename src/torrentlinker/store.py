@@ -1337,6 +1337,17 @@ class Store:
             ).fetchall()
         return [(CatalogueRow(*r[:-1]), json.loads(r[-1])) for r in rows]
 
+    def catalogue_books(self) -> list[tuple[CatalogueRow, dict]]:
+        """Seeded book torrents (c411's 7000 range) with their listing's metadata, for the
+        book follows."""
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT {_COLUMNS}, metadata FROM catalogue WHERE tracker = ? AND seeders > 0"
+                " AND category BETWEEN 7000 AND 7999 AND metadata IS NOT NULL",
+                (self.tracker,),
+            ).fetchall()
+        return [(CatalogueRow(*r[:-1]), json.loads(r[-1])) for r in rows]
+
     def update_catalogue_seeders(self, counts: dict[str, int]) -> None:
         """Apply swarm observations without claiming size/category metadata was refreshed."""
         with self._lock, self._db:
