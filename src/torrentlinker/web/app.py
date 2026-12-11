@@ -426,8 +426,16 @@ def create_app(
                     return
 
         def replace_loop() -> None:
-            """Follow the better releases being downloaded to replace library films."""
+            """Follow the better releases being downloaded to replace library films, and
+            evaluate the cleanup rules every half hour."""
+            last_cleanup = 0.0
             while not shutdown.wait(60):
+                if cleanup.rules() and time.monotonic() - last_cleanup >= 1800:
+                    last_cleanup = time.monotonic()
+                    try:
+                        cleanup.evaluate(cleanup_client)
+                    except Exception:  # noqa: BLE001 - tried again later
+                        logger.warning("The cleanup rules could not be evaluated.", exc_info=True)
                 active = {
                     r["client"]
                     for r in replacements.runs()
@@ -571,6 +579,7 @@ def create_app(
             auto_tidy.close()
             ranger.close()
             replacements.close()
+            cleanup.close()
             file_storage.close()
             app.state.media_conversions.close()
             agent_service.media.close()
@@ -751,6 +760,27 @@ def create_app(
 
     agent_service = AgentService(agent_access, service, jobs, for_client)
     mcp_server, mcp_app = make_server(agent_service)
+
+    from torrentlinker.accounts import OWNER as owner_account
+    from torrentlinker.cleanup_rules import CleanupRules
+    from torrentlinker.web.cleanup import cleanup_routes
+
+    def cleanup_client(client_id: str) -> Any:
+        from torrentlinker.paths import MappedQbit, PathMapper
+
+        setup = for_client(client_id).setup
+        return MappedQbit(setup.client(), PathMapper(setup.settings.path_mappings))
+
+    cleanup = CleanupRules(
+        directory,
+        file_storage,
+        agent_service.media,
+        lambda: [
+            owner_account,
+            *(m["id"] for m in accounts.members() if not m["disabled"] and not m["invited"]),
+        ],
+    )
+    cleanup_routes(app, cleanup, cleanup_client)
 
     def replaced(client: Any, run: dict[str, Any]) -> None:
         """The better release is complete: the film's watch state moves to its file."""

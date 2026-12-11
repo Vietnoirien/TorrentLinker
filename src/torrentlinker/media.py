@@ -528,6 +528,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     ALTER TABLE {table} ADD COLUMN account TEXT NOT NULL DEFAULT 'owner';
                     ALTER TABLE {table} ADD COLUMN viewer TEXT NOT NULL DEFAULT '';
                 """
+        if "updated" not in {r[1] for r in self.db.execute("PRAGMA table_info(media_progress)")}:
+            # When a mark or a position was last saved, for the cleanup rules' "last watched".
+            script += "ALTER TABLE media_progress ADD COLUMN updated REAL;"
         if not script:
             return
         with self.lock:
@@ -3319,8 +3322,18 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
     def save_progress(self, client_id, identifier, position, duration, watched, *, account, viewer):
         self.db.execute(
             "INSERT OR REPLACE INTO media_progress "
-            "(client, item, position, duration, watched, account, viewer) VALUES (?,?,?,?,?,?,?)",
-            (client_id, identifier, position, duration, bool(watched), account, viewer),
+            "(client, item, position, duration, watched, account, viewer, updated)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (
+                client_id,
+                identifier,
+                position,
+                duration,
+                bool(watched),
+                account,
+                viewer,
+                time.time(),
+            ),
         )
 
     def forget_account(self, account):

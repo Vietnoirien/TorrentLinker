@@ -134,8 +134,8 @@ def follow_replacement(media, client_id: str, old_ids: list[str], new_paths: lis
         for old in old_ids:
             media.db.execute(
                 "INSERT OR REPLACE INTO media_progress"
-                " (client, item, position, duration, watched, account, viewer)"
-                " SELECT client, ?, position, duration, watched, account, viewer"
+                " (client, item, position, duration, watched, account, viewer, updated)"
+                " SELECT client, ?, position, duration, watched, account, viewer, updated"
                 " FROM media_progress WHERE client=? AND item=?",
                 (new_id, client_id, old),
             )
