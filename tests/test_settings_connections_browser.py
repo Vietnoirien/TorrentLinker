@@ -18,6 +18,7 @@ from tests.fake_usenet import reach_local_fakes
 from tests.shell_support import shell_navigate, wait_for_server
 from tests.test_follows import DownloadingClient, Indexers
 from tests.test_send import release
+from torrentlinker import net
 from torrentlinker.config import IndexerSettings
 
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
@@ -387,4 +388,60 @@ def test_the_subtitles_tab_saves_languages_provider_order_keys_and_the_automatic
         # The key is never read back whole: the field shows its last four characters.
         assert "subdl-secret-key-9999" not in page.content() + panel.locator("body").inner_html()
         expect(card.get_by_label("Clé API Subdl")).to_have_attribute("placeholder", "…9999")
+        assert not errors
+
+
+def test_the_media_servers_tab_tests_connects_and_disconnects_jellyfin_and_plex(
+    served, monkeypatch
+):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.test_media_server_watch import KEY, Stub, jellyfin_routes, plex_routes, with_metadata
+
+    app, base, api = served
+    jellyfin = Stub(jellyfin_routes({}))
+    plex_paths, metadata = plex_routes({}, accounts=False)
+    plex = Stub(with_metadata(plex_paths, metadata))
+
+    def servers(request):
+        return (plex if request.url.host == "plex" else jellyfin)(request)
+
+    monkeypatch.setattr(
+        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(servers))
+    )
+    with sync_playwright() as pw:
+        page, panel, errors = open_settings(pw, base)
+        connection_tab(panel, "Serveurs multimédia")
+        card = panel.locator("#media-servers-card")
+        block = card.locator(".media-server", has_text="Jellyfin")
+        expect(block.get_by_text("Hors ligne")).to_be_visible(timeout=5000)
+        block.get_by_label("Adresse", exact=True).fill("http://jellyfin:8096")
+        block.get_by_label("Clé API", exact=True).fill(KEY)
+        block.get_by_role("button", name="Ajouter une correspondance").click()
+        block.get_by_label("Dossier vu par le serveur").fill("/media/films")
+        block.get_by_label("Dossier vu par TorrentLinker").fill("/mnt/films")
+        block.get_by_role("button", name="Tester").click()
+        expect(block.locator(".test-result")).to_contain_text("U1, U2", timeout=5000)
+        assert api.get("/api/media-servers").json() == {}  # a test saves nothing
+        block.get_by_role("button", name="Enregistrer", exact=True).click()
+        expect(block.get_by_text("Connecté")).to_be_visible(timeout=5000)
+        shown = api.get("/api/media-servers").json()["jellyfin"]
+        assert shown["path_mappings"] == [{"server": "/media/films", "local": "/mnt/films"}]
+        assert KEY not in page.content() + panel.locator("body").inner_html()
+        expect(block.locator("input[type=password]")).to_have_attribute(
+            "placeholder", f"{shown['key_hint']} · vide = la garder"
+        )
+
+        # A Plex token that sees only its own account says so.
+        plex_block = card.locator(".media-server", has_text="Plex")
+        plex_block.get_by_label("Adresse", exact=True).fill("http://plex:32400")
+        plex_block.get_by_label("Jeton", exact=True).fill(KEY)
+        plex_block.get_by_role("button", name="Tester").click()
+        expect(plex_block.locator(".note-warn")).to_contain_text("ne voit que son propre compte")
+        shot(page, "10-serveurs")
+
+        block.get_by_role("button", name="Déconnecter").click()
+        expect(block.get_by_text("Hors ligne")).to_be_visible(timeout=5000)
+        assert api.get("/api/media-servers").json() == {}
+        assert jellyfin.writes == [] and plex.writes == []  # a media server is only ever read
         assert not errors
