@@ -142,6 +142,9 @@ class Follows:
         from torrentlinker.owner_series import OwnerSeries
 
         self.series = OwnerSeries(self)  # the Owner's follows of series (#253)
+        from torrentlinker.owner_music import OwnerMusic
+
+        self.music = OwnerMusic(self)  # the Owner's follows of artists and albums (#267)
 
     # -- Settings ---------------------------------------------------------------------------
 
@@ -1191,6 +1194,7 @@ class Follows:
             self.refresh(row["id"], live=True, background=True)
             searched += 1
         self.series.tick()
+        self.music.tick()
         return searched
 
     # -- Upgrade automatically (#250) -------------------------------------------------------
@@ -1330,6 +1334,8 @@ class Follows:
         """The follows' operations by path, for the web routes and both hosts' workspaces."""
         if parts and parts[0] == "series":
             return self.series.request(parts[1:], body, method)
+        if parts and parts[0] == "music":
+            return self.music.request(parts[1:], body, method)
         if not parts:
             if method == "GET":
                 return self.listing()

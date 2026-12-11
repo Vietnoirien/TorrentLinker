@@ -72,6 +72,35 @@ def follow_routes(app: FastAPI, service):
     def series_search(identifier: str):
         return follows.series.search_now(identifier)
 
+    @app.get("/api/follows/music")
+    def music_listing():
+        return follows.music.listing()
+
+    @app.post("/api/follows/music")
+    def music_create(body: dict):
+        return follows.music.create(body)
+
+    @app.patch("/api/follows/music/{identifier}")
+    def music_update(identifier: str, body: dict):
+        return follows.music.update(identifier, body)
+
+    @app.delete("/api/follows/music/{identifier}")
+    def music_delete(identifier: str):
+        follows.music.remove(identifier)
+        return {"deleted": identifier}
+
+    @app.post("/api/follows/music/{identifier}/validate")
+    def music_validate(identifier: str, body: dict):
+        return follows.music.validate(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/music/{identifier}/ignore")
+    def music_ignore(identifier: str, body: dict):
+        return follows.music.ignore(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/music/{identifier}/search")
+    def music_search(identifier: str):
+        return follows.music.search_now(identifier)
+
     @app.patch("/api/follows/{identifier}")
     def update(identifier: str, body: dict):
         return follows.update(identifier, body)
