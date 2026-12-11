@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from torrentlinker import file_tasks
+from torrentlinker.audio_tags import read_tags
 from torrentlinker.auto_tidy import ACTOR as AUTO_ACTOR
 from torrentlinker.disk_report import place, usage
 from torrentlinker.domain import ContentKind, LibraryFolder
@@ -45,6 +46,7 @@ from torrentlinker.library_items import (
     video_height,
 )
 from torrentlinker.media import VIDEO
+from torrentlinker.music_organisation import music_facts
 from torrentlinker.organisation import (
     DEFAULTS,
     SIDECARS,
@@ -166,15 +168,20 @@ def folded(name: str) -> str:
 
 LIBRARY_RECOUNT = 10.0  # seconds between two readings of a library a batch fills
 TITLES_FOR = 300.0  # seconds the suggestions keep the indexes' titles
-KINDS = {ContentKind.MOVIE: "films", ContentKind.SERIES: "series"}
-CONTENT = {"films": ContentKind.MOVIE, "series": ContentKind.SERIES, "other": ContentKind.OTHER}
+KINDS = {
+    ContentKind.MOVIE: "films", ContentKind.SERIES: "series", ContentKind.MUSIC: "music",
+}  # fmt: skip
+CONTENT = {
+    "films": ContentKind.MOVIE, "series": ContentKind.SERIES, "music": ContentKind.MUSIC,
+    "other": ContentKind.OTHER,
+}  # fmt: skip
 ACTOR = "Rangement"
 BACKLOG_ACTOR = "Rangement automatique (rattrapage)"
 HIDDEN = {TRASH_NAME, ".liens"}
 
 
 def _wanted(kind: str) -> str:
-    return "series" if kind == "series" else "films"
+    return kind if kind in ("series", "music") else "films"
 
 
 class Board:
@@ -429,6 +436,11 @@ class Board:
         items = discover(
             Path(path), bodies, board["titles"], series_folder=series, require_folder=True
         )
+        if self._music_wanted(path):
+            from torrentlinker.music_organisation import discover_music
+
+            taken = {i.path for i in items}
+            items += [i for i in discover_music(Path(path), self.tag_reader) if i.path not in taken]
         # What the trash holds where it lay (a full disk) is no longer to be ranged.
         trashed = self.storage.trashed_in_place()
         items = [
@@ -488,6 +500,13 @@ class Board:
                 items = [item for item in items if not Path(item.path).is_relative_to(folder)]
                 items.append(recovered)
         return items
+
+    tag_reader = staticmethod(read_tags)  # tests put a fake in: no real audio is needed
+
+    def _music_wanted(self, path: str) -> bool:
+        """Music is looked for in a music library, and in a provenance when one exists."""
+        music = {str(f.path) for f in self.library_folders() if f.kind == ContentKind.MUSIC}
+        return path in music or (self.roles().get(path) == "prov" and bool(music))
 
     def _catalogued_item(self, top: Path, item: Item | None, members: list[dict]) -> Item | None:
         """Recover an unreadable title from the complete registration's exact tracker hash."""
@@ -812,6 +831,9 @@ class Board:
         template = self.organisation.template(Path(lib["path"]), item.kind)
         if template_error(template):
             return [item.title or item.name]
+        if item.kind == "music":
+            tags = self.tag_reader(Path(item.videos[0][0])) if item.videos else None
+            return fill(template, music_facts(tags)) if tags else [item.title or item.name]
         return fill(template, facts_of(self._body(item, item.videos[0][0] if item.videos else ""),
                                        Path(item.path).name))  # fmt: skip
 
@@ -979,12 +1001,9 @@ class Board:
     def _templates(self, lib: dict[str, Any]) -> list[dict[str, Any]]:
         from torrentlinker.organisation import example
 
-        kinds = {"films": ["film"], "series": ["series"]}.get(lib["kind"], ["film", "series"])
-        if any(
-            str(f.path) == lib["path"] and f.kind == ContentKind.MUSIC
-            for f in self.library_folders()
-        ):
-            kinds = ["music"]  # a music library is named from the tags (#266)
+        kinds = {"films": ["film"], "series": ["series"], "music": ["music"]}.get(
+            lib["kind"], ["film", "series"]
+        )
         found = []
         for kind in kinds:
             template = self.organisation.template(Path(lib["path"]), kind)
@@ -1460,6 +1479,8 @@ class Board:
         template = self.organisation.template(lib, item.kind)
         if why := template_error(template):
             return {"error": why}
+        if item.kind == "music":
+            return self._plan_music(item, lib, template)
         base = top.parent
         if top.is_dir():
             files = sorted(
@@ -1835,6 +1856,91 @@ class Board:
             **({"move_first": True}
                if (item.original_names or revised_episode) and top.parent != lib else {}),
         }  # fmt: skip
+
+    def _plan_music(self, item: Item, lib: Path, template: str) -> dict[str, Any]:
+        """A music item under the library's template, from its tags (#266): each track, and the
+        cover or booklet beside it, goes to its album's folder in the artist's folder."""
+        from torrentlinker.music_organisation import AUDIO, DISC_FOLDER, plan_music
+
+        top = Path(item.path)
+        base = top.parent
+        files = sorted(
+            p for p in (top.rglob("*") if top.is_dir() else [top])
+            if p.is_file() and not p.is_symlink() and not junk(p.name)
+        )  # fmt: skip
+        tagged = []
+        for path in (p for p in files if p.suffix.lower() in AUDIO):
+            tags = self.tag_reader(path)
+            if tags is None or not tags.artist or not tags.album:
+                return {"error": f"{path.name} has no artist or album tag.", "review": True}
+            tagged.append((path, tags))
+        if not tagged:
+            return {"error": f"{top.name} no longer holds music."}
+        editions = plan_music(tagged, template)
+        targets: dict[Path, Path] = {}
+        folders: dict[Path, Path] = {}  # an edition's source folder, and where its album goes
+        for edition in editions:
+            for move in edition["moves"]:
+                segments = move["segments"]
+                if any(len(os.fsencode(s)) > 255 for s in segments):
+                    return {
+                        "error": "The organisation template produced a filename that is too long."
+                    }
+                targets[move["source"]] = base.joinpath(*segments)
+            from torrentlinker.music_organisation import album_folder
+
+            folders[album_folder(edition["moves"][0]["source"])] = base.joinpath(*edition["folder"])
+        if len({t.relative_to(base).parts[0] for t in targets.values()}) > 1:
+            return {"error": "The tracks do not give the same artist folder.", "review": True}
+        for other in files:
+            if other in targets:
+                continue
+            source = next((f for f in folders if other.is_relative_to(f)), None)
+            if source is None:
+                continue
+            relative = other.relative_to(source)
+            if (
+                relative.parts
+                and DISC_FOLDER.fullmatch(relative.parts[0])
+                and len(relative.parts) > 1
+            ):
+                relative = Path(*relative.parts[1:])  # a cover in a disc folder joins the album
+            targets[other] = folders[source] / relative
+        new_top = base / next(iter(targets.values())).relative_to(base).parts[0]
+        seen: dict[Path, Path] = {}
+        for source, target in targets.items():
+            if target in seen:
+                return {
+                    "error": f"Deux fichiers recevraient le même nom « {target.name} » : "
+                    f"{seen[target].name} et {source.name}.",
+                    "review": True,
+                }
+            seen[target] = source
+        renames = [{"from": str(a), "to": str(b)} for a, b in targets.items() if a != b]
+        across = os.stat(base).st_dev != os.stat(lib).st_dev
+        # A seeded release moves to the library as it is named, with its torrent, and is
+        # renamed there: the client never has to move a folder that is not its own.
+        first = bool(item.torrents) and base != lib and not self.storage.link_into_library()
+        if not first and not across and base != lib and new_top != top:
+            if os.path.lexists(new_top):
+                return {"error": f"« {new_top.name} » existe déjà dans {base.name}."}
+        landed = lib / new_top.name
+        if not renames and top.is_relative_to(lib):
+            return {"renames": [], "new_top": str(top), "dest": str(lib), "merge": False,
+                    "error": ""}  # fmt: skip
+        merge = False
+        if os.path.lexists(landed) and new_top != landed:
+            if not landed.is_dir():
+                return {"error": f"« {new_top.name} » existe déjà dans {lib.name}."}
+            taken = sorted(
+                t.relative_to(base) for t in targets.values()
+                if os.path.lexists(lib / t.relative_to(base))
+            )  # fmt: skip
+            if taken:
+                return {"error": f"« {taken[0]} » existe déjà dans {lib.name}."}
+            merge = not first
+        return {"renames": renames, "new_top": str(new_top), "dest": str(lib), "merge": merge,
+                "error": "", **({"move_first": True} if first else {})}  # fmt: skip
 
     def plan(self, entry: dict[str, Any]) -> dict[str, Any]:
         """What ranging one queued item does, worked out as it runs: where it goes (the

@@ -24,6 +24,7 @@ from guessit import guessit
 from torrentlinker.archives import ArchiveError, Unpacked, unpack, unpacked
 from torrentlinker.domain import LocalItem
 from torrentlinker.media import VIDEO
+from torrentlinker.music_organisation import AUDIO
 from torrentlinker.storage_moves import refusal
 
 ACTOR = "Rangement automatique"
@@ -169,13 +170,16 @@ class AutoTidy:
         save = Path(torrent.save_path)
         tops = sorted({Path(name).parts[0] for name in torrent.files})
         videos = sorted(n for n in torrent.files if Path(n).suffix.lower() in VIDEO)
-        if not videos and self.unpack_on_completion():
+        music = not videos and any(Path(n).suffix.lower() in AUDIO for n in torrent.files)
+        if not videos and not music and self.unpack_on_completion():
             found = self._unpack(client_id, torrent, root)
             if found is not None:
                 return found
         state, detail = "skipped", "No video in this torrent."
         kind = ""
-        if videos:
+        if music:
+            kind = "music"  # a release of audio: ranged by its tags (#266)
+        elif videos:
             kind = "series" if guessit(videos[0]).get("type") == "episode" else "film"
         elif torrent.files and all(Path(name).suffix.lower() == ".iso" for name in torrent.files):
             media = self.release_media(client_id, torrent.hash.lower())

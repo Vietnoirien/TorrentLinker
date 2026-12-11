@@ -10,12 +10,21 @@ editions, and two editions never share a destination folder.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable
+import os
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from torrentlinker.audio_tags import AudioTags
+from torrentlinker.library_items import Item
 from torrentlinker.organisation import clean, fill
+
+AUDIO = frozenset(
+    ".flac .mp3 .m4a .aac .ogg .opus .wav .wv .ape .aiff .aif .wma .alac".split()
+)  # fmt: skip
+DISC_FOLDER = re.compile(r"(?i)(?:cd|dis[ck]|disque)[ ._-]*(\d{1,2})")
 
 
 def _flat(value: str) -> str:
@@ -35,6 +44,17 @@ def music_facts(tags: AudioTags, extension: str = "") -> dict[str, str]:
     }
 
 
+def disc_folder(path: Path) -> int | None:
+    """The disc a folder named CD1, Disc 2 or Disque 3 stands for."""
+    found = DISC_FOLDER.fullmatch(path.parent.name)
+    return int(found[1]) if found else None
+
+
+def album_folder(path: Path) -> Path:
+    """The folder an album is kept in: the disc folders of a release belong to their parent."""
+    return path.parent.parent if disc_folder(path) is not None else path.parent
+
+
 def album_id(folder: Path, tags: AudioTags) -> str:
     """The edition's identity, as Médias gives it: the folder, the artist and the album."""
     key = f"{folder}|{tags.artist}|{tags.album}"
@@ -46,7 +66,11 @@ def plan_music(files: Iterable[tuple[Path, AudioTags]], template: str) -> list[d
     segments, the filename last. Disc level and distinct editions as the module says."""
     editions: dict[tuple[str, str, str], list[tuple[Path, AudioTags]]] = {}
     for path, tags in files:
-        editions.setdefault((str(path.parent), tags.artist, tags.album), []).append((path, tags))
+        if (number := disc_folder(path)) is not None and tags.disc == 1:
+            tags = replace(tags, disc=number)  # a disc the folder names and the tags do not
+        editions.setdefault((str(album_folder(path)), tags.artist, tags.album), []).append(
+            (path, tags)
+        )
     plan: list[dict[str, Any]] = []
     taken: dict[tuple[str, ...], int] = {}
     named = "{disque}" in template or "{medium" in template.lower()
@@ -70,5 +94,54 @@ def plan_music(files: Iterable[tuple[Path, AudioTags]], template: str) -> list[d
             "album_id": album_id(Path(folder), tracks[0][1]),
             "artist": tracks[0][1].artist, "album": tracks[0][1].album,
             "discs": 2 if multi else 1, "moves": moves,
+            "folder": moves[0]["segments"][: -2 if multi and not named else -1],
         })  # fmt: skip
     return plan
+
+
+def discover_music(folder: Path, read: Callable[[Path], AudioTags | None]) -> list[Item]:
+    """The music items of a folder: a loose audio file, or a folder holding audio and no video
+    (its disc folders are part of it). It is recognised when its first track names an artist
+    and an album."""
+    from torrentlinker.media import VIDEO
+
+    found: list[Item] = []
+    try:
+        entries = sorted(os.scandir(folder), key=lambda e: e.name.casefold())
+    except OSError:
+        return found
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        audio: list[tuple[str, int]] = []
+        if entry.is_file(follow_symlinks=False):
+            if Path(entry.name).suffix.lower() in AUDIO:
+                audio = [(entry.path, entry.stat(follow_symlinks=False).st_size)]
+        elif entry.is_dir(follow_symlinks=False):
+            video = False
+            for where, _, names in os.walk(entry.path):
+                for name in sorted(names):
+                    suffix = Path(name).suffix.lower()
+                    video = video or suffix in VIDEO
+                    if suffix in AUDIO:
+                        audio.append(
+                            (os.path.join(where, name), os.path.getsize(os.path.join(where, name)))
+                        )
+            if video:
+                audio = []
+        if not audio:
+            continue
+        tags = read(Path(sorted(audio)[0][0]))
+        recognised = bool(tags and tags.artist and tags.album)
+        found.append(
+            Item(
+                path=entry.path,
+                name=entry.name,
+                kind="music",
+                size=sum(s for _, s in audio),
+                videos=audio,
+                title=f"{tags.artist} - {tags.album}" if recognised and tags else "",
+                recognised=recognised,
+            )
+        )
+    return found
