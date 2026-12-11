@@ -283,3 +283,112 @@ def test_a_series_with_no_tmdb_identity_is_never_followed_by_title(shows):
 def test_the_series_follows_belong_to_the_owner_alone(shows):
     shows.browser.cookies.clear()
     assert shows.browser.get("/api/follows/series").status_code in (401, 403)
+
+
+# -- Episodes as they air (#254) --------------------------------------------------------------
+
+
+def test_the_episodes_switch_is_off_by_default_and_each_follow_keeps_its_own(shows):
+    assert limits(shows)["episodes"] is False
+    assert follow_series(shows)["episodes"] is False
+    assert limits(shows, episodes=True)["episodes"] is True
+    shows.browser.delete(f"/api/follows/series/{listed(shows)['id']}")
+    made = follow_series(shows)
+    assert made["episodes"] is True  # a follow made after the default is set starts with it
+    off = shows.browser.patch(f"/api/follows/series/{made['id']}", json={"episodes": False}).json()
+    assert off["episodes"] is False
+    assert shows.browser.get("/api/follows/settings").json()["episodes"] is True
+
+
+def test_with_the_switch_off_a_single_episode_is_never_taken(shows):
+    follow_series(shows)
+    shows.catalogue.episode(3, 5)
+    shows.follows.tick()
+    assert listed(shows)["targets"] == [] and shows.client.downloads == []
+
+
+def test_with_the_switch_on_an_episode_of_a_followed_series_is_taken_when_it_appears(shows):
+    limits(shows, auto=True)
+    follow_series(shows, episodes=True)
+    shows.follows.tick()
+    assert shows.client.downloads == []
+    one = shows.catalogue.episode(3, 5)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [one])
+    [sent] = listed(shows)["sent"]
+    assert sent["kind"] == "episode" and sent["covers"] == [[3, 5]]
+    state = next(s for s in listed(shows)["season_states"] if s["season"] == 3)
+    assert state["sent_episodes"] == [5]
+
+
+def test_an_episode_waits_for_review_when_the_follow_does_not_download_automatically(shows):
+    follow_series(shows, episodes=True)
+    one = shows.catalogue.episode(3, 5)
+    shows.follows.tick()
+    found = targets(shows)["s3e5"]
+    assert found["kind"] == "episode" and found["release"]["hash"] == one
+    assert shows.client.downloads == []
+    shows.browser.post(
+        f"/api/follows/series/{listed(shows)['id']}/validate", json={"target": "s3e5"}
+    )
+    until(lambda: shows.client.downloads == [one])
+
+
+def test_an_episode_is_taken_once_and_the_librarys_episodes_are_not_taken_again(shows):
+    limits(shows, auto=True)
+    follow_series(shows, episodes=True)
+    hold(shows, 3, [1, 2])
+    shows.catalogue.episode(3, 1)  # the Library holds it
+    shows.catalogue.episode(3, 2)
+    three = shows.catalogue.episode(3, 3)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [three])
+    shows.follows.tick()
+    shows.clock.advance(7 * 3600)
+    shows.follows.tick()
+    assert shows.client.downloads == [three]  # never twice
+    four = shows.catalogue.episode(3, 4)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [three, four])
+    states = {s["season"]: s for s in listed(shows)["season_states"]}
+    assert states[3]["held_episodes"] == [1, 2] and states[3]["sent_episodes"] == [3, 4]
+
+
+def test_the_best_release_of_an_episode_is_taken(shows):
+    follow_series(shows, episodes=True)
+    shows.catalogue.episode(3, 5, quality="720p")
+    good = shows.catalogue.episode(3, 5, quality="1080p")
+    shows.follows.tick()
+    assert targets(shows)["s3e5"]["release"]["hash"] == good
+
+
+def test_episodes_of_an_unfollowed_season_are_ignored(shows):
+    follow_series(shows, episodes=True, seasons=[1], new_seasons=False)
+    shows.catalogue.episode(2, 1)
+    shows.catalogue.episode(0, 1)
+    shows.follows.tick()
+    assert listed(shows)["targets"] == []
+
+
+def test_a_pack_is_preferred_to_episodes_while_the_season_is_untouched(shows):
+    follow_series(shows, episodes=True)
+    shows.catalogue.episode(3, 1)
+    pack = shows.catalogue.season(3)
+    shows.follows.tick()
+    assert list(targets(shows)) == ["s3"] and targets(shows)["s3"]["release"]["hash"] == pack
+
+
+def test_a_later_pack_of_a_season_taken_as_episodes_waits_for_upgrades(shows):
+    limits(shows, auto=True)
+    made = follow_series(shows, episodes=True)
+    one = shows.catalogue.episode(3, 1)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [one])
+    shows.catalogue.season(3)
+    shows.follows.tick()
+    assert listed(shows)["targets"] == [] and shows.client.downloads == [one]
+    held = hold(shows, 3, [1, 2])  # the episodes reached the Library, still at 720p
+    assert held
+    shows.follows.tick()
+    assert listed(shows)["targets"] == [] and shows.client.downloads == [one]  # upgrades are off
+    assert made["upgrade"] is False
