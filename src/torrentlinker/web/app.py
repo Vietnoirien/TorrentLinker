@@ -940,6 +940,10 @@ def create_app(
     from torrentlinker.web.feeds import feed_routes
 
     feed_routes(app, agent_service)
+    from torrentlinker.web.reading_room import reading_room_routes
+
+    reading_room_routes(app, service)
+
     from torrentlinker.web.follows import follow_routes
 
     follow_routes(app, agent_service)

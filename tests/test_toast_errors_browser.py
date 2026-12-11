@@ -10,13 +10,13 @@ import pytest
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
 
 
-def serve(tmp_path):
+def serve(tmp_path, *, roots=()):
     import uvicorn
 
     from torrentlinker.web.app import create_app
 
     app = create_app(
-        tmp_path / "config", password="test-password-long", monitor_verifications=False
+        tmp_path / "config", password="test-password-long", roots=roots, monitor_verifications=False
     )
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

@@ -15,7 +15,7 @@ One entry found in a Library Folder — at its scan depth, or detected in Automa
 _Avoid_: File, release, media
 
 **Content Kind**:
-The nature of a Library Folder's contents (movie, series, music, ebook, audiobook, game, 3D model…), which decides how Local Items are searched. An audiobook (an m4b, or the chapters of a book) is a Content Kind of its own, never music or an ebook: Médias plays it and remembers its position.
+The nature of a Library Folder's contents (movie, series, music, ebook, audiobook, game, 3D model…), which decides how Local Items are searched. An Audiobook has its own Content Kind. The Owner plays an M4B file or a book in chapter files from the Reading room, which remembers the chapter and playback position. The Reading room also holds books and comics and is available regardless of seeding activity.
 _Avoid_: Type, category (category is a tracker/Torrent Client term)
 
 **Path Mapping**:

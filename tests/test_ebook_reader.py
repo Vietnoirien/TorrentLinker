@@ -14,37 +14,128 @@ def wait_book(qtbot, reader):
     qtbot.waitUntil(lambda: not reader._loading and reader.path is not None, timeout=5000)
 
 
-def test_gate_hides_room_below_threshold_and_closes_it_when_seeding_drops(qtbot, tmp_path):
+def test_reading_room_navigation_stays_available_without_seeding(qtbot, tmp_path):
     window = MainWindow(Settings(), tmp_path / "settings.json", Store(tmp_path / "state.db"))
     qtbot.addWidget(window)
     window.show()
-    assert not window._reader_unlocked
-    assert window.reading_room is None
+    assert "reading" in window.shell_host.snapshot()["pages"]
     ordinary_tabs = window.tabs.count()
-    window._open_reading_room()
-    assert window.tabs.count() == ordinary_tabs
-    window._update_reading_room(ebook_view(9999, tmp_path))
-    assert not window._reader_unlocked
-    window._update_reading_room(ebook_view(10000, tmp_path))
-    assert window._reader_unlocked
     window.shell_host.command("navigate", {"view": "reading"})
-    qtbot.waitUntil(lambda: window.reading_room._scanned)
-    assert window.tabs.currentWidget() is window.reading_room
-    assert window.shell_host.page() == "reading"
-    assert window.shell_host.page() == "reading"
-    window._update_reading_room(ebook_view(9999, tmp_path))
-    assert not window._reader_unlocked
-    assert window.tabs.count() == ordinary_tabs
-    assert window.tabs.currentIndex() == 0
-    window._open_reading_room()
-    assert window.tabs.count() == ordinary_tabs
-    window._update_reading_room(ebook_view(10000, tmp_path))
-    window._open_reading_room()
-    qtbot.waitUntil(lambda: window.reading_room._scanned)
-    assert window.tabs.count() == ordinary_tabs + 1
+    room = window.reading_room
+    qtbot.waitUntil(lambda: room._scanned)
+    window._update_reading_room(ebook_view(0, tmp_path))
     window.zen_tab.seeding_view.unavailable.emit()
-    assert not window._reader_unlocked
-    assert window.tabs.count() == ordinary_tabs
+    assert window.tabs.currentWidget() is room
+    assert window.shell_host.page() == "reading"
+    window.shell_host.command("navigate", {"view": "zen"})
+    window.shell_host.command("navigate", {"view": "reading"})
+    assert window.tabs.count() == ordinary_tabs + 1
+    assert window.tabs.currentWidget() is room
+
+
+def test_reading_room_shelves_show_formats_and_resume_a_book(qtbot, tmp_path):
+    make_epub(tmp_path / "Novel.epub")
+    with ZipFile(tmp_path / "Comic.cbz", "w"):
+        pass
+    calls = []
+    chapters = [
+        {"id": "second", "track": 2, "title": "Second", "position": 728, "progress_updated": 20},
+        {"id": "first", "track": 1, "title": "First", "position": 5, "progress_updated": 10},
+        {"id": "third", "track": 3, "title": "Third", "position": 8, "progress_updated": 15},
+        {"id": "missing", "track": 4, "title": "Missing", "available": False},
+    ]
+    for chapter in chapters:
+        chapter.update(book_id="bk", book="Journey", author="Jules Verne")
+    loads = []
+
+    def load_audio(refresh, _stop):
+        loads.append(refresh)
+        return chapters
+
+    room = ReadingRoom(tmp_path / "progress.json", load_audio=load_audio)
+    room.play_audio.connect(lambda ids, index: calls.append((ids, index)))
+    qtbot.addWidget(room)
+    room.show()
+    room.set_roots((tmp_path,))
+    room.activate()
+    qtbot.waitUntil(lambda: room._scanned)
+    assert [item.text(0) for item in room.book_items if not item.isHidden()] == ["Novel  ·  EPUB"]
+    room.reader.open_book(tmp_path / "Novel.epub")
+    wait_book(qtbot, room.reader)
+    room.shelves.setCurrentIndex(1)
+    assert room.reader.path is None
+    assert room.status.text() == room.tr("{0} books").format(1)
+    assert [item.text(0) for item in room.book_items if not item.isHidden()] == ["Comic  ·  CBZ"]
+    room.shelves.setCurrentIndex(2)
+    shelf = room.audiobooks
+    qtbot.waitUntil(lambda: shelf.library.topLevelItemCount() == 1)
+    qtbot.mouseClick(shelf.refresh, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(shelf.refresh.isEnabled)
+    assert loads == [False, True]
+    shelf.views.setCurrentIndex(1)
+    book = shelf.library.topLevelItem(0)
+    assert "12:08" in book.text(0)
+    shelf.library.setCurrentItem(book)
+    qtbot.mouseClick(shelf.play, Qt.MouseButton.LeftButton)
+    assert calls == [(["first", "second", "third"], 1)]
+    shelf.views.setCurrentIndex(2)
+    author = shelf.library.topLevelItem(0)
+    assert author.text(0) == "Jules Verne"
+    assert "Journey" in author.child(0).text(0)
+    shelf.filter.setText("unrelated")
+    assert shelf.library.topLevelItemCount() == 0
+    room.stop()
+
+
+def test_reading_room_can_index_play_pause_and_resume_a_local_audiobook(
+    qtbot, tmp_path, monkeypatch
+):
+    import wave
+
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    from tests.test_media_audiobooks import library
+    from torrentlinker.domain import ContentKind
+
+    app, root = library(tmp_path, ContentKind.AUDIOBOOK)
+    with wave.open(str(root / "Chapter.wav"), "wb") as track:
+        track.setparams((1, 2, 22050, 0, "NONE", "not compressed"))
+        track.writeframes(bytes(22050 * 2 * 15))
+    service = app.state.assistant
+    monkeypatch.setattr(MainWindow, "assistant_service", lambda self: service)
+    settings_path = tmp_path / "config" / "settings.json"
+    window = MainWindow(Settings.load(settings_path), settings_path, Store(tmp_path / "state.db"))
+    qtbot.addWidget(window)
+    window.show()
+    window.shell_host.command("navigate", {"view": "reading"})
+    room = window.reading_room
+    room.shelves.setCurrentIndex(2)
+    shelf = room.audiobooks
+    qtbot.waitUntil(shelf.refresh.isEnabled)
+    qtbot.mouseClick(shelf.refresh, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: shelf.library.topLevelItemCount() == 1, timeout=10000)
+    shelf.library.setCurrentItem(shelf.library.topLevelItem(0))
+    qtbot.mouseClick(shelf.play, Qt.MouseButton.LeftButton)
+    media = window.media_tab
+    qtbot.waitUntil(lambda: media.player.duration() > 10000)
+    assert media.current_row["kind"] == "audiobook"
+    assert not media.video_playing
+    media.command("seek", position=5)
+    qtbot.waitUntil(lambda: media.player.position() >= 5000)
+    qtbot.mouseClick(shelf.pause, Qt.MouseButton.LeftButton)
+    assert media.player.playbackState() == QMediaPlayer.PlaybackState.PausedState
+    window.shell_host.command("navigate", {"view": "zen"})
+    window.shell_host.command("navigate", {"view": "reading"})
+    qtbot.waitUntil(shelf.refresh.isEnabled)
+    shelf.views.setCurrentIndex(1)
+    book = shelf.library.topLevelItem(0)
+    assert book is not None and "Resume at" in book.text(0)
+    shelf.library.setCurrentItem(book)
+    qtbot.mouseClick(shelf.play, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: media.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
+    assert media.player.position() >= 5000
+    assert window.tabs.currentWidget() is room
+    qtbot.mouseClick(shelf.pause, Qt.MouseButton.LeftButton)
 
 
 def test_epub_navigation_zoom_and_saved_reading_position(qtbot, tmp_path):
@@ -201,7 +292,6 @@ def test_reading_room_fits_small_screen_and_returns_to_normal_navigation(qtbot, 
     window = MainWindow(Settings(), tmp_path / "settings.json", Store(tmp_path / "state.db"))
     qtbot.addWidget(window)
     window.show()
-    window._update_reading_room(ebook_view(10000, tmp_path))
     window._open_reading_room()
     qtbot.waitUntil(lambda: window.reading_room._scanned)
     window.resize(800, 560)

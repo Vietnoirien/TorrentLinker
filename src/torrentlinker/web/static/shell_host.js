@@ -21,6 +21,7 @@ const shellPages = [
   "torrents",
   "assistant",
   "media",
+  "reading",
   "files",
   "requests",
   "notifications",
@@ -177,7 +178,7 @@ async function shellSelectClient(identifier) {
     if (
       generation === shellState.clientGeneration &&
       state.setup.configured &&
-      !["media", "setup"].includes(state.view)
+      !["media", "reading", "setup"].includes(state.view)
     )
       await job(
         { kind: "refresh" },

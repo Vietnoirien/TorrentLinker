@@ -82,7 +82,7 @@ def test_documentation_navigation_without_connections(qtbot, tmp_path):
     assert window.shell_host.page() != "documentation"
     window.shell_host.command("navigate", {"view": "documentation"})
     assert window.documentation_tab is guide
-    window._lock_reading_room()
+    window.zen_tab.seeding_view.unavailable.emit()
     assert window.tabs.currentWidget() is guide
 
 
