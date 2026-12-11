@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -92,10 +93,13 @@ class Catalogue:
         return self.add(name, "episode", [n], n, e, **{"size": int(1.5 * GB), **kw})
 
 
-def hold(world, season, episodes, name="Severance.S{s:02}E{e:02}.720p.WEB.H264-GRP.mkv"):
+def hold(
+    world, season, episodes, name="Severance.S{s:02}E{e:02}.720p.WEB.H264-GRP.mkv",
+    folder="Severance",
+):  # fmt: skip
     """The Library holds these episodes of a season."""
     media = world.service.media
-    folder = world.films / "Severance"
+    folder = world.films / folder
     folder.mkdir(exist_ok=True)
     ids = []
     for e in episodes:
@@ -392,3 +396,134 @@ def test_a_later_pack_of_a_season_taken_as_episodes_waits_for_upgrades(shows):
     shows.follows.tick()
     assert listed(shows)["targets"] == [] and shows.client.downloads == [one]  # upgrades are off
     assert made["upgrade"] is False
+
+
+# -- Upgrade series automatically (#255) ------------------------------------------------------
+
+NEW = "Severance.S01.MULTi.1080p.WEB-DL.H265-GRP"
+LOW = "Severance.S{s:02}E{e:02}.720p.WEB.H264-GRP.mkv"
+GOOD = "Severance.S01E{e:02}.1080p.WEB-DL.H265-GRP.mkv"
+GOOD_T = "Severance.S{s:02}E{e:02}.1080p.WEB-DL.H265-GRP.mkv"
+
+
+def runs(world):
+    return world.app.state.replacements.runs()
+
+
+def old_torrent(world, folder, episodes, name, **state):
+    """A torrent the client holds, whose files are the Library's episodes."""
+    from torrentlinker.domain import Torrent
+
+    files = {f"{folder}/{name.format(s=1, e=e)}": 1 * GB for e in episodes}
+    infohash = (folder.encode().hex() * 40)[:40]
+    torrent = Torrent(infohash, folder, Path("/downloads"), files=files, **state)
+    world.client.by_hash[infohash] = torrent
+    held = world.service.for_client("default")
+    held.observed = [*held.observed, torrent]
+    return infohash
+
+
+def test_the_switch_off_leaves_a_season_below_the_cutoff_alone(shows):
+    follow_series(shows)
+    hold(shows, 1, [1, 2, 3, 4])
+    shows.catalogue.season(1)
+    shows.follows.tick()
+    assert runs(shows) == [] and shows.client.downloads == []
+
+
+def test_a_better_pack_replaces_the_episodes_below_the_cutoff(shows):
+    follow_series(shows, upgrade=True)
+    hold(shows, 1, [1, 2, 3, 4])
+    pack = shows.catalogue.season(1)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [pack])
+    [run] = runs(shows)
+    assert run["film"] == f"series:{SHOW}:1" and run["new_hash"] == pack
+    assert run["replace"] is True and run["wait"] is True and run["actor"] == "follow"
+    assert len(run["old_paths"]) == 4  # the four 720p files, found by their paths
+    row = listed(shows)
+    assert row["note"] == "upgraded" and "saison 1" in row["detail"]
+    assert row["sent"][0]["upgrade"] is True and row["targets"] == []
+    shows.clock.advance(7 * 3600)
+    shows.follows.tick()
+    assert shows.client.downloads == [pack] and len(runs(shows)) == 1  # once
+
+
+def test_episodes_at_the_cutoff_are_kept(shows):
+    follow_series(shows, upgrade=True, cutoff=20)  # a 720p episode already reaches 20
+    hold(shows, 1, [1, 2, 3, 4])
+    shows.catalogue.season(1)
+    shows.follows.tick()
+    assert runs(shows) == [] and shows.client.downloads == []
+
+
+def test_only_the_torrents_below_the_cutoff_are_replaced(shows):
+    follow_series(shows, upgrade=True, cutoff=60)
+    hold(shows, 1, [1, 2], folder="Old.Release")
+    hold(shows, 1, [3, 4], name=GOOD, folder="Good.Release")
+    low = old_torrent(shows, "Old.Release", [1, 2], LOW)
+    old_torrent(shows, "Good.Release", [3, 4], GOOD_T)
+    shows.catalogue.season(1)
+    shows.follows.tick()
+    [run] = runs(shows)
+    assert run["old_hash"] == low and run["old_paths"] == [str(shows.films / "Old.Release")]
+
+
+def test_the_replaced_release_follows_fin_du_partage(shows):
+    import dataclasses
+
+    follow_series(shows, upgrade=True)
+    hold(shows, 1, [1, 2, 3, 4], folder="Old.Release")
+    old = old_torrent(
+        shows, "Old.Release", [1, 2, 3, 4], LOW,
+        state="uploading", progress=1.0,
+    )  # fmt: skip
+    pack = shows.catalogue.season(1)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [pack])
+    replacements = shows.app.state.replacements
+    shows.client.by_hash[pack] = dataclasses.replace(
+        shows.client.by_hash[pack], progress=1.0, state="uploading"
+    )
+    replacements.tick(shows.client, "default")
+    [run] = runs(shows)
+    assert run["state"] == "seeding-out" and run["old_hash"] == old
+    assert old in replacements.ending("default")  # it keeps seeding until its rule is met
+    assert shows.client.torrent(old, with_files=False) is not None
+
+
+def test_an_upgrade_obeys_the_follows_daily_limits(shows):
+    limits(shows, daily_torrents=0)
+    follow_series(shows, upgrade=True)
+    hold(shows, 1, [1, 2, 3, 4])
+    pack = shows.catalogue.season(1)
+    shows.follows.tick()
+    assert shows.client.downloads == [] and runs(shows) == []
+    assert listed(shows)["note"] == "blocked" and "daily download budget" in listed(shows)["detail"]
+    limits(shows, daily_torrents=5)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [pack])
+    assert len(runs(shows)) == 1
+
+
+def test_a_season_with_no_pack_good_enough_is_left_alone(shows):
+    follow_series(shows, upgrade=True)
+    hold(shows, 1, [1, 2, 3, 4])
+    shows.catalogue.season(1, quality="720p")  # no better than what the Library holds
+    shows.follows.tick()
+    assert runs(shows) == [] and shows.client.downloads == []
+
+
+def test_a_pack_after_episodes_is_taken_when_upgrades_allow_it(shows):
+    limits(shows, auto=True)
+    follow_series(shows, episodes=True, upgrade=True, seasons=[1])
+    one = shows.catalogue.episode(1, 1)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [one])
+    hold(shows, 1, [1, 2])  # the episodes reached the Library at 720p
+    pack = shows.catalogue.season(1)
+    shows.clock.advance(7 * 3600)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [one, pack])
+    [run] = runs(shows)
+    assert run["film"] == f"series:{SHOW}:1" and run["new_hash"] == pack
