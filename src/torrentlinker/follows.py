@@ -1192,35 +1192,41 @@ class Follows:
 
     def _failure(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> str:
         """Why the sent release has cleanly failed, or "" while it is fine or uncertain."""
-        sent = row["sent"]
-        status, reason = queue.get(sent["hash"], ("", ""))
-        if status == "uncertain":
-            return ""  # the client may hold it: the Owner checks, whatever the switch
-        if status in ("failed", "refused"):
-            return reason or "The client did not take the release."
-        try:
-            torrent = self._setup(row["client"]).client().torrent(sent["hash"], with_files=False)
-        except Exception:  # noqa: BLE001 - the client is unreachable: judge nothing
-            return ""
-        if torrent is None:
-            return ""
-        now = self.clock()
         watch = json.loads(row["watch"]) if row["watch"] else {}
+        reason, update = self.judge(row["client"], row["sent"]["hash"], watch, queue)
+        if update is not None:
+            self._write(row["id"], {"watch": json.dumps(update)})
+        return reason
+
+    def judge(
+        self, client: str, infohash: str, watch: dict[str, Any], queue: dict[str, tuple[str, str]]
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Judge a sent release: (why it has cleanly failed or "", the watch to store or None).
+        Films and series follows share it."""
+        status, reason = queue.get(infohash, ("", ""))
+        if status == "uncertain":
+            return "", None  # the client may hold it: the Owner checks, whatever the switch
+        if status in ("failed", "refused"):
+            return reason or "The client did not take the release.", None
+        try:
+            torrent = self._setup(client).client().torrent(infohash, with_files=False)
+        except Exception:  # noqa: BLE001 - the client is unreachable: judge nothing
+            return "", None
+        if torrent is None:
+            return "", None
+        now = self.clock()
         if torrent.progress >= 1:
-            self._write(row["id"], {"watch": json.dumps({"done": True})})
-            return ""  # complete: never looked at again
+            return "", {"done": True}  # complete: never looked at again
         if not torrent.state.startswith(DOWNLOADING_STATES):
             moving = True
         else:
             moving = watch.get("progress") != torrent.progress
         if moving:
             fresh = {"progress": torrent.progress, "since": now}
-            if watch != fresh:
-                self._write(row["id"], {"watch": json.dumps(fresh)})
-            return ""
+            return "", (fresh if watch != fresh else None)
         if now - watch["since"] >= STALL_HOURS * 3600:
-            return f"No progress for {STALL_HOURS} hours."
-        return ""
+            return f"No progress for {STALL_HOURS} hours.", None
+        return "", None
 
     def _review_sent(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> None:
         """A sent release that failed cleanly is blocked and the next one is chosen, when the

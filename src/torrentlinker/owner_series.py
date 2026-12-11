@@ -73,6 +73,8 @@ class OwnerSeries:
                     follow TEXT, hash TEXT, kind TEXT, covers TEXT, name TEXT, size INTEGER,
                     score REAL, at REAL, auto INTEGER, upgrade INTEGER DEFAULT 0,
                     PRIMARY KEY(follow, hash));
+                CREATE TABLE IF NOT EXISTS owner_series_watch (
+                    follow TEXT, hash TEXT, watch TEXT, PRIMARY KEY(follow, hash));
                 """
             )
 
@@ -387,7 +389,12 @@ class OwnerSeries:
     def remove(self, identifier: str) -> None:
         self._row(identifier)
         with self.lock, self.db:
-            for table in ("owner_series", "owner_series_target", "owner_series_sent"):
+            for table in (
+                "owner_series",
+                "owner_series_target",
+                "owner_series_sent",
+                "owner_series_watch",
+            ):
                 column = "id" if table == "owner_series" else "follow"
                 self.db.execute(f"DELETE FROM {table} WHERE {column}=?", (identifier,))
             self.db.execute("DELETE FROM follow_rejected WHERE follow=?", (identifier,))
@@ -709,6 +716,54 @@ class OwnerSeries:
             self.refresh(identifier)
             return self.follow(identifier)
 
+    # -- A failed download (#251) -----------------------------------------------------------
+
+    def _review_sent(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> None:
+        """Each release sent for a target that has cleanly failed is blocked and the next best
+        is chosen, when the follow's switch is on; off, the failure waits for the Owner."""
+        for sent in self._sent(row["id"]):
+            if sent["upgrade"]:  # Replace owns an upgrade
+                continue
+            with self._busy:
+                if not any(s["hash"] == sent["hash"] for s in self._sent(row["id"])):
+                    continue
+                with self.lock:
+                    found = self.db.execute(
+                        "SELECT watch FROM owner_series_watch WHERE follow=? AND hash=?",
+                        (row["id"], sent["hash"]),
+                    ).fetchone()
+                watch = json.loads(found["watch"]) if found else {}
+                if watch.get("done"):
+                    continue
+                reason, update = self.f.judge(row["client"], sent["hash"], watch, queue)
+                if update is not None:
+                    with self.lock, self.db:
+                        self.db.execute(
+                            "INSERT OR REPLACE INTO owner_series_watch VALUES (?,?,?)",
+                            (row["id"], sent["hash"], json.dumps(update)),
+                        )
+                if not reason:
+                    continue
+                if not row["retry"]:
+                    if row["note"] != "failed":
+                        self._note(row["id"], "failed", reason)
+                    continue
+                with self.lock, self.db:
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO follow_rejected VALUES (?,?)",
+                        (row["id"], sent["hash"]),
+                    )
+                    self.db.execute(
+                        "DELETE FROM owner_series_sent WHERE follow=? AND hash=?",
+                        (row["id"], sent["hash"]),
+                    )
+                    self.db.execute(
+                        "DELETE FROM owner_series_watch WHERE follow=? AND hash=?",
+                        (row["id"], sent["hash"]),
+                    )
+                self.f._withdraw(row, sent["hash"])
+                self.refresh(row["id"])
+
     # -- Upgrade automatically (#255) -------------------------------------------------------
 
     def _holders(self, row: dict[str, Any], paths: list[str]) -> dict[str, Any]:
@@ -832,9 +887,11 @@ class OwnerSeries:
         better pack. Returns how many follows were read."""
         now = self.f.clock()
         read = 0
+        queue = self.f._queue_status()
         for row in self._rows():
             if row["held_by"]:  # a Source still manages this series
                 continue
+            self._review_sent(row, queue)
             self.refresh(row["id"])
             read += 1
             if row["upgrade"]:

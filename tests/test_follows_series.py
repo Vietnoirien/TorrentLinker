@@ -527,3 +527,88 @@ def test_a_pack_after_episodes_is_taken_when_upgrades_allow_it(shows):
     until(lambda: shows.client.downloads == [one, pack])
     [run] = runs(shows)
     assert run["film"] == f"series:{SHOW}:1" and run["new_hash"] == pack
+
+
+# -- Try another release after a failed download (#251) -------------------------------------
+
+
+def stalled_pack(world, **body):
+    """A new season's pack is sent by hand; its download then stalls past the limit."""
+    follow_series(world, **body)
+    first = world.catalogue.season(3, seeders=30)
+    other = world.catalogue.season(3, quality="720p", seeders=10)
+    world.follows.tick()
+    proposed = targets(world)["s3"]["release"]["hash"]
+    sent = world.browser.post(
+        f"/api/follows/series/{listed(world)['id']}/validate", json={"target": "s3"}
+    )
+    assert sent.status_code == 200, sent.text
+    until(lambda: world.client.downloads == [proposed])
+    world.follows.tick()  # the first look starts the watch
+    world.clock.advance(80 * 3600)
+    return proposed, ({first, other} - {proposed}).pop()
+
+
+def test_with_retry_on_a_failed_pack_is_blocked_and_the_next_pack_is_sent(shows):
+    limits(shows, auto=False)
+    proposed, other = stalled_pack(shows, retry=True)
+    shows.follows.tick()
+    row = listed(shows)
+    assert [s["hash"] for s in row["sent"]] == []
+    assert targets(shows)["s3"]["release"]["hash"] == other
+    assert (proposed, False) in shows.client.removed
+    shows.follows.tick()
+    assert targets(shows)["s3"]["release"]["hash"] == other  # the blocked one never returns
+
+
+def test_with_retry_on_and_auto_on_the_next_pack_is_sent_at_once(shows):
+    limits(shows, auto=True)
+    follow_series(shows, retry=True)
+    shows.catalogue.season(3, seeders=30)
+    shows.catalogue.add("Severance.S03.MULTi.1080p.WEB-DL.H265-OTHER", "season", [3], seeders=10)
+    shows.follows.tick()
+    until(lambda: len(shows.client.downloads) == 1)
+    first = shows.client.downloads[0]
+    shows.follows.tick()
+    shows.clock.advance(80 * 3600)
+    shows.follows.tick()
+    until(lambda: len(shows.client.downloads) == 2)
+    assert shows.client.downloads[1] != first
+    assert [s["hash"] for s in listed(shows)["sent"]] == [shows.client.downloads[1]]
+
+
+def test_with_retry_off_a_failed_pack_waits_for_review_and_nothing_more_is_sent(shows):
+    limits(shows, auto=True)
+    follow_series(shows, retry=False)
+    shows.catalogue.season(3, seeders=30)
+    shows.catalogue.add("Severance.S03.MULTi.1080p.WEB-DL.H265-OTHER", "season", [3], seeders=10)
+    shows.follows.tick()
+    until(lambda: len(shows.client.downloads) == 1)
+    first = shows.client.downloads[0]
+    shows.follows.tick()
+    shows.clock.advance(80 * 3600)
+    shows.follows.tick()
+    row = listed(shows)
+    assert row["note"] == "failed"
+    assert [s["hash"] for s in row["sent"]] == [first]
+    assert shows.client.downloads == [first] and shows.client.removed == []
+
+
+def test_an_uncertain_send_of_a_series_release_still_waits_for_review(shows):
+    from torrentlinker.send import UncertainSend
+
+    def lost(data, save_path, tags, **kwargs):
+        raise UncertainSend("The client may have taken it.")
+
+    shows.client.download = lost
+    limits(shows, auto=True)
+    follow_series(shows, retry=True)
+    pack = shows.catalogue.season(3)
+    shows.catalogue.season(3, quality="720p", seeders=5)
+    shows.follows.tick()
+    until(lambda: [s["hash"] for s in listed(shows)["sent"]] == [pack])
+    for _ in range(3):
+        shows.clock.advance(100 * 3600)
+        shows.follows.tick()
+    row = listed(shows)
+    assert [s["hash"] for s in row["sent"]] == [pack] and row["note"] != "failed"
