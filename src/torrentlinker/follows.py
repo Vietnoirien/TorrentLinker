@@ -1353,24 +1353,35 @@ class Follows:
         return reason
 
     def _usenet_failure(self, row: dict[str, Any], sent: dict[str, Any]) -> str:
-        """Why a release sent to a Usenet client has failed, or "" while it downloads or is
-        unknown; a completed one is never looked at again."""
+        reason, done = self.usenet_check(row["client"], sent)
+        if done:
+            self._write(row["id"], {"watch": json.dumps({"done": True})})
+        return reason
+
+    def usenet_check(self, client: str, sent: dict[str, Any]) -> tuple[str, bool]:
+        """Why a release sent to a Usenet client has failed ("" while it downloads or is
+        unknown), and whether it has completed, after which it is never looked at again."""
         from torrentlinker.usenet_clients import UsenetClients
 
         try:
-            job = UsenetClients(self._setup(row["client"])).progress(
-                sent["client_id"], sent["job_id"]
-            )
+            job = UsenetClients(self._setup(client)).progress(sent["client_id"], sent["job_id"])
         except Exception:  # noqa: BLE001 - the client does not answer: judge nothing
-            return ""
+            return "", False
         if job is None:
-            return ""
+            return "", False
         if job.state == "completed":
-            self._write(row["id"], {"watch": json.dumps({"done": True})})
-            return ""
+            return "", True
         if job.state == "failed":
-            return job.error or "The Usenet client reported a failure."
-        return ""
+            return job.error or "The Usenet client reported a failure.", False
+        return "", False
+
+    def usenet_remove(self, client: str, sent: dict[str, Any]) -> None:
+        from torrentlinker.usenet_clients import UsenetClients
+
+        try:
+            UsenetClients(self._setup(client)).client(sent["client_id"]).remove(sent["job_id"])
+        except Exception:  # noqa: BLE001 - left in the client; the Owner removes it
+            pass
 
     def judge(
         self, client: str, infohash: str, watch: dict[str, Any], queue: dict[str, tuple[str, str]]
@@ -1452,13 +1463,8 @@ class Follows:
         from torrentlinker.download_queue import SEARCH_TAG, entries
 
         setup = self._setup(row["client"])
-        if (usenet := (row["sent"] or {}).get("usenet")) is not None:
-            from torrentlinker.usenet_clients import UsenetClients
-
-            try:
-                UsenetClients(setup).client(usenet["client_id"]).remove(usenet["job_id"])
-            except Exception:  # noqa: BLE001 - left in the client; the Owner removes it
-                pass
+        if (usenet := (row.get("sent") or {}).get("usenet")) is not None:
+            self.usenet_remove(row["client"], usenet)
             return
         keys = [
             e.key

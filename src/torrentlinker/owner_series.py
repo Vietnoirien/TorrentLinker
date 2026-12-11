@@ -36,6 +36,7 @@ from torrentlinker.tracker_series import parse_series_release
 
 SERIES_CATEGORY = 5000
 SEARCH_EVERY = 6 * 3600  # an upgrade is looked for this often at most
+NZB_EVERY = 900  # the Usenet Indexers are asked about a series this often at most (#290)
 POSTER = re.compile(r"/[A-Za-z0-9_-]{8,60}\.(jpg|png|webp)")
 MAX_SEASON = 200
 FIELDS = (
@@ -57,6 +58,7 @@ class OwnerSeries:
         # told of each send so the Members following the series are charged.
         self.gate: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None
         self.on_sent: Callable[..., None] | None = None
+        self._nzb: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         with self.lock, self.db:
             self.db.executescript(
                 """
@@ -505,7 +507,79 @@ class OwnerSeries:
                 "tracker": facts.get("tracker") or "c411", "download_url": raw["download_url"],
                 "source": "rss",
             }  # fmt: skip
+        for usenet in self._usenet_releases(row):
+            found.setdefault(usenet["infohash"], usenet)
         return list(found.values())
+
+    def _usenet_releases(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        """The season packs and episodes the Newznab Indexers list for this series (#290), found
+        by its TMDb or TVDB id only, as the film follows do. Each is named by its Indexer and
+        address (an NZB has no hash) and has no seeders. Asked once per NZB_EVERY, and only
+        while a Usenet client is connected to take them."""
+        from torrentlinker.usenet_clients import UsenetClients, release_key
+
+        setup = self.f.service.setup
+        if not UsenetClients(setup).enabled():
+            return []
+        now = self.f.clock()
+        kept = self._nzb.get(row["tmdb"])
+        if kept is not None and now - kept[0] < NZB_EVERY:
+            return kept[1]
+        found: list[dict[str, Any]] = []
+        for entry in setup.settings.indexers:
+            if entry.protocol != "usenet" or entry.id not in {
+                c["id"] for c in setup.indexer_choices()
+            }:
+                continue
+            for candidate, source in self._usenet_search(row, entry.id):
+                facts = candidate.metadata or {}
+                if (
+                    not (
+                        str(facts.get("tmdbid") or "") == row["tmdb"]
+                        or (bool(row["tvdb"]) and str(facts.get("tvdbid") or "") == row["tvdb"])
+                    )
+                    or not candidate.download_url
+                ):
+                    continue
+                parsed = parse_series_release(candidate.title)
+                if not parsed.pack:
+                    continue
+                categories = list(candidate.categories or ())
+                key = release_key(entry.id, candidate.details_url or candidate.download_url, source)
+                found.append(
+                    {
+                        "infohash": key, "name": candidate.title, "size": candidate.size or 0,
+                        "seeders": 0, "pack": parsed.pack, "seasons": parsed.seasons,
+                        "season": parsed.season, "episode": parsed.episode,
+                        "category": categories[0] if categories else SERIES_CATEGORY,
+                        "tracker": entry.id, "download_url": source.redact(candidate.download_url),
+                        "source": "search", "protocol": "usenet",
+                    }
+                )  # fmt: skip
+        self._nzb[row["tmdb"]] = (now, found)
+        return found
+
+    def _usenet_search(self, row: dict[str, Any], identifier: str) -> list[tuple[Any, Any]]:
+        """What one Newznab Indexer answers for the series; one that cannot answer is skipped."""
+        import httpx
+
+        from torrentlinker.indexer import KeyRefused, RateLimited, SearchMode, SearchQuery
+
+        setup = self.f.service.setup
+        try:
+            source = setup.indexer_for(identifier)
+            tv = (source.supported_modes() or {}).get(SearchMode.TV, set())
+            if "tmdbid" in tv:
+                query = SearchQuery(mode=SearchMode.TV, tmdbid=row["tmdb"], limit=100)
+            else:
+                query = SearchQuery(
+                    mode=SearchMode.TV, q=row["title"], categories=(SERIES_CATEGORY,), limit=100
+                )
+            with source.background(self.f.control.stop):
+                results = self.f._search(source, query)
+        except (RateLimited, KeyRefused, httpx.HTTPError, ValueError, KeyError):
+            return []
+        return [(c, source) for c in results if c.is_usenet]
 
     def _rejected(self, identifier: str) -> set[str]:
         with self.lock:
@@ -560,7 +634,8 @@ class OwnerSeries:
         """The releases the follow's rules let through."""
         pool = [
             {"name": r["name"], "size": r["size"], "seeders": r["seeders"],
-             "categories": [r.get("category") or SERIES_CATEGORY], "release": r}
+             "categories": [r.get("category") or SERIES_CATEGORY], "release": r,
+             "protocol": r.get("protocol", "")}
             for r in releases
         ]  # fmt: skip
         return [c["release"] for c in self.f._allowed(row, pool)]
@@ -647,6 +722,7 @@ class OwnerSeries:
                 "download_url": release.get("download_url") or "", "categories": [category],
                 "published_at": None, "verified": True, "source": release["source"],
                 "kind": kind, "season": season, "episode": episode, "covers": covers,
+                **({"protocol": "usenet"} if release.get("protocol") == "usenet" else {}),
                 **scorer(release),
             },
         }  # fmt: skip
@@ -715,12 +791,25 @@ class OwnerSeries:
         if release["hash"] in {s["hash"] for s in self._sent(identifier)}:
             return
         try:
-            key = self.f._enqueue(row, release)
-            self.f._send(identifier, row["client"], release["hash"], key)
+            if release.get("protocol") == "usenet":
+                self._send_usenet(row, release)
+            else:
+                key = self.f._enqueue(row, release)
+                self.f._send(identifier, row["client"], release["hash"], key)
         except Exception as error:  # noqa: BLE001 - recorded for the Owner, tried again later
             self._note(identifier, "blocked", self.f.service.setup.secrets.redact(str(error)))
             return
         self._mark_sent(identifier, release, auto=True)
+
+    def _send_usenet(self, row: dict[str, Any], release: dict[str, Any]) -> None:
+        """Send a Newznab release to the first enabled Usenet client under the follows' grant
+        (#290) and remember the client's job, which the failure review follows."""
+        job = self.f.send_usenet(row["client"], release)
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO owner_series_watch VALUES (?,?,?)",
+                (row["id"], release["hash"], json.dumps({"usenet": job})),
+            )
 
     def _target_row(self, identifier: str, target: str) -> dict[str, Any]:
         found = next((t for t in self._targets(identifier) if t["target"] == target), None)
@@ -739,6 +828,10 @@ class OwnerSeries:
                 )
             found = self._target_row(identifier, target)
             release = found["release"]
+            if release.get("protocol") == "usenet":  # sent to the Usenet client, never queued
+                self._send_usenet(row, release)
+                self._mark_sent(identifier, release, auto=False)
+                return {**self.follow(identifier), "job": None, "queue_key": None}
             key = self.f._enqueue(row, release)
             self._mark_sent(identifier, release, auto=False)
             from torrentlinker.web.operations import JobRequest
@@ -792,7 +885,11 @@ class OwnerSeries:
                 watch = json.loads(found["watch"]) if found else {}
                 if watch.get("done"):
                     continue
-                reason, update = self.f.judge(row["client"], sent["hash"], watch, queue)
+                if watch.get("usenet"):
+                    reason, done = self.f.usenet_check(row["client"], watch["usenet"])
+                    update = {**watch, "done": True} if done else None
+                else:
+                    reason, update = self.f.judge(row["client"], sent["hash"], watch, queue)
                 if update is not None:
                     with self.lock, self.db:
                         self.db.execute(
@@ -819,7 +916,10 @@ class OwnerSeries:
                         "DELETE FROM owner_series_watch WHERE follow=? AND hash=?",
                         (row["id"], sent["hash"]),
                     )
-                self.f._withdraw(row, sent["hash"])
+                if watch.get("usenet"):
+                    self.f.usenet_remove(row["client"], watch["usenet"])
+                else:
+                    self.f._withdraw(row, sent["hash"])
                 self.refresh(row["id"])
 
     # -- Upgrade automatically (#255) -------------------------------------------------------
@@ -858,7 +958,9 @@ class OwnerSeries:
         target = row["upgrade_to"]
         wanted_height = int(target[:-1]) if target else 0
         files = self._files(row)
-        releases = self._allowed(row, self._releases(row))
+        releases = self._allowed(
+            row, [r for r in self._releases(row) if r.get("protocol") != "usenet"]
+        )  # an NZB is never a replacement: Replace follows a torrent
         sent = {s["hash"] for s in self._sent(row["id"])}
         order = [c["id"] for c in self.f.service.setup.indexer_choices()]
         scorer = self._scorer(row)
