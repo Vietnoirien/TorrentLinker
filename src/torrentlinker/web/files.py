@@ -14,6 +14,7 @@ from torrentlinker.disk_health import disk_health, scrutiny
 from torrentlinker.disk_report import disk_cards, place
 from torrentlinker.file_storage import FileStorage, StorageError
 from torrentlinker.file_tasks import Tasks, listing
+from torrentlinker.orphans import orphans
 from torrentlinker.web.permissions import needs
 
 
@@ -48,6 +49,10 @@ class Rebalancing(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=500)
 
 
+class OrphanPaths(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=500)
+
+
 class Retention(BaseModel):
     days: int = Field(ge=1, le=365)
 
@@ -64,6 +69,7 @@ def file_routes(
     client_of=lambda client_id: None,
     rebalance=None,
     link_root_of=lambda client_id: "",
+    used_files=None,
 ) -> None:
     """`folders` gives the Library and Download Folders; `films(path)` counts a folder's films."""
     app.state.file_storage = storage
@@ -234,6 +240,41 @@ def file_routes(
             }
         except (StorageError, KeyError, IndexError) as error:
             raise HTTPException(409, str(error) or "Unknown task.") from error
+
+    def orphan_rows() -> list[dict]:
+        """Every file in a Download Folder no torrent of any client uses (#263). A client that
+        does not answer stops the listing: its files would pass for free."""
+        if used_files is None:
+            raise StorageError("Aucun client ne dit quels fichiers il utilise.")
+        return orphans(folders()[1], used_files())
+
+    @app.get("/api/files/orphans")
+    @needs(Permission.MANAGE_FILES)
+    def orphan_listing(request: Request) -> dict:
+        if not request.state.actor.owner:
+            raise HTTPException(403, "Only the Owner may review orphaned files.")
+        try:
+            rows = orphan_rows()
+        except StorageError as error:
+            raise refuse(error) from error
+        return {"orphans": rows, "count": len(rows), "size": sum(r["size"] for r in rows)}
+
+    @app.post("/api/files/orphans/trash", status_code=202)
+    @needs(Permission.MANAGE_FILES)
+    def orphan_trash(body: OrphanPaths, request: Request) -> dict:
+        """Send orphans to the Corbeille as a Tâche; a path that is no orphan now is refused."""
+        if not request.state.actor.owner:
+            raise HTTPException(403, "Only the Owner may trash orphaned files.")
+        try:
+            known = {r["path"] for r in orphan_rows()}
+            if stray := [p for p in body.paths if p not in known]:
+                raise StorageError(f"Ce n'est pas un fichier orphelin : {stray[0]}")
+            return tasks.submit(
+                "trash", [{"from": p} for p in body.paths], who(request),
+                allowed=within(request.state.actor), label="Fichiers orphelins",
+            )  # fmt: skip
+        except StorageError as error:
+            raise refuse(error) from error
 
     seen: dict[str, tuple[float, dict]] = {}
 

@@ -664,6 +664,33 @@ def create_app(
         client_id = service.settings.default_client_id
         annotate(folder, entries, media_films(agent_service.media, client_id, folder), seeding())
 
+    def used_files() -> list[Path]:
+        """Every file and content folder of every torrent of every enabled client (#263)."""
+        from torrentlinker.file_storage import StorageError
+        from torrentlinker.paths import MappedQbit, PathMapper
+
+        used: list[Path] = []
+        for profile in service.settings.client_profiles:
+            if not profile.enabled:
+                continue
+            try:
+                target = service.for_client(profile.id)
+                if not target.configured:
+                    continue
+                mapped = MappedQbit(target.client(), PathMapper(target.settings.path_mappings))
+                for torrent in mapped.torrents(with_files=True):
+                    if not torrent.files and torrent.content_path:
+                        used.append(Path(torrent.content_path))
+                    elif not torrent.files:
+                        used.append(Path(torrent.save_path) / torrent.name)
+                    used += [Path(torrent.save_path) / name for name in torrent.files]
+            except Exception as error:  # noqa: BLE001 - an unanswered client lists nothing
+                raise StorageError(
+                    f"{profile.name} ne répond pas : impossible de savoir quels fichiers "
+                    "il utilise."
+                ) from error
+        return used
+
     def seeds_of_path(path: Path) -> list[tuple[Path, dict[str, Any]]]:
         from torrentlinker.file_annotations import seeds_under
 
@@ -692,6 +719,7 @@ def create_app(
         rebalance=lambda cards: rebalancing(cards),
         client_of=storage_client,
         link_root_of=lambda client_id: service.settings.profile(client_id).reseed_link_root,
+        used_files=used_files,
     )
     from torrentlinker.library_replace import Replacements
     from torrentlinker.web.replace import replace_routes
