@@ -184,6 +184,8 @@ def adoption(queue, parent_key, found, titles):
             client_id=None,
             reason="adopted",
         )
+        if parent_key == "seriesId":  # a series' download is one episode, or a pack of several
+            entry.update(episode_id=row.get("episodeId"), season=row.get("seasonNumber"))
         if str(row.get("protocol", "")).lower() == "usenet":
             entry["reason"] = "usenet"
         elif not found.get(download):
@@ -247,7 +249,7 @@ def preview(setup, source, app):
     inventory = {
         key: rows(source, key) for key in ("downloadclient", "qualityprofile", exclusion_kind)
     }
-    translated = translate(inventory["qualityprofile"], rows(source, "customformat"))
+    translated = translate(inventory["qualityprofile"], rows(source, "customformat"), app)
     queue = pages(source, "queue")
     history = pages(source, "history")
     events = defaultdict(list)
@@ -378,6 +380,11 @@ def preview(setup, source, app):
         bucket, reason = title_issues.get(parent) or next(
             iter(by_title[parent]), ("skipped", "no_file")
         )
+        extra = (
+            dict(tvdb_id=title.get("tvdbId"), new_items=title.get("monitorNewItems"))
+            if series
+            else {}
+        )
         add(
             bucket,
             kind,
@@ -389,6 +396,7 @@ def preview(setup, source, app):
             imdb_id=title.get("imdbId"),
             source_root=str(rooted(title.get("path"), roots) or ""),
             quality_profile_id=title.get("qualityProfileId"),
+            **extra,
         )
         if series:
             for season in sorted(title.get("seasons", []), key=lambda s: s["seasonNumber"]):

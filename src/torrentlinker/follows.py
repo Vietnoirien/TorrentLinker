@@ -660,11 +660,13 @@ class Follows:
         return next((r for r in self._rows() if str(r["tmdb"]) == str(tmdb)), None)
 
     def release_holds(self, source: str) -> int:
-        """Takeover of a Source (#256): its imported follows start on the next tick."""
+        """Takeover of a Source (#256): its imported follows, of films and of series, start on
+        the next tick."""
         with self.lock, self.db:
-            return self.db.execute(
+            films = self.db.execute(
                 "UPDATE follow SET held_by='' WHERE held_by LIKE ?", (f"{source}:%",)
             ).rowcount
+        return films + self.series.release_holds(source)
 
     def validate(self, identifier: str) -> dict[str, Any]:
         """Send the proposed release through the download queue into its Download Folder."""

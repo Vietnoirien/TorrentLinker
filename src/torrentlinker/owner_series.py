@@ -72,11 +72,16 @@ class OwnerSeries:
                 CREATE TABLE IF NOT EXISTS owner_series_sent (
                     follow TEXT, hash TEXT, kind TEXT, covers TEXT, name TEXT, size INTEGER,
                     score REAL, at REAL, auto INTEGER, upgrade INTEGER DEFAULT 0,
-                    PRIMARY KEY(follow, hash));
+                    adopted INTEGER DEFAULT 0, PRIMARY KEY(follow, hash));
                 CREATE TABLE IF NOT EXISTS owner_series_watch (
                     follow TEXT, hash TEXT, watch TEXT, PRIMARY KEY(follow, hash));
                 """
             )
+            have = {r[1] for r in self.db.execute("PRAGMA table_info(owner_series_sent)")}
+            if "adopted" not in have:
+                self.db.execute(
+                    "ALTER TABLE owner_series_sent ADD COLUMN adopted INTEGER DEFAULT 0"
+                )
 
     # -- Reading -----------------------------------------------------------------------------
 
@@ -203,7 +208,7 @@ class OwnerSeries:
             ).fetchall()
         return [
             {**dict(r), "covers": json.loads(r["covers"]), "auto": bool(r["auto"]),
-             "upgrade": bool(r["upgrade"])}
+             "upgrade": bool(r["upgrade"]), "adopted": bool(r["adopted"])}
             for r in rows
         ]  # fmt: skip
 
@@ -350,6 +355,9 @@ class OwnerSeries:
             "new_seasons": 1, "specials": 0, "baseline": max(known, default=0),
             "created": self.f.clock(), "held_by": str(body.get("held_by") or ""), **fields,
         }  # fmt: skip
+        if isinstance(body.get("baseline"), int) and not isinstance(body["baseline"], bool):
+            # Seasons the importing Source already knew are not "new" (Sonarr's monitorNewItems).
+            row["baseline"] = max(row["baseline"], body["baseline"])
         with self.lock, self.db:
             self.db.execute(
                 f"INSERT INTO owner_series ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
@@ -398,6 +406,41 @@ class OwnerSeries:
                 column = "id" if table == "owner_series" else "follow"
                 self.db.execute(f"DELETE FROM {table} WHERE {column}=?", (identifier,))
             self.db.execute("DELETE FROM follow_rejected WHERE follow=?", (identifier,))
+
+    def facts(self, identifier: str) -> dict[str, Any]:
+        """The Owner-set fields of a follow, to tell later which one changed (#259)."""
+        row = self._row(identifier)
+        return {k: row[k] for k in FIELDS}
+
+    def adopt(self, identifier: str, infohash: str, name: str, covers: list[list[int]]) -> bool:
+        """A download another app started for this series (#259): the follow counts the seasons
+        or episodes it holds as sent, so it does not take them again, and its completion keeps
+        the series' library. Nothing is adopted when the follow already sent this torrent."""
+        self._row(identifier)
+        key = infohash.lower()
+        if any(s["hash"] == key for s in self._sent(identifier)) or not covers:
+            return False
+        kind = "episode" if len(covers) == 1 and covers[0][1] else "season"
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO owner_series_sent (follow, hash, kind, covers, name, size,"
+                " score, at, auto, upgrade, adopted) VALUES (?,?,?,?,?,0,NULL,?,0,0,1)",
+                (identifier, key, kind, json.dumps(covers), name, self.f.clock()),
+            )
+        return True
+
+    def unadopt(self, identifier: str, infohash: str) -> None:
+        """Undo `adopt`; a release the follow sent itself stays."""
+        with self.lock, self.db:
+            gone = self.db.execute(
+                "DELETE FROM owner_series_sent WHERE follow=? AND hash=? AND adopted=1",
+                (identifier, infohash.lower()),
+            ).rowcount
+            if gone:
+                self.db.execute(
+                    "DELETE FROM owner_series_watch WHERE follow=? AND hash=?",
+                    (identifier, infohash.lower()),
+                )
 
     def release_holds(self, source: str) -> int:
         """Takeover of a Source: its imported series follows start on the next tick."""
@@ -639,7 +682,8 @@ class OwnerSeries:
     ) -> None:
         with self.lock, self.db:
             self.db.execute(
-                "INSERT OR REPLACE INTO owner_series_sent VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO owner_series_sent (follow, hash, kind, covers, name, size,"
+                " score, at, auto, upgrade) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (identifier, release["hash"], release["kind"], json.dumps(release["covers"]),
                  release["name"], release["size"], release.get("score"), self.f.clock(),
                  int(auto), int(upgrade)),

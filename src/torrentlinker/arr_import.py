@@ -1,15 +1,16 @@
-"""Import a connected Radarr in one click (#256, ADR-0036).
+"""Import a connected Radarr or Sonarr in one click (#256, #259, ADR-0036).
 
 The import reads the dry run (`arr_preview`) and writes TorrentLinker records only, keyed by
-(Source, Radarr movie id) so a re-run updates them in place. It never writes to Radarr, except
-after the Owner confirms it in the request: one write per download client, `enable` false.
+(Source, its movie or series id) so a re-run updates them in place. It never writes to the
+Source, except after the Owner confirms it in the request: one write per download client,
+`enable` false.
 
 A run keeps a snapshot of everything read and a journal (`arr-import/<run id>/`), so an
 interrupted run resumes where it stopped and a rollback (#258) can find what a run wrote:
 every record carries the run that created it and the run that last changed it.
 
-Until takeover, #241's guard keeps Radarr's folders owned. Takeover is either Radarr no longer
-answering (probed from a background loop, several times in a row) or the confirmed write.
+Until takeover, #241's guard keeps the Source's folders owned. Takeover is either the Source no
+longer answering (probed from a background loop, several times in a row) or the confirmed write.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from torrentlinker.arr_preview import BUCKETS, rows
+from torrentlinker.arr_preview import BUCKETS, rows, series_identities
 from torrentlinker.arr_sources import App, ArrConnections, ArrSource
 from torrentlinker.organisation import template_error
 from torrentlinker.web.security import atomic_private
@@ -42,6 +43,7 @@ PROBE_EVERY = 300.0  # seconds between two probes of a Source waiting to be take
 STOPPED_AFTER = 3  # consecutive probes that find the Source gone
 FLUSH_EVERY = 25
 UNFINISHED = ("running", "interrupted")
+APPS: tuple[App, ...] = ("radarr", "sonarr")
 
 
 class ArrImport:
@@ -162,8 +164,6 @@ class ArrImport:
 
     def run(self, app: App, *, confirm_disable_clients: bool = False) -> dict[str, Any]:
         """One click. Resumes an unfinished run of this Source, else starts a new one."""
-        if app != "radarr":
-            raise ValueError("Importing from Sonarr is not available yet.")
         if not self._running.acquire(blocking=False):
             raise ValueError("An import is already running.")
         try:
@@ -208,7 +208,7 @@ class ArrImport:
             steps["switches"] = "done"
             self._save(journal)
         self._profiles(snapshot, journal)
-        self._films(app, snapshot, journal)
+        self._titles(app, snapshot, journal)
         self._adopt(app, snapshot, journal)
         self._exclusions(app, snapshot, journal)
         journal["deletable"] = self._deletable(app, snapshot)
@@ -255,7 +255,7 @@ class ArrImport:
                 {k: p.get(k) for k in ("id", "name", "upgradeAllowed", "cutoff")}
                 for p in rows(source, "qualityprofile")
             ],
-            "exclusions": rows(source, "exclusions"),
+            "exclusions": rows(source, "importlistexclusion" if app == "sonarr" else "exclusions"),
             "download_clients": clients,
         }
         snapshot["status"] = snapshot["preview"]["source"]
@@ -270,8 +270,10 @@ class ArrImport:
 
     def _switches(self, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
         out = journal["outcomes"]
+        app = snapshot["status"]["app"]
+        kind = self._kind(app)
         movies = [
-            r for b in BUCKETS for r in snapshot["preview"]["records"][b] if r["kind"] == "movie"
+            r for b in BUCKETS for r in snapshot["preview"]["records"][b] if r["kind"] == kind
         ]
         profiles = {p["id"]: p for p in snapshot["profiles"]}
         used = {m.get("quality_profile_id") for m in movies}
@@ -284,6 +286,8 @@ class ArrImport:
         }
         if any(profiles.get(i, {}).get("upgradeAllowed") for i in used):
             changes["upgrade"] = True
+        if app == "sonarr":
+            changes["episodes"] = True  # Sonarr grabs each episode as it airs
         asked = {f"follows.{k}": v for k, v in changes.items()}
         wanted = {**asked, "trust_names": True}
         hardlinks = snapshot["mediamanagement"].get("copyUsingHardlinks") is True
@@ -299,11 +303,16 @@ class ArrImport:
             out["setting:link_into_library"] = ["imported", "hardlinks_on"]
         else:
             out["setting:link_into_library"] = ["skipped", "hardlinks_off"]
+        prefix = "naming:series:" if app == "sonarr" else "naming:"
         templates = {
-            f"naming:{lib}": self._switch_get(f"naming:{lib}")
+            f"{prefix}{lib}": self._switch_get(f"{prefix}{lib}")
             for lib in {lib["path"] for lib in self.follows.libraries()}
         }
-        out["setting:naming"] = self._naming(snapshot, movies)
+        out["setting:naming"] = (
+            self._series_naming(snapshot, movies)
+            if app == "sonarr"
+            else self._naming(snapshot, movies)
+        )
         after = {key: self._switch_get(key) for key in (*wanted, *templates)}
         before.update(templates)
         # What this run ticked, to undo it in a rollback: only the switches it changed.
@@ -320,7 +329,10 @@ class ArrImport:
             return self.setup.settings.release_score.get("trust_names")
         if key == "link_into_library":
             return self.storage.link_into_library()
-        return self.storage.templates().get(key.removeprefix("naming:"), {}).get("film", "")
+        folder, kind = key.removeprefix("naming:"), "film"
+        if folder.startswith("series:"):
+            folder, kind = folder.removeprefix("series:"), "series"
+        return self.storage.templates().get(folder, {}).get(kind, "")
 
     def _switch_set(self, key: str, value: Any) -> None:
         if key.startswith("follows."):
@@ -337,7 +349,10 @@ class ArrImport:
         elif key == "link_into_library":
             self.storage.set_link_into_library(bool(value))
         else:
-            self.storage.set_template(key.removeprefix("naming:"), "film", str(value or ""))
+            folder, kind = key.removeprefix("naming:"), "film"
+            if folder.startswith("series:"):
+                folder, kind = folder.removeprefix("series:"), "series"
+            self.storage.set_template(folder, kind, str(value or ""))
 
     def _profiles(self, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
         """Each quality profile's ReleaseScore profile, written (or updated) by name (#257)."""
@@ -386,7 +401,83 @@ class ArrImport:
             self.storage.set_template(library, "film", template)
         return ["imported", "naming_template"] if used else ["skipped", "no_library"]
 
-    # -- Films -------------------------------------------------------------------------------
+    def _series_naming(self, snapshot: dict[str, Any], series: list[dict[str, Any]]) -> list[str]:
+        """Sonarr's series folder, season folder and episode name, as the library's series
+        template; a token TorrentLinker does not know leaves the library's own template."""
+        naming = snapshot["naming"]
+        if naming.get("renameEpisodes") is not True:
+            return ["skipped", "no_rename"]
+        parts = [
+            naming.get(k)
+            for k in ("seriesFolderFormat", "seasonFolderFormat", "standardEpisodeFormat")
+        ]
+        if not all(parts):
+            return ["skipped", "no_naming"]
+        template = "/".join(str(p) for p in parts)
+        if why := template_error(template):
+            logger.info("Sonarr's naming is not imported: %s", why)
+            return ["unsupported", "naming_token"]
+        libraries = self._libraries("series")
+        used = {
+            str(path)
+            for m in series
+            if (path := self._library(snapshot, m, libraries)) not in ("", "auto")
+        }
+        for library in sorted(used):
+            self.storage.set_template(library, "series", template)
+        return ["imported", "naming_template"] if used else ["skipped", "no_library"]
+
+    @staticmethod
+    def _kind(app: str) -> str:
+        return "series" if app == "sonarr" else "movie"
+
+    def _libraries(self, kind: str) -> set[str]:
+        """The organised libraries a title of this kind may live in: a films library never
+        takes a series, and a library of another kind takes either."""
+        fits = ("series" if kind == "series" else "films", "other")
+        return {lib["path"] for lib in self.follows.libraries() if lib.get("kind", "other") in fits}
+
+    def _titles(self, app: str, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
+        """Radarr's films or Sonarr's series, as records and follows."""
+        preview = snapshot["preview"]
+        kind = self._kind(app)
+        files: dict[Any, list[dict[str, Any]]] = {}
+        for record in preview["records"]["imported"]:
+            if record["kind"] in ("moviefile", "episodefile"):
+                files.setdefault(record["parent_id"], []).append(record)
+        libraries = self._libraries(kind)
+        out, done = journal["outcomes"], set(journal["done"])
+        titles = sorted(
+            ((b, r) for b in BUCKETS for r in preview["records"][b] if r["kind"] == kind),
+            key=lambda pair: pair[1]["id"],
+        )
+        for number, (bucket, title) in enumerate(titles, 1):
+            key = f"{kind}:{title['id']}"
+            if key in done:
+                continue
+            tmdb = str(title.get("tmdb_id") or "")
+            held = bucket == "imported" and title["reason"] == "verified_path"
+            wanted = bucket == "skipped" and title["reason"] == "no_file" and title.get("monitored")
+            if bucket == "skipped" and title["reason"] == "no_file" and not wanted:
+                out[key] = ["skipped", "no_file_unmonitored"]
+            elif not (held or wanted) or not tmdb:
+                out[key] = [bucket, title["reason"]]
+            else:
+                self._record(
+                    app, snapshot, title, files.get(title["id"], []), held, libraries, journal
+                )
+                out[key] = [
+                    "imported",
+                    "verified_path"
+                    if held
+                    else "wanted_" + ("series" if kind == "series" else "film"),
+                ]
+            journal["done"].append(key)
+            if number % FLUSH_EVERY == 0:
+                self._save(journal)
+        self._save(journal)
+
+    # -- Films and series --------------------------------------------------------------------
 
     @staticmethod
     def _library(snapshot: dict[str, Any], movie: dict[str, Any], libraries: set[str]) -> str:
@@ -405,53 +496,48 @@ class ArrImport:
         }
         return next(iter(found)) if len(found) == 1 else "auto"
 
-    def _films(self, app: str, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
-        preview = snapshot["preview"]
-        files: dict[Any, list[dict[str, Any]]] = {}
-        for record in preview["records"]["imported"]:
-            if record["kind"] == "moviefile":
-                files.setdefault(record["parent_id"], []).append(record)
-        libraries = {lib["path"] for lib in self.follows.libraries()}
-        out, done = journal["outcomes"], set(journal["done"])
-        movies = sorted(
-            ((b, r) for b in BUCKETS for r in preview["records"][b] if r["kind"] == "movie"),
-            key=lambda pair: pair[1]["id"],
-        )
-        for number, (bucket, movie) in enumerate(movies, 1):
-            key = f"movie:{movie['id']}"
-            if key in done:
-                continue
-            tmdb = str(movie.get("tmdb_id") or "")
-            held = bucket == "imported" and movie["reason"] == "verified_path"
-            wanted = bucket == "skipped" and movie["reason"] == "no_file" and movie.get("monitored")
-            if bucket == "skipped" and movie["reason"] == "no_file" and not wanted:
-                out[key] = ["skipped", "no_file_unmonitored"]
-            elif not (held or wanted) or not tmdb:
-                out[key] = [bucket, movie["reason"]]
-            else:
-                self._record(
-                    app, snapshot, movie, files.get(movie["id"], []), held, libraries, journal
-                )
-                out[key] = ["imported", "verified_path" if held else "wanted_film"]
-            journal["done"].append(key)
-            if number % FLUSH_EVERY == 0:
-                self._save(journal)
-        self._save(journal)
+    @staticmethod
+    def _plan(snapshot: dict[str, Any], series: dict[str, Any]) -> dict[str, Any]:
+        """What a Sonarr series asks of its follow: the monitored seasons (the specials only
+        when season 0 is monitored), whether new seasons are monitored, and the highest season
+        Sonarr already lists, so only later ones count as new."""
+        seasons = [
+            r
+            for b in BUCKETS
+            for r in snapshot["preview"]["records"][b]
+            if r["kind"] == "season" and r["series_id"] == series["id"]
+        ]
+        return {
+            "seasons": sorted({r["number"] for r in seasons if r["monitored"] and r["number"] > 0}),
+            "specials": any(r["monitored"] for r in seasons if r["number"] == 0),
+            "new_seasons": series.get("new_items") == "all",
+            "baseline": max((r["number"] for r in seasons), default=0),
+        }
 
     def _record(self, app, snapshot, movie, files, held, libraries, journal) -> None:
+        kind = self._kind(app)
         tmdb = str(movie["tmdb_id"])
         library = self._library(snapshot, movie, libraries)
         root = next(
             (r for r in snapshot["preview"]["roots"] if r["source"] == movie.get("source_root")),
             None,
         )
+        ids = {"tmdb": tmdb, "imdb": movie.get("imdb_id") or ""}
+        plan: dict[str, Any] = {}
+        if kind == "series":
+            ids = {"tmdb": tmdb, "tvdb": str(movie.get("tvdb_id") or "")}
+            plan = self._plan(snapshot, movie)
         evidence = {
             "root": movie.get("source_root"),
             "proof": root["proof"] if root and held else None,
             "files": [f["local_path"] for f in files],
-            "ids": {"tmdb": tmdb, "imdb": movie.get("imdb_id") or ""},
+            "ids": ids,
+            **({"plan": plan} if plan else {}),
         }
         translation = self._translation(snapshot, movie)
+        follows_it = bool(movie.get("monitored")) and (
+            kind == "movie" or bool(plan["seasons"] or plan["specials"] or plan["new_seasons"])
+        )
         payload = {
             "profile": translation,
             "title": movie["title"],
@@ -462,21 +548,24 @@ class ArrImport:
             "held": held,
         }
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        api = self.follows.series if kind == "series" else self.follows
         with self.lock:
             old = self.db.execute(
                 "SELECT digest, follow, follow_made, follow_fp FROM arr_record "
-                "WHERE source=? AND kind='movie' AND source_id=?",
-                (app, str(movie["id"])),
+                "WHERE source=? AND kind=? AND source_id=?",
+                (app, kind, str(movie["id"])),
             ).fetchone()
         follow = old["follow"] if old else ""
         made, fingerprint = (old["follow_made"], old["follow_fp"]) if old else (0, "")
-        if movie.get("monitored") and (not old or old["digest"] != digest or not follow):
+        if follows_it and (not old or old["digest"] != digest or not follow):
             follow, created = self._follow(
-                app, journal, movie, tmdb, library, held, bool(old and old["follow"]), translation
-            )
+                app, journal, movie, tmdb, library, held, bool(old and old["follow"]),
+                {**translation, **{k: v for k, v in plan.items() if k != "baseline"}},
+                plan.get("baseline"),
+            )  # fmt: skip
             if not (old and old["follow"] == follow):
                 made = int(created)
-            fingerprint = json.dumps(self.follows.facts(follow), sort_keys=True)
+            fingerprint = json.dumps(api.facts(follow), sort_keys=True)
         counts = journal["records"]
         with self.lock, self.db:
             if old is None:
@@ -484,31 +573,32 @@ class ArrImport:
                     "INSERT INTO arr_record (source, kind, source_id, tmdb, title, library, "
                     "follow, evidence, digest, created_run, run, updated, follow_made, follow_fp) "
                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (app, "movie", str(movie["id"]), tmdb, movie["title"], library, follow,
+                    (app, kind, str(movie["id"]), tmdb, movie["title"], library, follow,
                      json.dumps(evidence), digest, journal["run_id"], journal["run_id"],
                      self.clock(), made, fingerprint),
                 )  # fmt: skip
                 counts["created"] += 1
             elif old["digest"] == digest and old["follow"] == follow:
                 self.db.execute(
-                    "UPDATE arr_record SET run=? WHERE source=? AND kind='movie' AND source_id=?",
-                    (journal["run_id"], app, str(movie["id"])),
+                    "UPDATE arr_record SET run=? WHERE source=? AND kind=? AND source_id=?",
+                    (journal["run_id"], app, kind, str(movie["id"])),
                 )
                 counts["unchanged"] += 1
             else:
                 self.db.execute(
                     "UPDATE arr_record SET tmdb=?, title=?, library=?, follow=?, evidence=?, "
                     "digest=?, run=?, updated=?, follow_made=?, follow_fp=? "
-                    "WHERE source=? AND kind='movie' AND source_id=?",
+                    "WHERE source=? AND kind=? AND source_id=?",
                     (tmdb, movie["title"], library, follow, json.dumps(evidence), digest,
-                     journal["run_id"], self.clock(), made, fingerprint, app, str(movie["id"])),
+                     journal["run_id"], self.clock(), made, fingerprint, app, kind,
+                     str(movie["id"])),
                 )  # fmt: skip
                 counts["updated"] += 1
 
     @staticmethod
     def _translation(snapshot: dict[str, Any], movie: dict[str, Any]) -> dict[str, Any]:
-        """What the film's quality profile gives its follow: the ReleaseScore profile, the rules
-        and the upgrade target; nothing when Radarr named no profile."""
+        """What the title's quality profile gives its follow: the ReleaseScore profile, the rules
+        and the upgrade target; nothing when the Source named no profile."""
         entry = next(
             (
                 p
@@ -527,11 +617,13 @@ class ArrImport:
         }
 
     def _follow(
-        self, app, journal, movie, tmdb, library, held, ours, translation
+        self, app, journal, movie, tmdb, library, held, ours, translation, baseline=None
     ) -> tuple[str, bool]:
-        """The film's follow and whether this call made it: created once, never duplicated,
+        """The title's follow and whether this call made it: created once, never duplicated,
         its library kept (#247)."""
-        existing = self.follows.by_tmdb(tmdb)
+        series = app == "sonarr"
+        api = self.follows.series if series else self.follows
+        existing = api.by_tmdb(tmdb)
         if existing is None:
             body: dict[str, Any] = {
                 "tmdb": tmdb,
@@ -539,17 +631,21 @@ class ArrImport:
                 "year": str(movie.get("year") or ""),
                 "library": library,
             }
-            if not self._taken(app):  # the Source still manages the film: inactive until takeover
+            if series:
+                body["tvdb"] = str(movie.get("tvdb_id") or "")
+                if baseline is not None:
+                    body["baseline"] = baseline
+            if not self._taken(app):  # the Source still manages the title: inactive until takeover
                 body["held_by"] = f"{app}:{journal['run_id']}"
-            if held:  # the Library has not scanned this film yet: nothing is downloaded for it
+            if held:  # the Library has not scanned this title yet: nothing is downloaded for it
                 body["auto"] = False
-            return str(self.follows.create({**body, **translation})["id"]), True
+            return str(api.create({**body, **translation})["id"]), True
         if ours and (
             existing["library"] != library or any(existing[k] != v for k, v in translation.items())
         ):
-            self.follows.update(existing["id"], {"library": library, **translation})
+            api.update(existing["id"], {"library": library, **translation})
         elif library not in ("", "auto"):
-            self.follows.remember_library("film", tmdb, library)
+            self.follows.remember_library("series" if series else "film", tmdb, library)
         return str(existing["id"]), False
 
     # -- Adoption of the queue (#258) -------------------------------------------------------
@@ -558,13 +654,21 @@ class ArrImport:
         """Downloads pending in the Source's queue: the title's follow counts the torrent as
         sent. No folder gets a role and Auto is not turned on: once the Source is taken over,
         `range_adopted` ranges these torrents, and only these, into their title's library."""
+        series = app == "sonarr"
+        kind = self._kind(app)
+        episodes = {
+            r["id"]: (r["season"], r["number"])
+            for b in BUCKETS
+            for r in snapshot["preview"]["records"][b]
+            if r["kind"] == "episode"
+        }
         adopted = []
-        for entry in snapshot["preview"].get("adoption", []):
+        for entry, covers in self._downloads(snapshot, series, episodes):
             download, reason = entry["download_id"], entry["reason"]
             with self.lock:
                 record = self.db.execute(
-                    "SELECT follow FROM arr_record WHERE source=? AND kind='movie' AND source_id=?",
-                    (app, str(entry["movie_id"])),
+                    "SELECT follow FROM arr_record WHERE source=? AND kind=? AND source_id=?",
+                    (app, kind, str(entry["movie_id"])),
                 ).fetchone()
                 old = self.db.execute(
                     "SELECT marked FROM arr_adoption WHERE source=? AND download_id=?",
@@ -573,7 +677,11 @@ class ArrImport:
             follow = record["follow"] if record else ""
             marked = bool(old and old["marked"])
             if follow and download and not marked:
-                marked = self.follows.adopt(follow, download, entry["title"])
+                marked = (
+                    self.follows.series.adopt(follow, download, entry["title"], covers)
+                    if series
+                    else self.follows.adopt(follow, download, entry["title"])
+                )
             ranges = bool(follow and entry["client_id"])
             if entry["client_id"] and not follow:
                 reason = "no_follow"
@@ -605,6 +713,34 @@ class ArrImport:
             )
         journal["adopted"] = adopted
         self._save(journal)
+
+    @staticmethod
+    def _downloads(snapshot, series, episodes) -> list[tuple[dict[str, Any], list[list[int]]]]:
+        """The queue's entries, each with what a series follow counts it as covering. A Sonarr
+        download that names several episodes is a pack: it covers each of its seasons whole; one
+        that names a single episode covers that episode."""
+        found: list[tuple[dict[str, Any], list[list[int]]]] = []
+        seen: dict[str, int] = {}
+        pending: dict[str, list[tuple[int | None, int | None]]] = {}
+        for entry in snapshot["preview"].get("adoption", []):
+            download = entry["download_id"]
+            if series:
+                got = episodes.get(entry.get("episode_id"), (entry.get("season"), None))
+                pending.setdefault(download, []).append(got)
+            if series and download and download in seen:
+                continue  # one line per download, not one per episode of a pack
+            if download:
+                seen[download] = len(found)
+            found.append((entry, []))
+        if series:
+            for entry, covers in found:
+                rows = pending.get(entry["download_id"], [])
+                seasons = sorted({s for s, _ in rows if isinstance(s, int)})
+                if len(rows) == 1 and rows[0][0] is not None and rows[0][1]:
+                    covers.append([rows[0][0], rows[0][1]])
+                else:
+                    covers.extend([n, 0] for n in seasons)
+        return found
 
     def range_adopted(self, app: str) -> int:
         """After the Source's takeover, hand each adopted torrent that has completed to Ranger,
@@ -688,7 +824,8 @@ class ArrImport:
             self._running.release()
 
     def _rollback_records(self, app, run_id, taken, removed, kept) -> set[str]:
-        """The films' records and the follows this run made. Returns the follows kept."""
+        """The films' and series' records and the follows this run made. Returns the profiles
+        the kept follows use."""
         with self.lock:
             rows = self.db.execute(
                 "SELECT * FROM arr_record WHERE source=? AND created_run=? ORDER BY source_id",
@@ -698,25 +835,35 @@ class ArrImport:
         for row in rows:
             item = {"kind": row["kind"], "title": row["title"], "id": row["source_id"]}
             follow = row["follow"]
+            series = row["kind"] == "series"
+            api = self.follows.series if series else self.follows
             if follow and row["follow_made"]:
                 try:
-                    current = self.follows.follow(follow)
+                    current = api.follow(follow)
                 except ValueError:
                     current = None
                 if current is None:
-                    again = self.follows.follow_of(row["tmdb"]) if taken and row["tmdb"] else None
+                    again = None
+                    if taken and row["tmdb"]:
+                        again = (
+                            self.follows.series.by_tmdb(row["tmdb"])
+                            if series
+                            else self.follows.follow_of(row["tmdb"])
+                        )
                     if again is not None:  # deleted, then made again by the Owner
                         kept.append({**item, "reason": "changed_since", "fields": ["recreated"]})
                         kept_follows.add(again["profile"])
                         continue
                 else:
-                    changed = self._changed_facts(follow, row["follow_fp"])
+                    changed = self._changed_facts(follow, row["follow_fp"], series)
                     if taken and changed is not None:
                         kept.append({**item, "reason": "changed_since", "fields": changed})
                         kept_follows.add(current["profile"])
                         continue
-                    self.follows.remove(follow)
-                    self.follows.remember_library("film", row["tmdb"], "auto")
+                    api.remove(follow)
+                    self.follows.remember_library(
+                        "series" if series else "film", row["tmdb"], "auto"
+                    )
             with self.lock, self.db:
                 self.db.execute(
                     "DELETE FROM arr_record WHERE source=? AND kind=? AND source_id=?",
@@ -725,10 +872,10 @@ class ArrImport:
             removed.append(item)
         return kept_follows
 
-    def _changed_facts(self, follow: str, stored: str) -> list[str] | None:
+    def _changed_facts(self, follow: str, stored: str, series: bool = False) -> list[str] | None:
         """The names of the follow's facts that differ from the ones stored at import, [] when
         only an old hash was stored and it differs, None when nothing changed."""
-        now = self.follows.facts(follow)
+        now = (self.follows.series if series else self.follows).facts(follow)
         if stored.startswith("{"):
             before = json.loads(stored)
             names = [k for k in now if now[k] != before.get(k)]
@@ -796,27 +943,41 @@ class ArrImport:
 
     def _exclusions(self, app: str, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
         run = journal["run_id"]
-        for row in snapshot["exclusions"]:
-            tmdb = row.get("tmdbId")
+        found = snapshot["exclusions"]
+        ids: dict[Any, Any] = {r["id"]: r.get("tmdbId") for r in found}
+        if (
+            app == "sonarr"
+        ):  # Sonarr names a series by TVDB: TMDb translates it, or it is conflicted
+            try:
+                ids = series_identities(
+                    self.setup, [{"id": r["id"], "tvdbId": r.get("tvdbId")} for r in found]
+                )
+            except ValueError:
+                ids = {r["id"]: None for r in found}
+        for row in found:
+            tmdb = ids.get(row["id"])
             key = f"exclusion:{row['id']}"
             if not tmdb:
-                journal["outcomes"][key] = ["conflicted", "missing_tmdb_id"]
+                journal["outcomes"][key] = [
+                    "conflicted", "untranslated_tvdb_id" if app == "sonarr" else "missing_tmdb_id"
+                ]  # fmt: skip
                 continue
             with self.lock, self.db:
                 self.db.execute(
                     "INSERT INTO arr_never_propose VALUES (?,?,?,?,?,?) ON CONFLICT(source, tmdb) "
                     "DO UPDATE SET title=excluded.title, year=excluded.year, run=excluded.run",
-                    (app, str(tmdb), str(row.get("movieTitle") or ""),
+                    (app, str(tmdb), str(row.get("movieTitle") or row.get("title") or ""),
                      str(row.get("movieYear") or ""), run, run),
                 )  # fmt: skip
             journal["outcomes"][key] = ["imported", "never_propose"]
         self._save(journal)
 
-    def never_proposed(self, tmdb: str) -> bool:
+    def never_proposed(self, tmdb: str, *, series: bool = False) -> bool:
         with self.lock:
             return (
                 self.db.execute(
-                    "SELECT 1 FROM arr_never_propose WHERE tmdb=?", (str(tmdb),)
+                    "SELECT 1 FROM arr_never_propose WHERE tmdb=? AND source=?",
+                    (str(tmdb), "sonarr" if series else "radarr"),
                 ).fetchone()
                 is not None
             )
@@ -851,8 +1012,9 @@ class ArrImport:
         now = self.clock()
         if now - self._probed.get("range", -RANGE_EVERY) >= RANGE_EVERY:
             self._probed["range"] = now
-            self.range_adopted("radarr")
-        for app in ("radarr",):
+            for app in APPS:
+                self.range_adopted(app)
+        for app in APPS:
             waiting = [j for j in self._journals(app) if j["status"] == "waiting"]
             if not waiting or now - self._probed.get(app, -PROBE_EVERY) < PROBE_EVERY:
                 continue

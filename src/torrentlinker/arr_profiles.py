@@ -259,8 +259,17 @@ def _one(profile: dict[str, Any], formats: dict[Any, dict[str, Any]]) -> dict[st
 
 
 def translate(
-    profiles: list[dict[str, Any]], formats: list[dict[str, Any]]
+    profiles: list[dict[str, Any]], formats: list[dict[str, Any]], app: str = "radarr"
 ) -> list[dict[str, Any]]:
-    """Every quality profile of the Source, translated: see the module docstring."""
+    """Every quality profile of the Source, translated: see the module docstring. A Sonarr
+    profile is named after Sonarr, and so are the reasons its formats are dropped."""
     by_id = {f.get("id"): f for f in formats}
-    return [_one(p, by_id) for p in profiles]
+    found = [_one(p, by_id) for p in profiles]
+    if app != "radarr":
+        name = app.title()
+        for entry in found:
+            made = entry["release_score"]
+            made["name"] = made["name"].replace(PREFIX, f"{name} · ", 1)
+            for dropped in entry["custom_formats"]["dropped"]:
+                dropped["reason_fr"] = dropped["reason_fr"].replace("dans Radarr", f"dans {name}")
+    return found
