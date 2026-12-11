@@ -209,6 +209,12 @@ def test_every_existing_route_without_a_declaration_is_the_owners(server):
         # the Approver answers.
         "/api/requests/titles",
         "/api/requests/title",
+        "/api/member-follows",
+        "/api/member-follows/{identifier}/stop",
+        "/api/member-follows/review",
+        "/api/member-follows/{identifier}/approve",
+        "/api/member-follows/{identifier}/refuse",
+        "/api/member-follows/series/{series_id}/send",
         # Approvals, scoped workspaces, private Assistant and notifications.
         "/api/requests/review",
         "/api/requests/storage-options",

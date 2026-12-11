@@ -382,6 +382,8 @@ def member_routes(
                 raise HTTPException(400, "Disable the Member before deleting them.")
             # Their Requests stay in the history as "ancien membre"; pending ones end first.
             requests.cancel_pending(account)
+            if (followed := getattr(app.state, "member_follows", None)) is not None:
+                followed.cancel_all(account)
             answer(lambda: accounts.delete(account))
             media.forget_account(account)
             return {"ok": True}

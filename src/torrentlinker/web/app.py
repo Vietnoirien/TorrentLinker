@@ -918,6 +918,13 @@ def create_app(
 
         request_storage_routes(app, service, agent_service.torrents_workspace)
         request_routes(app, requests, agent_service.media, household_asks)
+        from torrentlinker.member_follows import MemberFollows
+        from torrentlinker.web.member_follows import member_follow_routes
+
+        app.state.member_follows = MemberFollows(
+            requests, agent_service.feed_control.follows.series, accounts
+        )
+        member_follow_routes(app, app.state.member_follows)
         from torrentlinker.web.member_workspace import member_workspace_routes
 
         member_workspace_routes(app, requests, app.state.request_approval, agent_service.media)

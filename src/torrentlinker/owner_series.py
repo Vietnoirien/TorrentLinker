@@ -26,6 +26,7 @@ import json
 import re
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,11 @@ class OwnerSeries:
         # Starts the replacement of a released torrent by a better one: set by the app, which
         # owns Replace (library_replace.Replacements).
         self.replacements: Any = None
+        # Members' follows (#280): `gate(row, release)` says whether an automatic send may go
+        # (False: it waits for the Approver), `on_sent(follow id, release, auto=, upgrade=)` is
+        # told of each send so the Members following the series are charged.
+        self.gate: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None
+        self.on_sent: Callable[..., None] | None = None
         with self.lock, self.db:
             self.db.executescript(
                 """
@@ -672,7 +678,12 @@ class OwnerSeries:
             if row["note"] in ("blocked", "none"):
                 self._note(identifier, "", "")
             for t in self._targets(identifier):
-                if t["ready_at"] <= now and row["auto"] and self.f._fits(row, t["release"]):
+                if (
+                    t["ready_at"] <= now
+                    and row["auto"]
+                    and self.f._fits(row, t["release"])
+                    and (self.gate is None or self.gate(row, t["release"]))
+                ):
                     self._dispatch(identifier, t)
 
     # -- Sending -----------------------------------------------------------------------------
@@ -693,6 +704,8 @@ class OwnerSeries:
                     "DELETE FROM owner_series_target WHERE follow=? AND target=?",
                     (identifier, f"s{season}e{episode}" if episode else f"s{season}"),
                 )
+        if self.on_sent is not None:
+            self.on_sent(identifier, release, auto=auto, upgrade=upgrade)
 
     def _dispatch(self, identifier: str, target: dict[str, Any]) -> None:
         """Queue the release and send it under the follows' grant: the daily limits and the
