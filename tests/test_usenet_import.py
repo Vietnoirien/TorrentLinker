@@ -10,7 +10,7 @@ import pytest
 
 from tests.fake_usenet import FakeSabnzbd
 from tests.test_arr_adopt_rollback import take_over
-from tests.test_arr_import import FURIOSA, SIZE, run
+from tests.test_arr_import import FURIOSA, SIZE, radarr, run  # noqa: F401
 from tests.test_follows import world  # noqa: F401
 from torrentlinker import net
 from torrentlinker.usenet import UsenetClientSettings, UsenetKind
