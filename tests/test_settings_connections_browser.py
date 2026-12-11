@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -144,13 +145,36 @@ def test_the_owner_adds_tests_and_removes_a_webhook_whose_address_stays_masked(s
             "requests",
             "cross-seed",
         ]
-        shot(page, "1-webhooks")
 
         row.get_by_role("button", name="Envoyer une notification de test").click()
         expect(panel.locator(".tl-toasts")).to_contain_text("Reçue", timeout=5000)
         assert sent == [address]
         row.get_by_role("button", name="Envoyer une notification de test").click()
         expect(panel.locator(".tl-toasts")).to_contain_text("429", timeout=5000)
+
+        # A notice that never arrived is listed under the webhook, and can be dismissed.
+        hooks = app.state.webhooks
+        hook_id = api.get("/api/webhooks").json()["webhooks"][0]["id"]
+        with hooks._db:
+            hooks._db.execute(
+                "INSERT INTO deliveries (hook, category, title, message, created, attempts, state,"
+                " error) VALUES (?, 'failures', ?, '', ?, 4, 'failed', ?)",
+                (
+                    hook_id,
+                    "Cross-seed en échec : Dune.Part.Two.2024",
+                    time.time() - 5 * 3600,
+                    "Le récepteur a répondu 429.",
+                ),
+            )
+        panel.get_by_role("button", name="Connexions", exact=True).click()
+        panel.get_by_role("button", name="Notifications", exact=True).click()
+        lost = card.locator(".hook-lost")
+        expect(lost).to_contain_text("Cross-seed en échec : Dune.Part.Two.2024", timeout=5000)
+        expect(card.locator(".hook-tags")).to_contain_text("1 non livrée")
+        shot(page, "1-webhooks")
+        lost.get_by_role("button", name="Ignorer").click()
+        expect(lost).to_have_count(0, timeout=5000)
+        assert api.get("/api/webhooks/failures").json()["failures"] == []
 
         # Editing keeps the saved address: the field shows only its masked host.
         row.get_by_role("button", name="Modifier").click()
@@ -200,11 +224,12 @@ def test_the_irc_section_of_an_indexers_dialog_saves_and_the_row_shows_its_state
             section.get_by_label("Pseudo", exact=True).fill("tl_maison")
             section.get_by_label("Canal", exact=True).fill("#announce")
             section.get_by_label("Clé", exact=True).fill("irc-key-secret")
+            shot(page, "6b-irc-dialog")
             section.locator("details.irc-advanced summary").click()
             section.get_by_label("Port", exact=True).fill(str(irc.port))
             section.get_by_label("Connexion chiffrée (TLS)").uncheck()
             section.get_by_label("Robots écoutés").fill("AnnounceBot")
-            shot(page, "6b-irc-dialog")
+            shot(page, "6c-irc-avance")
             dialog.get_by_role("button", name="Enregistrer", exact=True).click()
             assert irc.wait_for("JOIN #announce")
             saved = api.get("/api/indexers/nebula/irc").json()
