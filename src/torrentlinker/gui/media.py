@@ -2175,7 +2175,14 @@ class MediaTab(QWidget):
                         "selected": self.player.activeSubtitleTrack() == index,
                     }
                 )
-            for track in self.current_row.get("subtitles", [])[: max(0, 100 - len(subtitles))]:
+            # The embedded streams are offered to the web player as `embedded-<n>` (#293); this
+            # player decodes them itself, so they would show twice.
+            sidecars = [
+                t
+                for t in self.current_row.get("subtitles", [])
+                if not str(t.get("id", "")).startswith("embedded-")
+            ]
+            for track in sidecars[: max(0, 100 - len(subtitles))]:
                 subtitles.append(
                     {
                         "id": "external:" + track["id"],
