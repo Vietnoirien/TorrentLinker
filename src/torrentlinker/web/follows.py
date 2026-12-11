@@ -159,6 +159,35 @@ def follow_routes(app: FastAPI, service):
     def adult_search(identifier: str):
         return follows.adult.search_now(identifier)
 
+    @app.get("/api/follows/comics")
+    def comics_listing():
+        return follows.comics.listing()
+
+    @app.post("/api/follows/comics")
+    def comics_create(body: dict):
+        return follows.comics.create(body)
+
+    @app.patch("/api/follows/comics/{identifier}")
+    def comics_update(identifier: str, body: dict):
+        return follows.comics.update(identifier, body)
+
+    @app.delete("/api/follows/comics/{identifier}")
+    def comics_delete(identifier: str):
+        follows.comics.remove(identifier)
+        return {"deleted": identifier}
+
+    @app.post("/api/follows/comics/{identifier}/validate")
+    def comics_validate(identifier: str, body: dict):
+        return follows.comics.validate(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/comics/{identifier}/ignore")
+    def comics_ignore(identifier: str, body: dict):
+        return follows.comics.ignore(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/comics/{identifier}/search")
+    def comics_search(identifier: str):
+        return follows.comics.search_now(identifier)
+
     @app.patch("/api/follows/{identifier}")
     def update(identifier: str, body: dict):
         return follows.update(identifier, body)

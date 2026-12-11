@@ -65,6 +65,7 @@ class Connections(BaseModel):
     tmdb_api_key: str | None = Field(default=None, max_length=4096)
     stashdb_api_key: str | None = Field(default=None, max_length=4096)
     tpdb_api_key: str | None = Field(default=None, max_length=4096)
+    comicvine_api_key: str | None = Field(default=None, max_length=4096)
     announce_url: str | None = Field(default=None, max_length=4096)
     announce_hosts: list[str] | None = Field(default=None, max_length=16)
 
@@ -115,6 +116,7 @@ class SettingsWorkspace:
             "tmdb-api-key": "tmdb-api-key",
             "stashdb-api-key": "stashdb-api-key",
             "tpdb-api-key": "tpdb-api-key",
+            "comicvine-api-key": "comicvine-api-key",
             "announce-url": "announce-url",
             "proxy-password": "proxy-password",
             "hub-key": HUB_SECRET,
@@ -436,6 +438,7 @@ class SettingsWorkspace:
                         "tmdb_api_key": bool(setup.secrets.get("tmdb-api-key")),
                         "stashdb_api_key": bool(setup.secrets.get("stashdb-api-key")),
                         "tpdb_api_key": bool(setup.secrets.get("tpdb-api-key")),
+                        "comicvine_api_key": bool(setup.secrets.get("comicvine-api-key")),
                         "announce_url": bool(setup.secrets.get("announce-url")),
                         "proxy_password": bool(setup.secrets.get("proxy-password")),
                     },
@@ -558,6 +561,7 @@ class SettingsWorkspace:
                 "tmdb-api-key": value.tmdb_api_key,
                 "stashdb-api-key": value.stashdb_api_key,
                 "tpdb-api-key": value.tpdb_api_key,
+                "comicvine-api-key": value.comicvine_api_key,
                 "announce-url": value.announce_url,
                 "proxy-password": value.proxy.password,
             }

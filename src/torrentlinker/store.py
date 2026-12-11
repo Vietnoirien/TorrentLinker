@@ -1348,6 +1348,17 @@ class Store:
             ).fetchall()
         return [(CatalogueRow(*r[:-1]), json.loads(r[-1])) for r in rows]
 
+    def catalogue_comics(self) -> list[tuple[CatalogueRow, dict]]:
+        """Seeded book torrents (c411's 7000 range) with their listing's metadata, if any, for
+        the comic follows: a comic's listing often states no ISBN."""
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT {_COLUMNS}, metadata FROM catalogue WHERE tracker = ? AND seeders > 0"
+                " AND category BETWEEN 7000 AND 7999",
+                (self.tracker,),
+            ).fetchall()
+        return [(CatalogueRow(*r[:-1]), json.loads(r[-1]) if r[-1] else {}) for r in rows]
+
     def catalogue_adult(self) -> list[tuple[CatalogueRow, dict]]:
         """Seeded adult torrents (c411's 6000 range) with their listing's metadata, for the
         adult follows."""

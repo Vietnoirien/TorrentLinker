@@ -151,6 +151,9 @@ class Follows:
         from torrentlinker.owner_adult import OwnerAdult
 
         self.adult = OwnerAdult(self)  # the Owner's follows of adult titles (#285)
+        from torrentlinker.owner_comics import OwnerComics
+
+        self.comics = OwnerComics(self)  # the Owner's follows of comic series (#287)
 
     # -- Settings ---------------------------------------------------------------------------
 
@@ -258,6 +261,19 @@ class Follows:
                 return (
                     str(scene["library"])
                     if scene["keep_library"] and scene["library"] != "auto"
+                    else ""
+                )
+        if title is None:  # a comic follow keeps its own library
+            with self.lock:
+                comic = self.db.execute(
+                    "SELECT o.library, o.keep_library FROM owner_comics_sent s"
+                    " JOIN owner_comics o ON o.id=s.follow WHERE s.hash=?",
+                    (key,),
+                ).fetchone()
+            if comic is not None:
+                return (
+                    str(comic["library"])
+                    if comic["keep_library"] and comic["library"] != "auto"
                     else ""
                 )
         if title is None:  # a book follow keeps its own library
@@ -745,6 +761,7 @@ class Follows:
             + self.music.release_holds(source)
             + self.books.release_holds(source)
             + self.adult.release_holds(source)
+            + self.comics.release_holds(source)
         )
 
     def validate(self, identifier: str) -> dict[str, Any]:
@@ -1247,6 +1264,7 @@ class Follows:
         self.music.tick()
         self.books.tick()
         self.adult.tick()
+        self.comics.tick()
         return searched
 
     # -- Upgrade automatically (#250) -------------------------------------------------------
@@ -1390,6 +1408,8 @@ class Follows:
             return self.music.request(parts[1:], body, method)
         if parts and parts[0] == "books":
             return self.books.request(parts[1:], body, method)
+        if parts and parts[0] == "comics":
+            return self.comics.request(parts[1:], body, method)
         if parts and parts[0] == "adult":
             return self.adult.request(parts[1:], body, method)
         if not parts:
