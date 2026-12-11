@@ -1112,7 +1112,8 @@ def test_native_multitrack_switching_decodes_audio_and_subtitles_and_keeps_choic
         assert bad_preference["queued"]
         qtbot.waitUntil(lambda: request_status() == "failed", timeout=10000)
         assert tab.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState
-        assert "No available track matches" in tab.notice.text()
+        # The player publishes the failure after its background heartbeat returns to Qt.
+        qtbot.waitUntil(lambda: "No available track matches" in tab.notice.text(), timeout=5000)
         current_token = service.agent.media.session(tab.session_id, tab.token)["state"][
             "track_state"
         ]["source_token"]
