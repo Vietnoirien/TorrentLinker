@@ -43,6 +43,8 @@ from torrentlinker.crossseed import CrossSeed, CrossSeedRunner
 from torrentlinker.diagnostics import build_report, report_json
 from torrentlinker.domain import Torrent
 from torrentlinker.login_guard import LoginRefused
+from torrentlinker.media_server_watch import Kind as ServerKind
+from torrentlinker.media_server_watch import MediaServers, MediaServersWatch, ServerConnection
 from torrentlinker.member_requests import Requests
 from torrentlinker.torrent_management import peer_count_order, tracker_group
 from torrentlinker.updates import check_for_update, installed_version
@@ -781,6 +783,25 @@ def create_app(
         ],
     )
     cleanup_routes(app, cleanup, cleanup_client)
+
+    media_servers = MediaServers(service)
+    cleanup.sources.append(MediaServersWatch(media_servers))
+
+    @app.get("/api/media-servers")
+    def media_servers_state() -> dict:
+        return media_servers.state()
+
+    @app.post("/api/media-servers/{kind}/test")
+    def test_media_server(kind: ServerKind, body: ServerConnection) -> dict:
+        return media_servers.connect(kind, body, save=False)
+
+    @app.post("/api/media-servers/{kind}/connect")
+    def connect_media_server(kind: ServerKind, body: ServerConnection) -> dict:
+        return media_servers.connect(kind, body, save=True)
+
+    @app.post("/api/media-servers/{kind}/disconnect")
+    def disconnect_media_server(kind: ServerKind) -> dict:
+        return media_servers.disconnect(kind)
 
     def replaced(client: Any, run: dict[str, Any]) -> None:
         """The better release is complete: the film's watch state moves to its file."""
