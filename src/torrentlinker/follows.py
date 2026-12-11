@@ -40,8 +40,27 @@ MAX_CANDIDATES = 40
 DEFAULTS = {
     "auto": False, "daily_gb": 50, "daily_torrents": 10, "reserve_gb": 10, "keep_library": False,
     "retry": False, "upgrade": False, "upgrade_cutoff": 90, "episodes": False,
+    "stall_hours": 72,
 }  # fmt: skip
-STALL_HOURS = 72  # a sent release whose progress has not moved this long has failed (#251)
+# A sent release whose progress has not moved this long has failed (#251); the limit is the
+# follows' `stall_hours` setting (#262), this many hours until the Owner changes it.
+STALL_HOURS = 72
+# A release holding one of these beside its media is dangerous (#262): never a film or an episode.
+DANGEROUS_SUFFIXES = (
+    ".exe", ".lnk", ".scr", ".bat", ".cmd", ".com", ".pif", ".msi", ".vbs", ".js",
+)  # fmt: skip
+DANGEROUS = "Dangerous file"
+
+
+def dangerous_file(names: Any) -> str:
+    """The first file of a release that can run on the Owner's machine, or ""."""
+    return next((n for n in sorted(names) if str(n).lower().endswith(DANGEROUS_SUFFIXES)), "")
+
+
+def is_dangerous(reason: str) -> bool:
+    return reason.startswith(DANGEROUS)
+
+
 # The client's error and missingFiles states come from its disk (unmounted, full, no right):
 # never the release's fault, so they never reject it; the Owner sees them in the client.
 DOWNLOADING_STATES = ("downloading", "stalledDL", "metaDL", "forcedDL", "queuedDL")
@@ -91,6 +110,8 @@ class Follows:
                     upgrade_checked REAL DEFAULT 0, keep_library INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS follow_rejected (
                     follow TEXT, infohash TEXT, PRIMARY KEY(follow, infohash));
+                CREATE TABLE IF NOT EXISTS follow_dangerous (
+                    infohash TEXT PRIMARY KEY, reason TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS follow_setting (key TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS title_library (
                     kind TEXT, tmdb TEXT, library TEXT, PRIMARY KEY(kind, tmdb));
@@ -144,6 +165,10 @@ class Follows:
                 wanted[key] = bool(wanted[key])
         if "upgrade_cutoff" in wanted:
             wanted["upgrade_cutoff"] = self._cutoff(wanted["upgrade_cutoff"])
+        if "stall_hours" in wanted:
+            hours = wanted["stall_hours"]
+            if isinstance(hours, bool) or not isinstance(hours, int) or not 1 <= hours <= 720:
+                raise ValueError("A download stalls after 1 to 720 hours without progress.")
         for key in ("daily_gb", "daily_torrents", "reserve_gb"):
             if key in wanted:
                 value = wanted[key]
@@ -976,7 +1001,7 @@ class Follows:
                 for r in self.db.execute(
                     "SELECT infohash FROM follow_rejected WHERE follow=?", (identifier,)
                 )
-            }
+            } | self.dangerous()
         pool = [c for c in row["candidates"] if c["hash"] not in rejected]
         verified = [c for c in pool if c["verified"]]
         pool = verified or pool
@@ -1210,25 +1235,32 @@ class Follows:
             return "", None  # the client may hold it: the Owner checks, whatever the switch
         if status in ("failed", "refused"):
             return reason or "The client did not take the release.", None
+        safe = bool(watch.get("safe"))
         try:
-            torrent = self._setup(client).client().torrent(infohash, with_files=False)
+            torrent = self._setup(client).client().torrent(infohash, with_files=not safe)
         except Exception:  # noqa: BLE001 - the client is unreachable: judge nothing
             return "", None
         if torrent is None:
             return "", None
+        if not safe and torrent.files:
+            if bad := dangerous_file(torrent.files):
+                return f"{DANGEROUS}: {bad}", None
+            safe = True  # its file list is known and holds nothing that runs: looked at once
+        keep: dict[str, Any] = {"safe": True} if safe else {}
         now = self.clock()
         if torrent.progress >= 1:
-            return "", {"done": True}  # complete: never looked at again
+            return "", {"done": True, **keep}  # complete: never looked at again
         if not torrent.state.startswith(DOWNLOADING_STATES):
             moving = True
         else:
             moving = watch.get("progress") != torrent.progress
         if moving:
-            fresh = {"progress": torrent.progress, "since": now}
+            fresh = {"progress": torrent.progress, "since": now, **keep}
             return "", (fresh if watch != fresh else None)
-        if now - watch["since"] >= STALL_HOURS * 3600:
-            return f"No progress for {STALL_HOURS} hours.", None
-        return "", None
+        hours = int(self.settings()["stall_hours"])
+        if now - watch["since"] >= hours * 3600:
+            return f"No progress for {hours} hours.", None
+        return "", (None if watch.get("safe") == keep.get("safe") else {**watch, **keep})
 
     def _review_sent(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> None:
         """A sent release that failed cleanly is blocked and the next one is chosen, when the
@@ -1249,9 +1281,23 @@ class Follows:
                 self.db.execute(
                     "INSERT OR IGNORE INTO follow_rejected VALUES (?,?)", (row["id"], infohash)
                 )
+            self.block_dangerous(infohash, reason)
             self._withdraw(row, infohash)
             self._write(row["id"], {"sent": "", "watch": "", "found": ""})
             self.refresh(row["id"])
+
+    def dangerous(self) -> set[str]:
+        """The releases found dangerous: no follow proposes them again."""
+        with self.lock:
+            return {r["infohash"] for r in self.db.execute("SELECT infohash FROM follow_dangerous")}
+
+    def block_dangerous(self, infohash: str, reason: str) -> None:
+        """Remember a dangerous release for every follow; any other failure is the follow's."""
+        if is_dangerous(reason):
+            with self.lock, self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO follow_dangerous VALUES (?,?)", (infohash, reason)
+                )
 
     def _withdraw(self, row: dict[str, Any], infohash: str) -> None:
         """Take the failed release out of the queue and, when TorrentLinker added it, out of the

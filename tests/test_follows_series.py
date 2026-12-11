@@ -612,3 +612,31 @@ def test_an_uncertain_send_of_a_series_release_still_waits_for_review(shows):
         shows.follows.tick()
     row = listed(shows)
     assert [s["hash"] for s in row["sent"]] == [pack] and row["note"] != "failed"
+
+
+def test_a_season_pack_holding_an_exe_is_removed_blocked_and_the_next_pack_is_proposed(shows):
+    import dataclasses
+
+    limits(shows, auto=False)
+    follow_series(shows, retry=True)
+    shows.catalogue.season(3, seeders=30)
+    shows.catalogue.season(3, quality="720p", seeders=10)
+    shows.follows.tick()
+    proposed = targets(shows)["s3"]["release"]["hash"]
+    sent = shows.browser.post(
+        f"/api/follows/series/{listed(shows)['id']}/validate", json={"target": "s3"}
+    )
+    assert sent.status_code == 200, sent.text
+    until(lambda: shows.client.downloads == [proposed])
+    mine = shows.client.by_hash[proposed]
+    shows.client.by_hash[proposed] = dataclasses.replace(
+        mine, files={**mine.files, "Severance.S03/crack.exe": 10}
+    )
+
+    shows.follows.tick()
+
+    assert (proposed, False) in shows.client.removed
+    assert targets(shows)["s3"]["release"]["hash"] != proposed
+    assert shows.follows.dangerous() == {proposed}
+    shows.follows.tick()
+    assert targets(shows)["s3"]["release"]["hash"] != proposed

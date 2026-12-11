@@ -155,3 +155,71 @@ def test_a_completed_download_is_never_judged_again(world):
     world.clock.advance(100 * HOUR)
     world.follows.tick()
     assert listed(world)["state"] == "sent" and world.client.removed == []
+
+
+# -- Stalled downloads and dangerous files (#262) --------------------------------------------
+
+
+def add_file(world, name="Dune/Dune.2021.exe"):
+    mine = world.client.by_hash[world.hash]
+    world.client.by_hash[world.hash] = dataclasses.replace(mine, files={**mine.files, name: 1_000})
+
+
+def test_the_stall_limit_is_a_setting_and_a_shorter_one_fails_the_download_sooner(world):
+    assert limits(world)["stall_hours"] == 72
+    limits(world, stall_hours=5)
+    assert world.browser.get("/api/follows/settings").json()["stall_hours"] == 5
+    sent_by_hand(world, retry=True)
+    world.follows.tick()
+    world.clock.advance(4 * HOUR)
+    world.follows.tick()
+    assert listed(world)["state"] == "sent"
+    world.clock.advance(2 * HOUR)
+    world.follows.tick()
+    assert listed(world)["found"]["hash"] == OTHER
+
+
+def test_a_stall_limit_out_of_range_is_refused(world):
+    for bad in (0, 721, "x", True):
+        reply = world.browser.put("/api/follows/settings", json={"stall_hours": bad})
+        assert reply.status_code == 400, bad
+
+
+def test_a_release_with_an_exe_beside_its_video_is_removed_blocked_and_the_next_is_queued(world):
+    sent_by_hand(world, retry=True)
+    add_file(world)
+
+    world.follows.tick()
+
+    row = listed(world)
+    assert row["state"] == "found" and row["sent"] is None and row["found"]["hash"] == OTHER
+    assert world.client.removed == [(world.hash, False)]  # without its data
+    assert world.follows.dangerous() == {world.hash}
+    for _ in range(3):
+        world.clock.advance(7 * HOUR)
+        world.follows.tick()
+        assert listed(world)["found"]["hash"] == OTHER
+    two_releases(world)
+    world.follows.refresh(listed(world)["id"], live=True, force=True)
+    assert listed(world)["found"]["hash"] == OTHER
+
+
+def test_every_dangerous_suffix_counts_and_a_plain_release_does_not():
+    from torrentlinker.follows import dangerous_file
+
+    for suffix in "exe lnk scr bat cmd com pif msi vbs js".split():
+        assert (
+            dangerous_file(["A/A.mkv", f"A/readme.{suffix.upper()}"])
+            == f"A/readme.{suffix.upper()}"
+        )
+    assert dangerous_file(["A/A.mkv", "A/A.srt", "A/A.nfo", "A/jsx.txt"]) == ""
+
+
+def test_with_the_switch_off_a_dangerous_release_waits_for_the_owner(world):
+    sent_by_hand(world)
+    add_file(world)
+    world.follows.tick()
+    row = listed(world)
+    assert row["state"] == "sent" and row["note"] == "failed"
+    assert "Dangerous file" in row["detail"] and world.client.removed == []
+    assert world.follows.dangerous() == set()  # nothing is blocked without the switch

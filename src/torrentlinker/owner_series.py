@@ -508,7 +508,7 @@ class OwnerSeries:
                 for r in self.db.execute(
                     "SELECT infohash FROM follow_rejected WHERE follow=?", (identifier,)
                 )
-            }
+            } | self.f.dangerous()
 
     def _counts(self, tmdb: str) -> dict[int, int]:
         """The episodes TMDb lists in each season."""
@@ -797,6 +797,7 @@ class OwnerSeries:
                         "INSERT OR IGNORE INTO follow_rejected VALUES (?,?)",
                         (row["id"], sent["hash"]),
                     )
+                    self.f.block_dangerous(sent["hash"], reason)
                     self.db.execute(
                         "DELETE FROM owner_series_sent WHERE follow=? AND hash=?",
                         (row["id"], sent["hash"]),
