@@ -20,3 +20,12 @@
 .irc-section { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 12px 0; }
 .irc-section > summary { cursor: pointer; font-weight: 600; }
 .irc-advanced { margin: 10px 0; }
+.map-row { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 8px; align-items: center; margin-bottom: 6px; }
+.usenet-table { display: grid; gap: 0; }
+.usenet-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 80px 44px 232px; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.usenet-header { border-top: 0; color: var(--muted); font-size: 12px; }
+.usenet-actions { display: inline-flex; gap: 6px; }
+.usenet-host { overflow-wrap: anywhere; }
+.usenet-result:empty { display: none; }
+.usenet-folders { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+.usenet-row p { margin: 2px 0 0; }

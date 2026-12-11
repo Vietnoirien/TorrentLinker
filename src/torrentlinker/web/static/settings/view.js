@@ -341,25 +341,40 @@ const connectionTabs = () => [
   ["clients", "Clients"],
   ["companion", say("Companion", "Compagnon")],
   ["services", "Services"],
+  // One tab per newer connection category.
+  ["usenet", "Usenet"],
 ];
 let connectionTab = "c411";
 // An older link or saved location to Clients, Indexers or Companion lands on that tab.
 const connectionTabOf = (value) =>
-  ["clients", "indexers", "companion"].includes(value) ? value : null;
+  ["clients", "indexers", "companion", "usenet"].includes(value) ? value : null;
 const hasSecret = (data, key, saved) => Boolean(data[key]) || (saved && data[key] !== "");
+// The tabs stay on one row that scrolls sideways; the selected tab is brought into view, and the
+// arrow keys, Home and End move between tabs (Enter or Space opens the focused one).
+let refocusTab = false;
 function connectionTabBar(form) {
   const data = draft("connections");
   const bar = element("div", undefined, "conn-tabs");
   bar.setAttribute("role", "tablist");
+  bar.onkeydown = (event) => {
+    const tabs = [...bar.querySelectorAll('[role="tab"]')];
+    const at = tabs.indexOf(document.activeElement);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (at < 0 || to === undefined) return;
+    event.preventDefault();
+    tabs[(to + tabs.length) % tabs.length].focus();
+  };
   for (const [id, label] of connectionTabs()) {
     const node = element("button", label);
     node.type = "button";
     node.setAttribute("role", "tab");
     node.setAttribute("aria-selected", String(id === connectionTab));
+    node.tabIndex = id === connectionTab ? 0 : -1;
     const count = id === "indexers" ? snapshot.indexer_count : id === "clients" ? snapshot.clients.length : null;
     if (count !== null) node.append(" ", element("small", String(count), "muted"));
-    node.onclick = () => {
+    node.onclick = (event) => {
       if (id === connectionTab) return;
+      refocusTab = event.detail === 0; // opened from the keyboard: keep the focus on the tab
       hideRevealedSecrets();
       document.querySelectorAll("dialog").forEach((dialog) => dialog.close());
       connectionTab = id;
@@ -369,6 +384,13 @@ function connectionTabBar(form) {
     bar.append(node);
   }
   form.append(bar);
+  queueMicrotask(() => {
+    const active = bar.querySelector('[aria-selected="true"]');
+    if (!active) return;
+    bar.scrollLeft = Math.max(0, active.offsetLeft - (bar.clientWidth - active.offsetWidth) / 2);
+    if (refocusTab) active.focus({ preventScroll: true });
+    refocusTab = false;
+  });
 }
 function saveBar(form, group) {
   const actions = element("div", undefined, "settings-actions");
@@ -399,6 +421,13 @@ function connections(form) {
     const root = element("div");
     form.append(root);
     queueMicrotask(() => guard(() => loadSettingsCompanion(root)));
+    return;
+  }
+  const own = { usenet: settingsUsenetClients };
+  if (own[connectionTab]) {
+    const root = element("div");
+    form.append(root);
+    queueMicrotask(() => guard(() => own[connectionTab](root)));
     return;
   }
   if (connectionTab === "c411") c411Tab(form);
@@ -1435,7 +1464,7 @@ function render() {
   if (!snapshot) return;
   const form = element(
     ["agents", "assistant", "users", "account", "notifications", "community_site"].includes(section) ||
-      (section === "connections" && ["indexers", "companion", "arr"].includes(connectionTab))
+      (section === "connections" && ["indexers", "companion", "arr", "usenet"].includes(connectionTab))
       ? "section"
       : "form",
     undefined,

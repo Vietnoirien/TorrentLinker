@@ -236,3 +236,117 @@ def test_the_irc_section_of_an_indexers_dialog_saves_and_the_row_shows_its_state
     finally:
         control.irc.close()
         irc.close()
+
+
+def test_the_usenet_tab_adds_tests_toggles_and_removes_clients_without_showing_their_secrets(
+    served,
+):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.fake_usenet import FakeNzbget, FakeSabnzbd
+
+    app, base, api = served
+    sab, nzbget = FakeSabnzbd(), FakeNzbget()
+    try:
+        with sync_playwright() as pw:
+            page, panel, errors = open_settings(pw, base)
+            connection_tab(panel, "Usenet")
+            card = panel.locator("#usenet-card")
+            expect(card.get_by_text("Aucun client Usenet.")).to_be_visible(timeout=5000)
+            card.get_by_role("button", name="Ajouter un client Usenet").click()
+            dialog = panel.locator("dialog[open]")
+            dialog.get_by_label("Nom", exact=True).fill("SABnzbd salon")
+            dialog.get_by_label("Adresse", exact=True).fill(sab.url)
+            dialog.get_by_label("Clé API", exact=True).fill(sab.KEY)
+            dialog.get_by_role("button", name="Tester").click()
+            expect(dialog.locator(".test-result")).to_contain_text("Connecté · 4.3.2", timeout=5000)
+            dialog.get_by_label("Catégorie d’envoi").select_option("movies")
+            dialog.get_by_role("button", name="Ajouter une correspondance").click()
+            dialog.get_by_label("Chemin ici").fill("/mnt/usenet")
+            dialog.get_by_label("Chemin chez le client").fill("/downloads")
+            shot(page, "8b-usenet-dialog")
+            dialog.get_by_role("button", name="Ajouter", exact=True).click()
+            row = card.locator(".usenet-row", has_text="SABnzbd salon")
+            expect(row).to_be_visible(timeout=5000)
+            saved = api.get("/api/usenet-clients").json()["clients"][0]
+            assert saved["category"] == "movies" and saved["has_api_key"]
+            assert saved["path_mappings"] == [{"local": "/mnt/usenet", "qbit": "/downloads"}]
+            assert sab.KEY not in page.content() + panel.locator("body").inner_html()
+
+            # An NZBGet asks for a login and a password, not a key.
+            card.get_by_role("button", name="Ajouter un client Usenet").click()
+            dialog = panel.locator("dialog[open]")
+            dialog.get_by_label("Type").select_option("nzbget")
+            expect(dialog.get_by_label("Clé API", exact=True)).to_be_hidden()
+            dialog.get_by_label("Nom", exact=True).fill("NZBGet cave")
+            dialog.get_by_label("Adresse", exact=True).fill(nzbget.url)
+            dialog.get_by_label("Identifiant").fill("nzbget")
+            dialog.get_by_label("Mot de passe", exact=True).fill("tegbzn6789")
+            dialog.get_by_role("button", name="Ajouter", exact=True).click()
+            expect(card.locator(".usenet-row", has_text="NZBGet cave")).to_be_visible(timeout=5000)
+            shot(page, "8-usenet")
+
+            row.get_by_role("button", name="Tester").click()
+            result = card.locator(".usenet-result").first
+            expect(result).to_contain_text("Connecté · 4.3.2", timeout=5000)
+            expect(result).to_contain_text("movies")
+            row.get_by_role("checkbox").uncheck()
+            for _ in range(50):
+                if not api.get("/api/usenet-clients").json()["clients"][0]["enabled"]:
+                    break
+                page.wait_for_timeout(100)
+            assert not api.get("/api/usenet-clients").json()["clients"][0]["enabled"]
+
+            page.once("dialog", lambda dialog: dialog.accept())
+            card.locator(".usenet-row", has_text="NZBGet cave").get_by_role(
+                "button", name="Retirer"
+            ).click()
+            expect(card.locator(".usenet-row", has_text="NZBGet cave")).to_have_count(0)
+            assert [c["name"] for c in api.get("/api/usenet-clients").json()["clients"]] == [
+                "SABnzbd salon"
+            ]
+            assert not errors
+    finally:
+        sab.close()
+        nzbget.close()
+
+
+@pytest.mark.parametrize("width", [640, 1280])
+def test_the_connection_tabs_stay_on_one_row_that_scrolls_and_follows_the_keyboard(served, width):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, base, api = served
+    with sync_playwright() as pw:
+        page, panel, errors = open_settings(pw, base, width)
+        bar = panel.locator(".conn-tabs")
+        expect(bar).to_be_visible(timeout=5000)
+        tabs = panel.locator(".conn-tabs [role=tab]")
+        assert tabs.count() >= 7
+        tops = {round(tabs.nth(i).bounding_box()["y"]) for i in range(tabs.count())}
+        assert len(tops) == 1, "the tabs wrapped onto several rows"
+        assert bar.evaluate("e => getComputedStyle(e).overflowX") == "auto"
+        assert bar.evaluate("e => getComputedStyle(e).flexWrap") == "nowrap"
+        if width == 640:
+            assert bar.evaluate("e => e.scrollWidth > e.clientWidth")
+        shot(page, f"7-onglets-{width}")
+
+        # The last tab is reached by the keyboard, and the selected tab is brought into view.
+        tabs.first.focus()
+        page.keyboard.press("End")
+        assert tabs.last.evaluate("e => document.activeElement === e")
+        page.keyboard.press("Enter")
+        expect(tabs.last).to_have_attribute("aria-selected", "true", timeout=5000)
+        assert tabs.last.evaluate("e => document.activeElement === e")
+        visible = tabs.last.evaluate(
+            """e => {
+                const bar = e.parentElement.getBoundingClientRect();
+                const tab = e.getBoundingClientRect();
+                return tab.left >= bar.left - 1 && tab.right <= bar.right + 1;
+            }"""
+        )
+        assert visible
+        page.keyboard.press("Home")
+        assert tabs.first.evaluate("e => document.activeElement === e")
+        page.keyboard.press("Enter")
+        expect(tabs.first).to_have_attribute("aria-selected", "true", timeout=5000)
+        assert not errors
