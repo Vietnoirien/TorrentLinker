@@ -170,8 +170,8 @@ class CrossSeed:
         """The Indexers searched: enabled, still listed by their service, with a key."""
         found = []
         for entry in self.root.settings.indexers:
-            if not entry.enabled or entry.missing:
-                continue
+            if not entry.enabled or entry.missing or entry.protocol == "usenet":
+                continue  # an NZB has no torrent to match: Cross-seed never searches Usenet
             from torrentlinker.config import Settings
 
             if self.root.secrets.get(Settings.indexer_secret(entry.id)):

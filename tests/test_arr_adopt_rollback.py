@@ -69,7 +69,7 @@ def test_the_preview_lists_the_downloads_import_would_adopt(radarr):
     assert pending["Furiosa"]["follow"] is True and pending["Furiosa"]["range"] is True
     assert pending["Furiosa"]["folder"] == str(radarr.films / "radarr")
     assert pending["Old usenet"]["follow"] is False and pending["Old usenet"]["range"] is False
-    assert pending["Old usenet"]["reason"] == "usenet"
+    assert pending["Old usenet"]["reason"] == "usenet_missing"  # no Usenet client holds it
 
 
 def other_torrent(w):

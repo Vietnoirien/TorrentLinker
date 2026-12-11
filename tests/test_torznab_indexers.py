@@ -157,7 +157,11 @@ def test_owner_imports_and_resyncs_prowlarr_indexers(tmp_path: Path, monkeypatch
         assert web.post("/api/indexers/hub", json=entry).status_code == 400
         connected = web.post("/api/indexers/hub", json={**entry, "api_key": "hubkey"})
         assert connected.status_code == 200, connected.text
-        assert [a["name"] for a in connected.json()["available"]] == ["Nebula", "Orion"]
+        assert [a["name"] for a in connected.json()["available"]] == [
+            "Nebula",
+            "Orion",
+            "Usenet",
+        ]  # Newznab too (#290)
         assert web.get("/api/indexers/hub").json()["has_key"]
 
         done = web.post("/api/indexers/hub/import", json={"ids": ["1"]})

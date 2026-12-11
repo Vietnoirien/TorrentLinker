@@ -20,10 +20,11 @@ class HubIndexer:
     name: str
     url: str
     enabled: bool = True
+    protocol: str = "torrent"  # Prowlarr also lists Usenet indexers, as Newznab (#290)
 
 
 def list_indexers(service: str, base_url: str, api_key: str) -> list[HubIndexer]:
-    """The torrent indexers a Prowlarr or Jackett instance offers; raises on any failure."""
+    """The indexers a Prowlarr or Jackett instance offers (Usenet ones too); raises on failure."""
     base = base_url.rstrip("/")
     with net.client(timeout=30, follow_redirects=True) as http:
         if service == "prowlarr":
@@ -35,9 +36,10 @@ def list_indexers(service: str, base_url: str, api_key: str) -> list[HubIndexer]
                     str(r["name"]),
                     f"{base}/{r['id']}/api",
                     bool(r.get("enable", True)),
+                    str(r.get("protocol") or "torrent"),
                 )
                 for r in rows
-                if r.get("protocol", "torrent") == "torrent"
+                if r.get("protocol", "torrent") in ("torrent", "usenet")
             ]
         if service == "jackett":
             response = http.get(

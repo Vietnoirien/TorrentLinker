@@ -128,7 +128,12 @@ def test_radarr_two_disks_with_hardlink_copy_alias_and_unmapped_root(tmp_path):
         "docker_path_alias",
     }
     assert [r["reason"] for r in result["records"]["skipped"]] == ["unmapped_root"] * 2
-    assert result["counts"] == {"imported": 7, "skipped": 2, "conflicted": 0, "unsupported": 22}
+    assert result["counts"] == {
+        "imported": 29,
+        "skipped": 2,
+        "conflicted": 0,
+        "unsupported": 0,
+    }  # 22 Usenet queue rows read
     assert Counter(row[1] for row in arr.calls)["moviefile"] == 8
 
 

@@ -26,6 +26,7 @@ from torrentlinker.store import Store
 from torrentlinker.torrent_meta import verify_descriptor
 
 TORZNAB_NS = "{http://torznab.com/schemas/2015/feed}"
+NEWZNAB_NS = "{http://www.newznab.com/DTD/2010/feeds/attributes/}"
 MAX_RETRIES = 3
 SEARCH_CACHE_MAX_AGE = 24 * 3600
 API_KEY_PLACEHOLDER = "{{TORRENTLINKER_APIKEY}}"
@@ -177,6 +178,12 @@ class Candidate:
     # The Tracker whose Indexer listed it (ADR-0025); "" is c411, as every Candidate saved
     # before there were Trackers.
     tracker: str = ""
+    # "usenet" for a Newznab release (an NZB, nothing to seed); "" for a torrent (#290).
+    protocol: str = ""
+
+    @property
+    def is_usenet(self) -> bool:
+        return self.protocol == "usenet"
 
     @property
     def download_factor(self) -> float:
@@ -933,10 +940,18 @@ def _parse_items(xml: str) -> list[Candidate]:
     candidates = []
     for item in root.iter("item"):
         attrs: dict[str, list[str]] = {}
-        for a in item.iter(f"{TORZNAB_NS}attr"):
-            attrs.setdefault(a.get("name", ""), []).append(a.get("value", ""))
+        for namespace in (TORZNAB_NS, NEWZNAB_NS):
+            for a in item.iter(f"{namespace}attr"):
+                attrs.setdefault(a.get("name", ""), []).append(a.get("value", ""))
         enclosure = item.find("enclosure")
-        seeders = int(attrs.get("seeders", ["0"])[0])
+        usenet = enclosure is not None and "nzb" in (enclosure.get("type") or "").lower()
+        if usenet and attrs.get("imdb", [""])[0].isdigit():  # Newznab's imdb has no "tt"
+            attrs.setdefault("imdbid", ["tt" + attrs["imdb"][0]])
+        if usenet and "tmdb" in attrs:
+            attrs.setdefault("tmdbid", attrs["tmdb"])
+        seeders = (
+            int(attrs.get("seeders", ["0"])[0]) if attrs.get("seeders", [""])[0].isdigit() else 0
+        )
         extra: dict[str, int] = {}
         if attrs.get("peers", [""])[0].isdigit():  # peers counts seeders and leechers
             extra["leechers"] = max(int(attrs["peers"][0]) - seeders, 0)
@@ -953,6 +968,7 @@ def _parse_items(xml: str) -> list[Candidate]:
                 details_url=item.findtext("link", "") or item.findtext("guid", ""),
                 categories=tuple(int(c) for c in attrs.get("category", []) if c.isdigit()),
                 published_at=publication_time(item.findtext("pubDate")),
+                protocol="usenet" if usenet else "",
                 metadata={
                     **extra,
                     **{
@@ -963,6 +979,7 @@ def _parse_items(xml: str) -> list[Candidate]:
                             "downloadvolumefactor",
                             "imdbid",
                             "tmdbid",
+                            "tvdbid",
                             "season",
                             "episode",
                             "quality",

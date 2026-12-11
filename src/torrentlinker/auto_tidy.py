@@ -162,7 +162,11 @@ class AutoTidy:
         if self.kept_library is None:
             return ""
         try:
-            return self.kept_library(infohash, self.release_media(client_id, infohash))
+            media = self.release_media(client_id, infohash)
+        except Exception:  # noqa: BLE001 - no client holds it (a Usenet job): the follow decides
+            media = {}
+        try:
+            return self.kept_library(infohash, media)
         except Exception:  # noqa: BLE001 - routing as usual rather than losing the release
             return ""
 

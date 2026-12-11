@@ -163,6 +163,7 @@ class IndexerEntry(BaseModel):
     url: str = ""
     api_key: str | None = Field(default=None, max_length=4096)
     enabled: bool | None = None
+    protocol: Literal["torrent", "usenet"] | None = None  # a Newznab Indexer is "usenet"
 
     _url = field_validator("url")(lambda value: http_url(value) if value else value)
 
@@ -645,6 +646,7 @@ class Setup:
                     "id": entry.id,
                     "label": entry.name,
                     "source": entry.source.capitalize() if entry.source else "Indexer",
+                    "protocol": entry.protocol,
                     "color": palette[(len(found) - 1) % len(palette)],
                     "feed": False,
                 }
@@ -683,6 +685,7 @@ class Setup:
                     # A Tracker's own Indexer is set up in its Connections tab, not listed here.
                     "tracker": entry.id if entry.id in TRACKERS else "",
                     "source": entry.source,
+                    "protocol": entry.protocol,
                     "missing": entry.missing,
                     "next_request_in": 0.0,
                 }
@@ -734,6 +737,7 @@ class Setup:
                 name=name,
                 enabled=body.enabled is not False,
                 modes=mode_names(caps),
+                protocol=body.protocol or "torrent",
             )
             self.secrets.update({Settings.indexer_secret(entry.id): body.api_key})
             self.settings.indexers.append(entry)
@@ -760,6 +764,8 @@ class Setup:
                 if body.api_key:
                     self.secrets.update({Settings.indexer_secret(identifier): body.api_key})
             entry.name, entry.url = name, url
+            if body.protocol is not None and not entry.source:
+                entry.protocol = body.protocol
             if body.enabled is not None:
                 entry.enabled = body.enabled
             self.save()
@@ -815,6 +821,7 @@ class Setup:
                 "id": h.source_id,
                 "name": h.name,
                 "enabled": h.enabled,
+                "protocol": h.protocol,
                 "imported": h.source_id in known,
             }
             for h in listing
@@ -886,6 +893,7 @@ class Setup:
                     modes=mode_names(caps),
                     source=hub.service,
                     source_id=source_id,
+                    protocol=found.protocol,
                 )
                 taken.add(name.casefold())
                 self.secrets.update({Settings.indexer_secret(entry.id): key})
@@ -915,6 +923,7 @@ class Setup:
                     entry.name = name
                 if found.url != entry.url:
                     entry.url = found.url
+                entry.protocol = found.protocol
                 if self.secrets.get(Settings.indexer_secret(entry.id)) != key:
                     self.secrets.update({Settings.indexer_secret(entry.id): key})
             self._torznab.clear()

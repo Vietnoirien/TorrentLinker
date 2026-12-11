@@ -248,7 +248,7 @@ def evaluate(row: Candidate, prefs: Preferences, *, trust_names: bool = False) -
         unknown.append("size")
     elif row.size < prefs.min_size or (prefs.max_size is not None and row.size > prefs.max_size):
         blockers.append("size outside required range")
-    if row.seeders < prefs.min_seeders:
+    if row.seeders < prefs.min_seeders and not row.is_usenet:  # an NZB has no swarm
         blockers.append("minimum seeders")
     for key in prefs.required.keys() | prefs.excluded.keys():
         if not applicable(key):
@@ -288,6 +288,8 @@ def evaluate(row: Candidate, prefs: Preferences, *, trust_names: bool = False) -
         [int(row.size <= 0), max(row.size, 0)]
         if key == "size" and prefs.prefer_small
         else [int(row.seeders < 0), -max(row.seeders, 0)]
+        if key == "seeders" and not row.is_usenet
+        else [0, 0]
         if key == "seeders"
         else scores.get(key, 0)
         for key in prefs.priorities

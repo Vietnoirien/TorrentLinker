@@ -618,6 +618,8 @@ class Operations:
         its torrent names its hash once fetched. A magnet-only result is listed and refused
         when queued."""
         listed = (c.infohash or "").lower()
+        if c.is_usenet:  # an NZB has no hash: keyed by its Indexer and address
+            listed = ""
         if re.fullmatch(r"[0-9a-f]{40}", listed):
             key, infohash = listed, listed
         else:
@@ -644,6 +646,7 @@ class Operations:
             "source": "indexer",
             "seen_at": seen_at,
             "tracker": identifier,
+            "protocol": c.protocol or "torrent",
             "leechers": c.metadata.get("leechers"),
             "completions": c.metadata.get("completions"),
         }
@@ -1284,6 +1287,10 @@ class Operations:
                         r.infohash,
                         r.details_url,
                         categories=(r.category,) if r.category is not None else (),
+                    )
+                if candidate.is_usenet:
+                    raise ValueError(
+                        "A Usenet release is not queued: send it to SABnzbd or NZBGet."
                     )
                 if not candidate.download_url:
                     raise ValueError("This torrent has no download link.")

@@ -54,7 +54,7 @@ Connector = Callable[..., UsenetClientApi]
 
 class UsenetClients:
     def __init__(self, setup: Any, connector: Connector = connect_usenet) -> None:
-        self.root = setup._root or setup
+        self.root = getattr(setup, "_root", None) or setup
         self.connector = connector
 
     @property
@@ -71,7 +71,7 @@ class UsenetClients:
         raise ValueError("Unknown Usenet client.")
 
     def enabled(self) -> list[UsenetClientSettings]:
-        return [c for c in self.settings.usenet_clients if c.enabled]
+        return [c for c in getattr(self.settings, "usenet_clients", []) if c.enabled]
 
     def rows(self) -> list[dict[str, Any]]:
         with self.root.lock:
@@ -242,3 +242,117 @@ def _mappings(raw: list[dict[str, str]] | None, fallback: list[PathMapping]) -> 
             raise ValueError("A Path Mapping needs both paths.")
         found.append(PathMapping(local, remote))
     return found
+
+
+def send_release(
+    setup: Any, candidate: Any, client_id: str = "", category: str = ""
+) -> dict[str, Any]:
+    """Fetch a Newznab release's NZB through the Indexer that listed it, within its pace, and
+    send it to a Usenet client: the one named, else the first enabled (#290). Nothing is
+    queued and nothing seeds: the client downloads it and the finished folder is read later."""
+    from dataclasses import replace
+
+    if not candidate.is_usenet:
+        raise ValueError("This release is a torrent: queue it for a Torrent Client.")
+    clients = UsenetClients(setup)
+    if client_id:
+        entry = clients.find(client_id)
+    else:
+        enabled = clients.enabled()
+        if not enabled:
+            raise ValueError("Connect SABnzbd or NZBGet in Settings first.")
+        entry = enabled[0]
+    source = clients.root.indexer_for(candidate.tracker)
+    fetched = replace(candidate, download_url=source.unredact(candidate.download_url))
+    try:
+        data = source.fetch_nzb(fetched)
+    except Exception as error:
+        raise ValueError(
+            clients.root.secrets.redact(str(error)) or "The NZB could not be fetched."
+        ) from None
+    try:
+        sent = clients.send(entry.id, candidate.title, data, category)
+    except UsenetError as error:
+        raise ValueError(clients.root.secrets.redact(str(error))) from None
+    return {**sent, "title": candidate.title, "client": entry.name}
+
+
+def release_key(identifier: str, address: str, source: Any = None) -> str:
+    """A 40-character id for a release that has no info hash: its Indexer and address, the key
+    removed. Follows keep it where a torrent's hash would be."""
+    import hashlib
+
+    clean = source.redact(address) if source is not None else address
+    return hashlib.sha1(f"usenet|{identifier}|{clean}".encode()).hexdigest()
+
+
+def torrent_view(job: UsenetJob, mapper: PathMapper, *, local: bool = False):
+    """A Usenet job as the Torrent record the importer and Ranger already read: its completed
+    folder is the one top-level item under `save_path`, its files listed from this machine.
+    `local` gives `save_path` in this app's view, else the client's (as a torrent's is read
+    before Path Mapping). Nothing seeds: only the shape is shared."""
+    from pathlib import PurePosixPath
+
+    from torrentlinker.domain import Torrent
+
+    files: dict[str, int] = {}
+    save = Path("")
+    if job.state == "completed" and job.storage:
+        pure = PurePosixPath(job.storage.replace("\\", "/"))
+        folder = Path(mapper.to_local(job.storage))
+        if folder.is_dir():
+            files = {
+                f"{pure.name}/{p.relative_to(folder).as_posix()}": p.stat().st_size
+                for p in sorted(folder.rglob("*"))
+                if p.is_file()
+            }
+        elif folder.is_file():
+            files = {pure.name: folder.stat().st_size}
+        parent = str(pure.parent)
+        save = Path(mapper.to_local(parent)) if local else Path(parent)
+    done = job.state == "completed"
+    return (
+        Torrent(
+            hash=job.id,
+            name=job.name,
+            save_path=save,
+            files=files,
+            progress=1.0 if done else job.progress,
+            state="completed" if done else "downloading",
+            size=job.size,
+        ),
+        files,
+    )
+
+
+def registrations(setup: Any, wanted: set[str]) -> dict[str, list[tuple]]:
+    """The Usenet jobs whose id is wanted (casefolded), shaped like the torrents the
+    importer matches a Source's downloads to: (client key, torrent, mapper, files). A client
+    that does not answer holds nothing that can be proved."""
+    from collections import defaultdict
+
+    found: dict[str, list[tuple]] = defaultdict(list)
+    clients = UsenetClients(setup)
+    if not wanted:
+        return found
+    for entry in clients.enabled():
+        try:
+            jobs = clients._api(entry).jobs()
+        except Exception:  # noqa: BLE001 - unreachable: nothing to prove here
+            continue
+        mapper = PathMapper(entry.path_mappings)
+        for job in jobs:
+            if job.id.casefold() in wanted:
+                torrent, files = torrent_view(job, mapper)
+                found[job.id.casefold()].append((f"usenet:{entry.id}", torrent, mapper, files))
+    return found
+
+
+def job_of(setup: Any, client_key: str, download_id: str) -> tuple[UsenetJob, PathMapper] | None:
+    """The job an adopted download names, on the Usenet client its key (`usenet:<id>`) names."""
+    clients = UsenetClients(setup)
+    entry = clients.find(client_key.partition(":")[2])
+    job = next(
+        (j for j in clients._api(entry).jobs() if j.id.casefold() == download_id.casefold()), None
+    )
+    return (job, PathMapper(entry.path_mappings)) if job else None

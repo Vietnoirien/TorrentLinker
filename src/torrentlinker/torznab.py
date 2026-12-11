@@ -23,6 +23,7 @@ from torrentlinker import net
 from torrentlinker.indexer import (
     FOREGROUND_PATIENCE,
     MAX_RETRIES,
+    NEWZNAB_NS,
     TORZNAB_NS,
     Candidate,
     Caps,
@@ -37,7 +38,6 @@ from torrentlinker.ratelimit import Pacer, cancellable_sleep
 from torrentlinker.torrent_meta import verify_descriptor
 
 DEFAULT_RETRY_AFTER = 30.0
-NEWZNAB_NS = "{http://www.newznab.com/DTD/2010/feeds/attributes/}"
 
 
 class IndexerKeyRefused(KeyRefused):
@@ -205,6 +205,17 @@ class TorznabIndexer:
         if self._cache and candidate.infohash:
             verify_descriptor(data, candidate.infohash)
         self.keep_torrent(candidate, data)
+        return data
+
+    def fetch_nzb(self, candidate: Candidate) -> bytes:
+        """The Candidate's NZB, through the same pacer as its searches. Nothing is kept: an NZB
+        is read once and handed to the Usenet client."""
+        url = candidate.download_url
+        if "apikey=" not in url:
+            url += ("&" if "?" in url else "?") + urlencode({"apikey": self.api_key})
+        data = self._send(url, None).content
+        if b"<nzb" not in data[:4096]:
+            raise ValueError(f"{self.name or 'The Indexer'} did not return an NZB file")
         return data
 
     def _torrent_key(self, candidate: Candidate) -> str:

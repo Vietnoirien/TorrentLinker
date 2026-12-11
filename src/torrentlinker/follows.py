@@ -772,6 +772,10 @@ class Follows:
             found = row["found"]
             if not found:
                 raise ValueError("No release is waiting for review.")
+            if found.get("protocol") == "usenet":  # sent to SABnzbd or NZBGet, never queued
+                sent = self._send_usenet(row, found)
+                self._mark_sent(row, sent, auto=False)
+                return {**self.follow(identifier), "job": None, "queue_key": None}
             key = self._enqueue(row, found)
             self._mark_sent(row, found, auto=False)
             from torrentlinker.web.operations import JobRequest
@@ -881,8 +885,10 @@ class Follows:
 
         from torrentlinker.indexer import KeyRefused, RateLimited, SearchMode, SearchQuery
         from torrentlinker.merged_search import covers
+        from torrentlinker.usenet_clients import UsenetClients, release_key
 
         setup = self.service.setup
+        usenet_ready = UsenetClients(setup).enabled()
         errors: dict[str, str] = {}
         found: list[dict[str, Any]] = []
         imdb = _imdb(row["imdb"])
@@ -909,7 +915,12 @@ class Follows:
                 continue
             for c in results:
                 infohash = (c.infohash or "").lower()
-                if not re.fullmatch(r"[a-f0-9]{40}", infohash) or not c.download_url:
+                usenet = c.is_usenet and bool(usenet_ready) and bool(c.download_url)
+                if c.is_usenet and not usenet:
+                    continue  # nothing to send it to: no Usenet client is connected
+                if usenet:  # an NZB has no hash: its Indexer and address name it (#290)
+                    infohash = release_key(identifier, c.details_url or c.download_url, source)
+                elif not re.fullmatch(r"[a-f0-9]{40}", infohash) or not c.download_url:
                     continue  # no hash: the queue cannot track it, and a magnet link is refused
                 if c.download_url.startswith("magnet:") or not covers(
                     (2000,), c.categories or (2000,)
@@ -926,6 +937,7 @@ class Follows:
                         "indexer": identifier, "download_url": source.redact(c.download_url),
                         "categories": list(c.categories), "published_at": c.published_at,
                         "verified": by_id, "source": "search",
+                        **({"protocol": "usenet"} if usenet else {}),
                     }
                 )  # fmt: skip
         return found, errors
@@ -970,7 +982,7 @@ class Follows:
         for c in pool:
             seen = Candidate(
                 title=c["name"], size=c["size"], download_url="", seeders=c["seeders"],
-                categories=tuple(c.get("categories") or ()),
+                categories=tuple(c.get("categories") or ()), protocol=c.get("protocol", ""),
             )  # fmt: skip
             verdict = evaluate(seen, rules, trust_names=trust)
             if verdict["eligible"]:
@@ -1226,11 +1238,28 @@ class Follows:
         if row["sent"]:
             return
         try:
-            self._send(identifier, row["client"], found["hash"], self._enqueue(row, found))
+            if found.get("protocol") == "usenet":
+                found = self._send_usenet(row, found)
+            else:
+                self._send(identifier, row["client"], found["hash"], self._enqueue(row, found))
         except Exception as error:  # noqa: BLE001 - recorded for the Owner, tried again later
             self._note(identifier, "blocked", self.service.setup.secrets.redact(str(error)))
             return
         self._mark_sent(row, found, auto=True)
+
+    def _send_usenet(self, row: dict[str, Any], found: dict[str, Any]) -> dict[str, Any]:
+        """Send a Newznab release to the first enabled Usenet client. The film's category and
+        the client's own folders decide where it lands; no torrent queue is involved. Returns
+        the release with where it went, which is what the follow remembers as sent."""
+        from torrentlinker.usenet_clients import send_release
+
+        setup = self._setup(row["client"])
+        identifier = found["indexer"]
+        candidate = Candidate(
+            found["name"], found["size"], found["download_url"], 0, None,
+            categories=tuple(found.get("categories") or ()), tracker=identifier, protocol="usenet",
+        )  # fmt: skip
+        return {**found, "usenet": send_release(setup, candidate)}
 
     # -- Running -----------------------------------------------------------------------------
 
@@ -1298,10 +1327,32 @@ class Follows:
     def _failure(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> str:
         """Why the sent release has cleanly failed, or "" while it is fine or uncertain."""
         watch = json.loads(row["watch"]) if row["watch"] else {}
+        if row["sent"].get("usenet"):
+            return self._usenet_failure(row, row["sent"]["usenet"])
         reason, update = self.judge(row["client"], row["sent"]["hash"], watch, queue)
         if update is not None:
             self._write(row["id"], {"watch": json.dumps(update)})
         return reason
+
+    def _usenet_failure(self, row: dict[str, Any], sent: dict[str, Any]) -> str:
+        """Why a release sent to a Usenet client has failed, or "" while it downloads or is
+        unknown; a completed one is never looked at again."""
+        from torrentlinker.usenet_clients import UsenetClients
+
+        try:
+            job = UsenetClients(self._setup(row["client"])).progress(
+                sent["client_id"], sent["job_id"]
+            )
+        except Exception:  # noqa: BLE001 - the client does not answer: judge nothing
+            return ""
+        if job is None:
+            return ""
+        if job.state == "completed":
+            self._write(row["id"], {"watch": json.dumps({"done": True})})
+            return ""
+        if job.state == "failed":
+            return job.error or "The Usenet client reported a failure."
+        return ""
 
     def judge(
         self, client: str, infohash: str, watch: dict[str, Any], queue: dict[str, tuple[str, str]]
@@ -1383,6 +1434,14 @@ class Follows:
         from torrentlinker.download_queue import SEARCH_TAG, entries
 
         setup = self._setup(row["client"])
+        if (usenet := (row["sent"] or {}).get("usenet")) is not None:
+            from torrentlinker.usenet_clients import UsenetClients
+
+            try:
+                UsenetClients(setup).client(usenet["client_id"]).remove(usenet["job_id"])
+            except Exception:  # noqa: BLE001 - left in the client; the Owner removes it
+                pass
+            return
         keys = [
             e.key
             for e in entries(setup.store)

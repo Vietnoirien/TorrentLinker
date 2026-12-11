@@ -84,6 +84,10 @@ def registrations(setup, wanted):
             hash_ = torrent.hash.casefold()
             if hash_ in wanted:
                 found[hash_].append((profile.id, torrent, mapper, client.files(torrent.hash)))
+    from torrentlinker.usenet_clients import registrations as usenet_registrations
+
+    for hash_, entries in usenet_registrations(setup, wanted).items():  # SABnzbd, NZBGet (#290)
+        found[hash_].extend(entries)
     return found
 
 
@@ -191,15 +195,20 @@ def adoption(queue, parent_key, found, titles):
             entry.update(episode_id=row.get("episodeId"), season=row.get("seasonNumber"))
         if parent_key == "artistId":  # an artist's download is one album
             entry.update(album_id=row.get("albumId"))
-        if str(row.get("protocol", "")).lower() == "usenet":
-            entry["reason"] = "usenet"
-        elif not found.get(download):
-            entry["reason"] = "torrent_missing"
+        if not found.get(download):
+            entry["reason"] = (
+                "usenet_missing"
+                if str(row.get("protocol", "")).lower() == "usenet"
+                else "torrent_missing"
+            )
         else:
             profile, torrent, mapper, _ = found[download][0]
             entry["progress"] = max(0, min(100, round(100 * float(torrent.progress or 0))))
             entry.update(
-                folder=str(Path(mapper.to_local(str(torrent.save_path)))), client_id=profile
+                folder=str(Path(mapper.to_local(str(torrent.save_path))))
+                if str(torrent.save_path) != "."  # a Usenet job still downloading has none
+                else None,
+                client_id=profile,
             )
             entry["range"] = entry["follow"]
             if not entry["follow"]:
@@ -288,11 +297,7 @@ def preview(setup, source, app):
             for row in history
             if row.get("downloadId") and str(row.get("eventType", "")).lower() in IMPORTED
         }
-        | {
-            str(row["downloadId"]).casefold()
-            for row in queue
-            if row.get("downloadId") and str(row.get("protocol", "")).lower() != "usenet"
-        },
+        | {str(row["downloadId"]).casefold() for row in queue if row.get("downloadId")},
     )
     records = {bucket: [] for bucket in BUCKETS}
 
@@ -510,15 +515,20 @@ def preview(setup, source, app):
         for r in entries
         if r["kind"] == kind
     }
+    usenet_ready = bool(getattr(setup.settings, "usenet_clients", []))
     for kind, entries in {**inventory, "queue": queue}.items():
         for row in entries:
-            unsupported = str(row.get("protocol", "")).lower() == "usenet"
-            add(
-                "unsupported" if unsupported else "imported",
-                kind,
-                row,
-                "usenet" if unsupported else "read",
-            )
+            if kind == "downloadclient" and str(row.get("protocol", "")).lower() == "usenet":
+                # A Usenet client is connected by hand (its login is never read from the Source):
+                # nothing is lost, and the Owner is told whether one is ready (#290).
+                add(
+                    "imported" if usenet_ready else "skipped",
+                    kind,
+                    row,
+                    "usenet_client" if usenet_ready else "connect_usenet_client",
+                )
+            else:
+                add("imported", kind, row, "read")
     return {
         "source": status,
         "roots": summary,

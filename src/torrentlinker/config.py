@@ -110,6 +110,7 @@ class IndexerSettings:
     source: str = ""  # "", "prowlarr" or "jackett": where an imported Indexer comes from
     source_id: str = ""  # its id in that service
     missing: bool = False  # the service no longer lists it (flagged by a re-sync, kept)
+    protocol: str = "torrent"  # "usenet" for a Newznab Indexer (#290): its releases are NZBs
 
     @property
     def searchable_ids(self) -> list[str]:

@@ -1075,10 +1075,25 @@ class ArrImport:
                 "SELECT * FROM arr_adoption WHERE source=? AND ranged=0", (app,)
             ).fetchall()
         from torrentlinker.paths import PathMapper
+        from torrentlinker.usenet_clients import job_of, torrent_view
 
         done = 0
         for row in rows:
             try:
+                if str(row["client"]).startswith("usenet:"):  # SABnzbd or NZBGet (#290)
+                    found = job_of(self.setup, row["client"], row["download_id"])
+                    if found is None or found[0].state != "completed":
+                        continue
+                    torrent, _ = torrent_view(*found, local=True)
+                    state = self.range_one(row["client"], torrent, None)
+                    if state:
+                        with self.lock, self.db:
+                            self.db.execute(
+                                "UPDATE arr_adoption SET ranged=? WHERE source=? AND download_id=?",
+                                (self.clock(), app, row["download_id"]),
+                            )
+                        done += 1
+                    continue
                 scope = self.setup.for_client(row["client"])
                 client = scope.client()
                 torrent = client.torrent(row["download_id"], with_files=False)
