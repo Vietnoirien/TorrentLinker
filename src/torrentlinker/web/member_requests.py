@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from torrentlinker.accounts import OWNER_ACTOR, PICKING, Actor, Permission
-from torrentlinker.member_requests import CapReached, FilmAsk, Requests
+from torrentlinker.member_requests import CapReached, FilmAsk, Release, Requests
 from torrentlinker.request_approval import RequestApproval
 from torrentlinker.request_catalogue import catalogue_card, compare_release, reservations
 from torrentlinker.web.permissions import Audience, needs
@@ -32,6 +32,14 @@ class SeriesRequest(BaseModel):
 class Follow(BaseModel):
     series: str = Field(pattern=r"^(tv|title|release)-[0-9a-f]{1,40}$")
     on: bool
+    auto: bool = False  # download on its own once the Approver approves the follow (#280)
+    episodes: bool = False
+
+
+class TitleAsk(BaseModel):
+    tmdb_id: str = Field(pattern=r"^[0-9]{1,9}$")
+    type: str = Field(pattern=r"^(movie|tv)$")
+    seasons: list[int] = Field(default_factory=list, max_length=100)
 
 
 class Wish(BaseModel):
@@ -51,6 +59,10 @@ class Answer(BaseModel):
 def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> None:
     approval = RequestApproval(media)
     app.state.request_approval = approval
+    approval.follows = lambda: app.state.agent_service.feed_control.follows
+    from torrentlinker.title_requests import TitleRequests
+
+    titles = app.state.title_requests = TitleRequests(requests, media)
 
     def actor(request: Request) -> Actor:
         return request.state.actor
@@ -63,6 +75,9 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
     def mine(account: str) -> dict:
         approval.refresh(requests)
         rows = requests.mine(account)
+        for row in rows:  # a Member never sees a release's name, size or source (ADR-0022)
+            for hidden in ("infohash", "release", "chosen_size", "quoted"):
+                row.pop(hidden, None)
         return {
             "requests": rows,
             "quota": requests.quota(account),
@@ -92,6 +107,33 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             return app.state.member_workspace.ask(actor(request), body.film)
         except KeyError:
             raise HTTPException(404, "This film is not on the tracker.") from None
+        except CapReached as error:
+            return refused(error)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+
+    @app.get("/api/requests/titles")
+    @needs(Permission.REQUEST)
+    def title_search(q: str = "", type: str = "movie") -> dict:
+        """TMDb's films or series for a text, for a Member to ask for (ADR-0033)."""
+        try:
+            return {"titles": titles.search(q, type)}
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        except Exception as error:  # noqa: BLE001 - TMDb not answering
+            raise HTTPException(502, "TMDb does not answer.") from error
+
+    @app.post("/api/requests/title")
+    @needs(Permission.REQUEST)
+    def ask_title(body: TitleAsk, request: Request):
+        """A Request for any TMDb film, or chosen seasons of any TMDb series, whatever the
+        Catalogues hold. The Approver finds the release on any Indexer."""
+        try:
+            return {"requests": titles.ask(actor(request), body.tmdb_id, body.type, body.seasons)}
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from error
+        except KeyError:
+            raise HTTPException(404, "TMDb does not know this title.") from None
         except CapReached as error:
             return refused(error)
         except ValueError as error:
@@ -168,6 +210,20 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                 view.detail(media, approval.client_id, body.series, actor(request))
             except KeyError:
                 raise HTTPException(404, "This series is not on the tracker.") from None
+            if body.auto:
+                # Replaces the pending Request a new season pack would make: the follow itself
+                # downloads, once approved. Only a series TMDb identifies can be followed so.
+                if not body.series.startswith("tv-") or not actor(request).holds(Permission.SERIES):
+                    raise HTTPException(409, "This series cannot be followed automatically.")
+                try:
+                    app.state.member_follows.follow(
+                        account, body.series[3:], episodes=body.episodes
+                    )
+                except KeyError:
+                    raise HTTPException(404, "TMDb does not know this series.") from None
+                except ValueError as error:
+                    raise HTTPException(409, str(error)) from error
+                return {"following": follows.following(account)}
             follows.follow(account, body.series)
         else:
             follows.unfollow(account, body.series)
@@ -309,6 +365,29 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                     row.update(
                         found, below_threshold=False, in_library=False, film_id=found["series_id"]
                     )
+                elif row["state"] == "pending":
+                    # A series no Catalogue holds: the releases come from every Indexer.
+                    pending_seasons = [
+                        p
+                        for r in rows
+                        if r["state"] == "pending"
+                        and (k := view.split_key(r["film"]))
+                        and k[0] == view.split_key(row["film"])[0]  # type: ignore[index]
+                        for p in (k[1],)
+                    ]
+                    live = approval.live_choices(row, client, pending_seasons)
+                    if live:
+                        series_id = view.split_key(row["film"])[0]  # type: ignore[index]
+                        for release in live["releases"]:
+                            release["covered_request_ids"] = [
+                                r["id"]
+                                for r in rows
+                                if r["state"] == "pending"
+                                and (k := view.split_key(r["film"]))
+                                and k[0] == series_id
+                                and k[1] in release["covers"]
+                            ]
+                        row.update(live, below_threshold=False, in_library=False)
             elif row["film"]:
                 # The film's grouped releases, the pre-selected first: the Approver chooses.
                 try:
@@ -324,6 +403,18 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                     row["below_threshold"] = film["below_threshold"]
                     row["in_library"] = film["in_library"]
                     row["film_id"] = film["id"]
+                if row["state"] == "pending":
+                    # Every other Indexer, searched live: one list, the best score pre-selected.
+                    have = {r["hash"] for r in row["releases"]}
+                    extra = [
+                        r for r in approval.live_releases(row, client) if r["hash"] not in have
+                    ]
+                    if extra:
+                        row["releases"] = [*row["releases"], *extra]
+                        row["preselected"] = approval.preselect(row["releases"], client)
+                    if not film:
+                        row.setdefault("below_threshold", False)
+                        row.setdefault("in_library", False)
             if row["infohash"]:
                 try:
                     entry = media.tracker_entry(client, row["infohash"])
@@ -412,6 +503,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             destination = saved_dest or body.destination
             infohash = body.infohash.lower()
             covered = ()
+            live = None
             if action == "accept" and (series := view.split_key(old["film"])):
                 siblings = {
                     r["id"]: key[1]
@@ -427,13 +519,14 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                     list(siblings.values()),
                     media.series_score(client),
                     media.series_order(client),
-                )
+                ) or approval.live_choices(old, client, list(siblings.values()))
                 if not found:
-                    raise ValueError("This series is no longer in the catalogue.")
+                    raise ValueError("This series has no release on any Indexer yet.")
                 infohash = infohash or found["preselected"]
                 choice = next((r for r in found["releases"] if r["hash"] == infohash), None)
                 if not choice:
                     raise ValueError("Choose a pack covering the requested season.")
+                live = choice if choice.get("source") == "search" else None
                 covered = tuple(
                     key for key, season in siblings.items() if season in choice["covers"]
                 )
@@ -442,15 +535,42 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                 ):
                     raise ValueError("The covered seasons changed. Review the release again.")
             elif action == "accept" and old["film"] and (not old["infohash"] or infohash):
-                film = media.tracker_film_detail(
-                    client, media.setup(client), OWNER_ACTOR, old["film"]
+                try:
+                    film = media.tracker_film_detail(
+                        client, media.setup(client), OWNER_ACTOR, old["film"]
+                    )
+                except KeyError:
+                    film = None  # a TMDb title no Catalogue holds
+                held = {r["hash"] for r in (film or {}).get("releases", [])}
+                if film and not infohash:
+                    infohash = film["tracker"]["hash"]
+                if infohash not in held:
+                    live = approval.live_release(old, infohash, client) if infohash else None
+                    if live is None and not infohash:
+                        every = approval.live_releases(old, client)
+                        live = next(
+                            (r for r in every if r["hash"] == approval.preselect(every, client)),
+                            None,
+                        )
+                        infohash = live["hash"] if live else ""
+                    if live is None:
+                        try:  # a Catalogue release the Approver found by searching (a Wish)
+                            approval.release(infohash, client)
+                        except ValueError:
+                            raise ValueError("Choose a release of the requested film.") from None
+            release: Release | None
+            if live is not None:
+                release = Release(
+                    live["hash"],
+                    live["name"],
+                    int(live["size"]),
+                    old["title"].split(" · saison")[0],
+                    old["year"],
                 )
-                infohash = infohash or film["tracker"]["hash"]
-                if not any(r["hash"] == infohash for r in film["releases"]):
-                    raise ValueError("Choose a release of the requested film.")
-            release = (
-                approval.release(infohash, client) if infohash and action == "accept" else None
-            )
+            else:
+                release = (
+                    approval.release(infohash, client) if infohash and action == "accept" else None
+                )
             received = False
             if action != "refuse":
                 destination, received = approval.placement(
@@ -460,6 +580,7 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
                     infohash or old["infohash"],
                     destination,
                     retry=action == "retry",
+                    live=live,
                 )
             row = requests.answer(
                 identifier,
@@ -478,7 +599,9 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
             raise HTTPException(409, str(error)) from error
         if action != "refuse":
             try:
-                if not received:
+                if not received and live is not None:
+                    approval.send_live(live, client, destination)
+                elif not received:
                     approval.send(row["infohash"], client, destination)
             except Exception:
                 # Provider errors can contain URLs, credentials or local paths. Keep those

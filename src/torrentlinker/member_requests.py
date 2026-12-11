@@ -42,6 +42,17 @@ def week(now: float) -> tuple[float, float]:
     return monday.timestamp(), (monday + timedelta(days=7)).timestamp()
 
 
+def title_key(title: str, year: str = "") -> str:
+    """The key a Request with no TMDb id shares: its normalised title and year (ADR-0033)."""
+    import hashlib
+    import re
+    import unicodedata
+
+    plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().casefold()
+    plain = re.sub(r"[^a-z0-9]+", " ", plain).strip()
+    return "title-" + hashlib.sha1(f"{plain}|{year}".encode()).hexdigest()[:12]
+
+
 class CapReached(ValueError):
     """A cap refuses the Request: which one (count, size or pending), and when it resets."""
 
@@ -114,6 +125,26 @@ class Requests:
                 if name not in columns:
                     self.db.execute(f"ALTER TABLE requests ADD COLUMN {name} {kind}")
             self.db.execute("CREATE INDEX IF NOT EXISTS requests_film ON requests(film, state)")
+            self._wishes_become_requests()
+
+    def _wishes_become_requests(self) -> None:
+        """ADR-0033: a pending Wish is a Request keyed by its title and year, still waiting for
+        the Approver to find a release. Its origin stays `wish`. Runs on every start; once the
+        Wishes are Requests it finds nothing."""
+        rows = self.db.execute(
+            "SELECT id, title, year FROM requests WHERE kind='wish' AND state='pending' "
+            "AND film IS NULL"
+        ).fetchall()
+        keys = set()
+        for row in rows:
+            key = title_key(row["title"], row["year"])
+            self.db.execute(
+                "UPDATE requests SET kind='request', film=?, quoted=NULL WHERE id=?",
+                (key, row["id"]),
+            )
+            keys.add(key)
+        for key in keys:
+            self._rebalance(key)
 
     def recover_sends(self) -> None:
         """A restart cannot prove whether a claimed send reached the client; require Retry."""
@@ -219,16 +250,61 @@ class Requests:
                 "ORDER BY created",
                 (ask.film,),
             ).fetchall()
-            base = group[0]["quoted"] if group else ask.size
+            base = (group[0]["quoted"] if group else ask.size) or 0
             self._check(account, -(-base // (len(group) + 1)), now)
+            # No quote (a TMDb title no Catalogue holds): the real size is charged at acceptance.
             identifier = self._add(
-                account, "request", ask.title, ask.year, "", now, film=ask.film, quoted=base
-            )
+                account, "request", ask.title, ask.year, "", now, film=ask.film,
+                quoted=base or None,
+            )  # fmt: skip
             if group:
                 self.db.execute(
                     "UPDATE requests SET created=? WHERE id=?", (group[0]["created"], identifier)
                 )
             self._rebalance(ask.film)
+        return self.get(identifier)
+
+    def fits(self, account: str, share: int, now: float | None = None) -> bool:
+        """Whether a download of this size still fits the account's weekly count and size."""
+        quota = self.quota(account, now)
+        return quota["requests_left"] != 0 and (
+            quota["bytes_left"] is None or share <= quota["bytes_left"]
+        )
+
+    def charge_download(
+        self,
+        account: str,
+        *,
+        title: str,
+        year: str,
+        infohash: str,
+        release: str,
+        share: int,
+        size: int,
+        client_id: str,
+        now: float | None = None,
+    ) -> dict | None:
+        """A followed series' download, charged to a Member when it is sent (ADR-0034): its
+        share of the real size, counted in the week like an accepted Request. None when this
+        download was already charged to them."""
+        now = time.time() if now is None else now
+        with self.lock, self.db:
+            if self.db.execute(
+                "SELECT 1 FROM requests WHERE account=? AND infohash=? AND origin_kind='follow'",
+                (account, infohash),
+            ).fetchone():
+                return None
+            identifier = uuid4().hex
+            self.db.execute(
+                "INSERT INTO requests (id, account, kind, origin_kind, state, title, year, "
+                "infohash, release, size, chosen_size, created, updated, accepted, client_id, "
+                "send_group, seen) VALUES (?,?,'request','follow','sent',?,?,?,?,?,?,?,?,?,?,?,0)",
+                (identifier, account, title, year, infohash, release, share, size, now, now, now,
+                 client_id, infohash),
+            )  # fmt: skip
+            self.db.execute(
+                "INSERT INTO request_events VALUES (?,?,'sent','','')", (identifier, now)
+            )
         return self.get(identifier)
 
     def _rebalance(self, film: str) -> None:
@@ -274,7 +350,8 @@ class Requests:
                 self._rebalance(film)
 
     def wish(self, account: str, title: str, year: str = "", note: str = "") -> dict:
-        """A Wish: a film without a release, for an Approver to find."""
+        """A Wish is now a Request (ADR-0033): a title with no TMDb id, shared by title and year,
+        for an Approver to find a release for."""
         now = time.time()
         title, year, note = title.strip(), year.strip(), note.strip()
         if not title or len(title) > 200:
@@ -286,7 +363,25 @@ class Requests:
         self.expire(now)
         with self.lock, self.db:
             self._check(account, 0, now)
-            identifier = self._add(account, "wish", title, year, note, now)
+            key = title_key(title, year)
+            if self.db.execute(
+                f"SELECT 1 FROM requests WHERE account=? AND film=? "
+                f"AND state IN ({','.join('?' * len(OPEN))})",
+                (account, key, *OPEN),
+            ).fetchone():
+                raise ValueError("You have already asked for this film.")
+            identifier = self._add(account, "request", title, year, note, now, film=key)
+            self.db.execute("UPDATE requests SET origin_kind='wish' WHERE id=?", (identifier,))
+            first = self.db.execute(
+                "SELECT created FROM requests WHERE film=? AND state='pending' "
+                "AND id<>? ORDER BY created",
+                (key, identifier),
+            ).fetchone()
+            if first:
+                self.db.execute(
+                    "UPDATE requests SET created=? WHERE id=?", (first["created"], identifier)
+                )
+            self._rebalance(key)
         return self.get(identifier)
 
     def _add(
@@ -703,4 +798,5 @@ class Requests:
             ),
             "answer": row["answer"],
             "unread": not row["seen"],
+            "origin": row["origin_kind"],
         }

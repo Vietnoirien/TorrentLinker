@@ -205,6 +205,10 @@ def test_every_existing_route_without_a_declaration_is_the_owners(server):
         "/api/requests/seen",
         "/api/requests/{identifier}/cancel",
         "/api/wishes",
+        # Any TMDb title, and automatic follows of airing series (#279, #280): a Member asks,
+        # the Approver answers.
+        "/api/requests/titles",
+        "/api/requests/title",
         # Approvals, scoped workspaces, private Assistant and notifications.
         "/api/requests/review",
         "/api/requests/storage-options",

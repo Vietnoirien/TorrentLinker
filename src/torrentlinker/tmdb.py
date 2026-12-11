@@ -67,6 +67,19 @@ class Tmdb:
             if isinstance(row, dict) and isinstance(row.get("id"), int) and row["id"] > 0
         ]
 
+    def search_titles(self, query: str, media_type: str) -> list[dict[str, Any]]:
+        """TMDb's films (`movie`) or series (`tv`) for a text, in French (ADR-0033)."""
+        if media_type == "movie":
+            return self.search_movies(query)
+        if media_type != "tv":
+            return []
+        data = self._get("/search/tv", {"query": query, "language": "fr-FR"})
+        return [
+            row
+            for row in data.get("results") or []
+            if isinstance(row, dict) and isinstance(row.get("id"), int) and row["id"] > 0
+        ]
+
     def series_from_tvdb(self, tvdb_id: int) -> int | None:
         """Translate an external TVDB series id only when TMDb identifies one TV series."""
         matches = self._get(f"/find/{int(tvdb_id)}", {"external_source": "tvdb_id"})

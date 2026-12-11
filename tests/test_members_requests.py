@@ -138,7 +138,9 @@ def test_a_member_asks_for_a_tracker_film_and_cancels_it(server):
     assert browser.post("/api/wishes", json={"title": "Ponyo"}).status_code == 403
     app.state.accounts.grant(lea, {Permission.FILMS, Permission.WISH})
     wished = browser.post("/api/wishes", json={"title": "Ponyo", "year": "2008", "note": "VF"})
-    assert wished.status_code == 200 and wished.json()["kind"] == "wish"
+    assert (
+        wished.status_code == 200 and wished.json()["kind"] == "request"
+    )  # a Wish is a Request now
     assert browser.post("/api/wishes", json={"title": " "}).status_code == 400
 
 

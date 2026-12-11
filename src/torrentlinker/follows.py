@@ -23,6 +23,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -822,7 +823,7 @@ class Follows:
                 source = setup.indexer() if identifier == "c411" else setup.indexer_for(identifier)
                 modes = source.supported_modes() or {}
                 movie = modes.get(SearchMode.MOVIE, set())
-                if "tmdbid" in movie:
+                if "tmdbid" in movie and row["tmdb"]:
                     query = SearchQuery(mode=SearchMode.MOVIE, tmdbid=row["tmdb"], limit=100)
                 elif "imdbid" in movie and imdb:
                     query = SearchQuery(mode=SearchMode.MOVIE, imdbid=imdb, limit=100)
@@ -844,9 +845,9 @@ class Follows:
                     (2000,), c.categories or (2000,)
                 ):
                     continue
-                by_id = str(c.metadata.get("tmdbid") or "") == row["tmdb"] or (
-                    bool(imdb) and _imdb(c.metadata.get("imdbid")) == imdb
-                )
+                by_id = (
+                    bool(row["tmdb"]) and str(c.metadata.get("tmdbid") or "") == row["tmdb"]
+                ) or (bool(imdb) and _imdb(c.metadata.get("imdbid")) == imdb)
                 if not by_id and not self._titled(c.title, row):
                     continue
                 found.append(
@@ -1041,7 +1042,9 @@ class Follows:
     def _setup(self, client: str):
         return self.service.for_client(client).setup
 
-    def _enqueue(self, row: dict[str, Any], found: dict[str, Any]) -> str:
+    def _enqueue(
+        self, row: dict[str, Any], found: dict[str, Any], folder: Path | None = None
+    ) -> str:
         """Queue the release in the Download Folder of its category. Returns its queue key."""
         from torrentlinker.catalogue_sync import download_url
         from torrentlinker.category_tags import category_path
@@ -1055,10 +1058,11 @@ class Follows:
         category = max(
             categories, key=lambda c: len(category_path(c, setup.settings.indexer_categories))
         )
-        folder = setup.download_folder(category)
-        if folder is None:
-            raise ValueError("Choose a Download Folder for films in Settings first.")
-        folder = setup.path_under_root(str(folder))
+        if folder is None:  # no folder chosen (an Approver chooses one): the category's own
+            chosen = setup.download_folder(category)
+            if chosen is None:
+                raise ValueError("Choose a Download Folder for films in Settings first.")
+            folder = setup.path_under_root(str(chosen))
         url = found["download_url"] or download_url(found["hash"])
         candidate = Candidate(
             found["name"], found["size"], source.unredact(url), found["seeders"], found["hash"],

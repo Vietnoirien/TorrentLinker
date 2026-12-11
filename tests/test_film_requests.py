@@ -156,7 +156,7 @@ def test_existing_requests_get_their_film_where_it_is_known(store):
     wish = requests.wish(hugo, "Ponyo")
     requests.link_films(lambda infohash: "tmdb-1" if infohash == "a" * 40 else "")
     assert requests.get(old["id"])["film"] == "tmdb-1" and requests.get(old["id"])["size"] == 5 * GB
-    assert requests.get(wish["id"])["film"] == ""
+    assert requests.get(wish["id"])["film"].startswith("title-")  # a Wish is a Request now
     # A Member asking for that film now joins the migrated, still pending Request.
     joined = requests.ask_film(hugo, DUNE)
     assert joined["size"] == -(-5 * GB // 2)
@@ -195,7 +195,7 @@ def test_the_approver_sees_one_group_with_the_films_releases_and_accepts_the_pre
         asked = browser.post("/api/requests", json={"film": "tmdb-1"})
         assert asked.status_code == 200, asked.text
     mine = browser.get("/api/requests").json()["requests"][0]
-    assert mine["shared_with"] == 1 and mine["infohash"] == ""
+    assert mine["shared_with"] == 1 and "infohash" not in mine  # a Member never sees a release
     assert "TEAM" not in browser.get("/api/requests").text
     browser.cookies.clear()
     login(browser)
