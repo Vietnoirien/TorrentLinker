@@ -14,10 +14,10 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.fake_usenet import reach_local_fakes
 from tests.shell_support import shell_navigate, wait_for_server
 from tests.test_follows import DownloadingClient, Indexers
 from tests.test_send import release
-from torrentlinker import net
 from torrentlinker.config import IndexerSettings
 
 pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
@@ -33,9 +33,7 @@ def served(tmp_path, monkeypatch):
     from torrentlinker.web.app import create_app
 
     indexers = Indexers(release(tmp_path))
-    monkeypatch.setattr(
-        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(indexers.handler))
-    )
+    reach_local_fakes(monkeypatch, indexers.handler)
     root = tmp_path / "media"
     root.mkdir()
     client = DownloadingClient()
@@ -169,3 +167,72 @@ def test_the_owner_adds_tests_and_removes_a_webhook_whose_address_stays_masked(s
         expect(card.get_by_text("Aucun webhook.")).to_be_visible(timeout=5000)
         assert api.get("/api/webhooks").json()["webhooks"] == []
         assert not errors
+
+
+def indexer_card(panel, name):
+    return panel.locator(".indexer-card", has_text=name)
+
+
+def test_the_irc_section_of_an_indexers_dialog_saves_and_the_row_shows_its_state(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.fake_irc import FakeIrc
+
+    app, base, api = served
+    irc = FakeIrc()
+    control = app.state.agent_service.feed_control
+    control.irc.backoff = (0.05, 0.2)
+    try:
+        with sync_playwright() as pw:
+            page, panel, errors = open_settings(pw, base)
+            connection_tab(panel, "Indexeurs")
+            card = indexer_card(panel, "Nebula")
+            expect(card).to_be_visible(timeout=5000)
+            expect(card.locator(".indexer-irc")).to_have_count(0)  # no channel listened to
+            card.get_by_role("button", name="Modifier").click()
+            dialog = panel.locator("dialog[open]")
+            section = dialog.locator("details.irc-section")
+            expect(section).not_to_have_attribute("open", "")
+            section.locator("summary").first.click()
+            section.get_by_label("Écouter le canal d’annonces").check()
+            section.get_by_label("Serveur", exact=True).fill("127.0.0.1")
+            section.get_by_label("Pseudo", exact=True).fill("tl_maison")
+            section.get_by_label("Canal", exact=True).fill("#announce")
+            section.get_by_label("Clé", exact=True).fill("irc-key-secret")
+            section.locator("details.irc-advanced summary").click()
+            section.get_by_label("Port", exact=True).fill(str(irc.port))
+            section.get_by_label("Connexion chiffrée (TLS)").uncheck()
+            section.get_by_label("Robots écoutés").fill("AnnounceBot")
+            shot(page, "6b-irc-dialog")
+            dialog.get_by_role("button", name="Enregistrer", exact=True).click()
+            assert irc.wait_for("JOIN #announce")
+            saved = api.get("/api/indexers/nebula/irc").json()
+            assert saved["settings"]["enabled"] and saved["settings"]["port"] == irc.port
+            assert saved["settings"]["announcers"] == ["AnnounceBot"]
+            assert saved["settings"]["has_key"] and "irc-key-secret" not in str(saved)
+            irc.announce(
+                "New Torrent: Dune.Part.Two.2024.1080p-GRP :: Category: Films :: Size: 1 GB"
+            )
+            control.irc.view("nebula")  # the status reads what the listener has seen
+            page.reload()
+            shell_navigate(page, "setup")
+            panel = page.frame_locator("#settings-frame")
+            connection_tab(panel, "Indexeurs")
+            card = indexer_card(panel, "Nebula")
+            expect(card.locator(".indexer-tag", has_text="IRC · Dans le canal")).to_be_visible(
+                timeout=10000
+            )
+            expect(card.locator(".indexer-irc")).to_contain_text("Dernière annonce")
+            shot(page, "6-irc-etat")
+            # Switching the channel off from the dialog stops the listener and hides the chip.
+            card.get_by_role("button", name="Modifier").click()
+            dialog = panel.locator("dialog[open]")
+            expect(dialog.locator("details.irc-section")).to_have_attribute("open", "")
+            dialog.get_by_label("Écouter le canal d’annonces").uncheck()
+            dialog.get_by_role("button", name="Enregistrer", exact=True).click()
+            expect(card.locator(".indexer-irc")).to_have_count(0, timeout=5000)
+            assert api.get("/api/indexers/nebula/irc").json()["settings"]["enabled"] is False
+            assert not errors
+    finally:
+        control.irc.close()
+        irc.close()

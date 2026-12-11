@@ -34,7 +34,7 @@ class SettingsBridge(ViewBridge):
             if not isValid(self):
                 return
             self.response.emit(identifier, json.dumps({"data": value}))
-            if action in {"save", "clients", "indexers"} or (
+            if action in {"save", "clients", "indexers", "connections-api"} or (
                 action == "storage"
                 and body.get("action")
                 in {"save", "download", "mapping", "remove", "remove-mapping", "categories"}
@@ -220,6 +220,17 @@ class SettingsBridge(ViewBridge):
 
                 def work():
                     return IndexersPanel(workspace.setup).request(
+                        body["path"], body.get("body"), body.get("method", "GET")
+                    )
+            elif action == "connections-api":
+                from torrentlinker.connections_panel import ConnectionsPanel
+
+                if view.agent_service is None:
+                    raise ValueError("The service is unavailable.")
+                control = view.agent_service().feed_control
+
+                def work():
+                    return ConnectionsPanel(workspace.setup, control).request(
                         body["path"], body.get("body"), body.get("method", "GET")
                     )
             elif action == "snapshot":

@@ -153,3 +153,20 @@ class FakeNzbget(_Server):
                 self.wfile.write(data)
 
         return Handler
+
+
+def reach_local_fakes(monkeypatch, fallback) -> None:
+    """Let net.client talk to the fakes on 127.0.0.1 only: any other host goes to `fallback` (an
+    httpx handler), so nothing can reach a real service."""
+    import httpx
+
+    from torrentlinker import net
+
+    local = httpx.HTTPTransport()
+    mock = httpx.MockTransport(fallback)
+
+    class Router(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            return (local if request.url.host == "127.0.0.1" else mock).handle_request(request)
+
+    monkeypatch.setattr(net, "client", lambda **kw: httpx.Client(transport=Router()))

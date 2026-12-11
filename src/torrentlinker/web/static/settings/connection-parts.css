@@ -15,3 +15,8 @@
 .hook-lost { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 .hook-lost p { margin: 2px 0 0; }
 .hook-masked code { white-space: nowrap; }
+.indexer-irc { margin: 4px 0 0; }
+.indexer-irc.bad { color: var(--danger); }
+.irc-section { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 12px 0; }
+.irc-section > summary { cursor: pointer; font-weight: 600; }
+.irc-advanced { margin: 10px 0; }

@@ -58,7 +58,11 @@ function inputOf(type = "text", value = "", placeholder = "") {
   return node;
 }
 async function reloadIndexers(root) {
-  const [list, hub] = await Promise.all([indexersApi("indexers"), indexersApi("indexers/hub")]);
+  const [list, hub, irc] = await Promise.all([
+    indexersApi("indexers"),
+    indexersApi("indexers/hub"),
+    connectionApi("irc"),
+  ]);
   let available = [];
   if (hub.service && hub.has_key) {
     try {
@@ -67,7 +71,7 @@ async function reloadIndexers(root) {
       $("settings-error").textContent = error.message;
     }
   }
-  indexersView = { ...indexersView, list, hub, available };
+  indexersView = { ...indexersView, list, hub, available, irc: irc.indexers };
   drawIndexers(root);
 }
 async function settingsIndexers(root) {
@@ -98,10 +102,13 @@ function indexerCard(root, entry) {
   tags.append(
     tag(state, kind),
     ...(indexerChecks.get(entry.id)?.searchable_ids || entry.searchable_ids).map((id) => tag(idLabel(id))),
+    ...[ircTag(indexersView.irc?.[entry.id])].filter(Boolean),
   );
   head.append(title, tags);
   card.append(head, element("p", indexerPace(entry), "muted indexer-pace"));
   if (why) card.append(element("p", why, "indexer-error"));
+  const ircNote = ircLine(indexersView.irc?.[entry.id]);
+  if (ircNote) card.append(ircNote);
   const actions = element("div", undefined, "settings-actions");
   const outcome = element("p", undefined, "test-result");
   outcome.setAttribute("role", "status");
@@ -209,6 +216,8 @@ function indexerDialog(root, entry = null) {
     `${say("Answers", "Répond")} · ${say("search by", "recherche par")} ${
       result.searchable_ids.map(idLabel).join(", ") || say("name", "nom")
     }.`;
+  // The folded IRC announces section, for a saved Indexer.
+  const irc = entry && indexersView.irc?.[entry.id] ? ircSection(entry, indexersView.irc[entry.id]) : null;
   const footer = element("div", undefined, "settings-actions");
   footer.append(
     button(say("Test", "Tester"), async () => {
@@ -228,6 +237,7 @@ function indexerDialog(root, entry = null) {
       entry ? say("Save", "Enregistrer") : say("Add", "Ajouter"),
       async () => {
         await indexersApi(entry ? `indexers/${entry.id}` : "indexers", body());
+        if (irc) await irc.save();
         dialog.close();
         await reloadIndexers(root);
       },
@@ -236,7 +246,7 @@ function indexerDialog(root, entry = null) {
     button(say("Cancel", "Annuler"), () => dialog.close()),
   );
   form.onsubmit = (event) => event.preventDefault();
-  form.append(fields, caps, footer);
+  form.append(fields, caps, ...(irc ? [irc.node] : []), footer);
 }
 function hubCard(root) {
   const { hub, available } = indexersView;
