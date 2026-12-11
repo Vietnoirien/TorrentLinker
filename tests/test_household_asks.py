@@ -99,9 +99,9 @@ def test_the_ask_waits_in_the_holders_bell_and_accepting_makes_her_own_request(s
     assert accepted.status_code == 200, accepted.text
     # Her own Request, to the Owner, on her quota, with no release chosen.
     [request] = browser.get("/api/requests").json()["requests"]
-    assert (
-        request["film"] == "tmdb-1" and request["state"] == "pending" and request["infohash"] == ""
-    )
+    assert request["film"] == "tmdb-1" and request["state"] == "pending"
+    # Members never see the release, size or source.
+    assert not {"infohash", "release", "chosen_size", "quoted"} & request.keys()
     assert app.state.requests.quota(lea)["requests_left"] == 2
     assert browser.post(f"/api/household-asks/{ask['id']}/accept").status_code == 409
     # Tom follows it: accepted, then the Request's own state.
