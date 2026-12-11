@@ -1,0 +1,17 @@
+/* Cards of the newer connections: webhooks, IRC announces, Usenet clients, subtitles, media servers. */
+.connection-card h3 .info { margin-left: 4px; }
+.connection-card h4 { margin: 16px 0 6px; font-size: 14px; }
+.note-warn { display: block; color: var(--warning); margin-top: 4px; }
+.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+.assistant-dialog label.settings-check { display: flex; }
+.assistant-dialog .settings-field[hidden] { display: none; }
+.hook-row, .media-server { padding: 10px 0; border-top: 1px solid var(--line); }
+.hook-row:first-of-type, .media-server:first-of-type { border-top: 0; }
+.hook-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.hook-head p { margin: 2px 0 0; }
+.hook-tags .indexer-tag { margin-bottom: 0; }
+.hook-masked { display: flex; gap: 10px; align-items: center; }
+.hook-receives { border: 1px solid var(--line); border-radius: 6px; margin: 10px 0; padding: 6px 12px 8px; }
+.hook-lost { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.hook-lost p { margin: 2px 0 0; }
+.hook-masked code { white-space: nowrap; }

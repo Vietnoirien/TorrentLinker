@@ -439,7 +439,7 @@ function resolveRoute(fragment) {
   if (!fragment.startsWith("#/") || !Object.hasOwn(viewTabs, view)) return fallback;
   // A Member's Settings: "Mon compte", and Utilisateurs for a manager.
   const tabs = member && view === "setup" ? state.sections || [] : viewTabs[view].filter(tab =>
-    view !== "setup" || state.setup?.members_enabled || !["users", "account", "notifications"].includes(tab));
+    view !== "setup" || state.setup?.members_enabled || !["users", "account"].includes(tab)); // Notifications stays for the Owner: webhooks
   const validDetail = view === "setup" && tab === "agents" && agentTabs.includes(detail) ||
     view === "media" && mediaViewsByKind[tab]?.includes(detail) &&
       (detail !== "adult" || state.setup?.adult_content);

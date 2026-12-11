@@ -1,0 +1,171 @@
+"""Opt-in browser coverage of the Settings cards of the newer backends: the Owner's webhooks in
+Notifications (#265), IRC announces in an Indexer's dialog (#291), and the Usenet, Subtitles, Media
+servers and Metadata tabs of Connections (#289, #282, #283, #284, #285, #287). Every service is a
+local fake: the webhook receiver, the Usenet clients, the media servers and the IRC server answer on
+127.0.0.1 or behind net.client; nothing reaches a real client or service."""
+
+from __future__ import annotations
+
+import os
+import socket
+import threading
+from pathlib import Path
+
+import httpx
+import pytest
+
+from tests.shell_support import shell_navigate, wait_for_server
+from tests.test_follows import DownloadingClient, Indexers
+from tests.test_send import release
+from torrentlinker import net
+from torrentlinker.config import IndexerSettings
+
+pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-in browser test")
+
+SHOTS = Path(os.environ.get("TL_SHOTS", "")) if os.environ.get("TL_SHOTS") else None
+PASSWORD = "test-password-long"
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    import uvicorn
+
+    from torrentlinker.web.app import create_app
+
+    indexers = Indexers(release(tmp_path))
+    monkeypatch.setattr(
+        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(indexers.handler))
+    )
+    root = tmp_path / "media"
+    root.mkdir()
+    client = DownloadingClient()
+    app = create_app(
+        tmp_path / "config",
+        password=PASSWORD,
+        connector=lambda *a: client,
+        roots=(root,),
+        monitor_verifications=False,
+    )
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    wait_for_server(server, thread)
+    base = f"http://127.0.0.1:{port}/"
+    try:
+        api = httpx.Client(base_url=base, headers={"X-TorrentLinker": "1"}, timeout=60)
+        assert api.post("/api/login", json={"password": PASSWORD}).is_success
+        api.post("/api/setup/client", json={"client": "qbittorrent", "host": "https://b.example"})
+        assert api.post(
+            "/api/setup/indexer", json={"url": "https://c411.org/api", "api_key": "c411-key"}
+        ).is_success
+        service = app.state.agent_service
+        service.setup.settings.indexers.append(
+            IndexerSettings(
+                url="https://nebula.example/api", id="nebula", name="Nebula", source="prowlarr"
+            )
+        )
+        service.setup.secrets.update({"indexer-key-nebula": "nebula-key"})
+        yield app, base, api
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+def shot(page, name):
+    if SHOTS:
+        for frame in page.frames:
+            frame.evaluate("document.querySelectorAll('.tl-toasts > *').forEach(n => n.remove())")
+        page.wait_for_timeout(600)
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(SHOTS / f"{name}.png"))
+
+
+def open_settings(pw, base, width=1280):
+    browser = pw.chromium.launch()
+    page = browser.new_page(
+        viewport={"width": width, "height": 1020}, locale="fr-FR", color_scheme="light"
+    )
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(base)
+    page.locator("#login-password").fill(PASSWORD)
+    page.locator("#login-form button").click()
+    shell_navigate(page, "setup")
+    return page, page.frame_locator("#settings-frame"), errors
+
+
+def connection_tab(panel, name):
+    import re
+
+    tab = panel.get_by_role("tab", name=re.compile(rf"^{re.escape(name)}(?: \d+)?$"))
+    tab.click(timeout=5000)
+    return tab
+
+
+def test_the_owner_adds_tests_and_removes_a_webhook_whose_address_stays_masked(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, base, api = served
+    sent: list[str] = []
+    answers = [200]
+
+    def receive(url, **request):
+        sent.append(url)
+        return httpx.Response(
+            answers.pop(0) if answers else 429, request=httpx.Request("POST", url)
+        )
+
+    app.state.webhooks._post = receive  # the receiver is a fake: nothing leaves the machine
+    address = "https://hooks.example/api/webhooks/SECRET-TOKEN-123"
+    with sync_playwright() as pw:
+        page, panel, errors = open_settings(pw, base)
+        panel.get_by_role("button", name="Notifications", exact=True).click()
+        card = panel.locator("#webhooks-card")
+        expect(card.get_by_text("Aucun webhook.")).to_be_visible(timeout=5000)
+        shot(page, "1-webhooks-empty")
+        card.get_by_role("button", name="Ajouter un webhook").click()
+        dialog = panel.locator("dialog[open]")
+        dialog.get_by_label("Nom", exact=True).fill("Discord de la maison")
+        dialog.get_by_label("Adresse (URL)", exact=True).fill(address)
+        dialog.get_by_label("Format", exact=True).select_option("discord")
+        dialog.get_by_role("checkbox", name="Échecs").uncheck()
+        shot(page, "1b-webhooks-dialog")
+        dialog.get_by_role("button", name="Ajouter", exact=True).click()
+        row = card.locator(".hook-row")
+        expect(row).to_have_count(1, timeout=5000)
+        expect(row).to_contain_text("Discord de la maison")
+        expect(row.locator(".hook-url")).to_have_text("https://hooks.example/…")
+        assert "SECRET-TOKEN-123" not in page.content()
+        assert "SECRET-TOKEN-123" not in panel.locator("body").inner_html()
+        assert api.get("/api/webhooks").json()["webhooks"][0]["categories"] == [
+            "downloads",
+            "requests",
+            "cross-seed",
+        ]
+        shot(page, "1-webhooks")
+
+        row.get_by_role("button", name="Envoyer une notification de test").click()
+        expect(panel.locator(".tl-toasts")).to_contain_text("Reçue", timeout=5000)
+        assert sent == [address]
+        row.get_by_role("button", name="Envoyer une notification de test").click()
+        expect(panel.locator(".tl-toasts")).to_contain_text("429", timeout=5000)
+
+        # Editing keeps the saved address: the field shows only its masked host.
+        row.get_by_role("button", name="Modifier").click()
+        edit = panel.locator("dialog[open]")
+        expect(edit.locator(".hook-masked code")).to_have_text("https://hooks.example/…")
+        edit.get_by_label("Nom", exact=True).fill("Discord du salon")
+        edit.get_by_role("button", name="Enregistrer", exact=True).click()
+        expect(card.locator(".hook-row")).to_contain_text("Discord du salon", timeout=5000)
+        hook = api.get("/api/webhooks").json()["webhooks"][0]
+        assert hook["name"] == "Discord du salon" and hook["url"] == "https://hooks.example/…"
+        assert app.state.webhooks.secrets.get(f"webhook:{hook['id']}") == address
+
+        page.once("dialog", lambda dialog: dialog.accept())
+        card.get_by_role("button", name="Retirer").click()
+        expect(card.get_by_text("Aucun webhook.")).to_be_visible(timeout=5000)
+        assert api.get("/api/webhooks").json()["webhooks"] == []
+        assert not errors

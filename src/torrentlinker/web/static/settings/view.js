@@ -47,7 +47,9 @@ const ownerSections = () => ({
   // Members share only a Web or Docker server; the desktop stays the Owner's.
   ...(environment.mode === "web" && environment.members_enabled
     ? { users: say("Users", "Utilisateurs"), account: say("My account", "Mon compte"), notifications: "Notifications" }
-    : {}),
+    : environment.mode === "web"
+      ? { notifications: "Notifications" } // The Owner's webhooks need this section without Members
+      : {}),
 });
 function element(tag, text, className) {
   const node = document.createElement(tag);

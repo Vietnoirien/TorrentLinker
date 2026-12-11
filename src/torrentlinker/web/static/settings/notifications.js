@@ -2,6 +2,12 @@
 const noticeApi = (path, body, method) => request("notifications", {path: `notifications/${path}`, body, method: method || (body === undefined ? "GET" : "POST")});
 const noticeNames = () => ({"new-request": say("New Request", "Nouvelle demande"), "new-wish": say("New Wish", "Nouveau vœu"), cancelled: say("Request cancelled", "Demande annulée"), accepted: say("Request accepted", "Demande acceptée"), refused: say("Request refused", "Demande refusée"), available: say("Film available", "Film disponible"), "wish-resolved": say("Wish resolved", "Vœu résolu"), margin: say("Low download margin", "Marge de téléchargement basse"), invitation: say("Invitation accepted", "Invitation acceptée"), screen: say("New Shared Screen", "Nouvel écran partagé"), locked: say("Account locked", "Compte bloqué"), "cross-added": say("Cross-seed added", "Cross-seed ajouté"), "cross-failed": say("Cross-seed failed", "Cross-seed en échec"), "cross-review": say("Cross-seed waiting for review", "Cross-seed à examiner"), "cross-orphan": say("Cross-seed data disappeared", "Données d'un Cross-seed disparues")});
 async function settingsNotifications(root) {
+  // Without Members the email and browser channels do not exist: the Owner's webhooks stand alone.
+  if (!environment.members_enabled) {
+    root.replaceChildren();
+    await settingsWebhooks(root);
+    return;
+  }
   const data = await noticeApi("preferences"), config = data.config, prefs = data.preferences;
   root.replaceChildren();
   function field(parent, label, object, key, type = "text") {
@@ -39,6 +45,7 @@ async function settingsNotifications(root) {
     field(browser, say("Warn below this margin (GB, 0 disables)", "Alerter sous cette marge (Go, 0 désactive)"), config, "margin_gb", "number");
     browser.append(button(say("Save channels", "Enregistrer les canaux"), async () => {await noticeApi("settings", config); await settingsNotifications(root);})); root.append(browser);
   }
+  if (data.owner) await settingsWebhooks(root);
   const personal = element("section", undefined, "settings-card"); personal.append(element("h3", say("My notifications", "Mes notifications")));
   field(personal, say("My email address", "Mon adresse e-mail"), prefs, "email", "email");
   personal.append(button(say("Allow this browser", "Autoriser ce navigateur"), async () => {

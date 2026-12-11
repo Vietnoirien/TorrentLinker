@@ -130,6 +130,11 @@ window.addEventListener("message", async (event) => {
       if (!/^(indexers(\/[a-zA-Z0-9_-]+){0,2}|cross-seed\/(settings|pause|resume))$/.test(body.path))
         throw Error("Unknown Indexers operation.");
       value = await api(body.path, body.body, body.method);
+    } else if (message.path === "connections-api") {
+      // The routes of the webhooks, subtitles, media servers, Usenet clients and IRC announces.
+      if (!/^(webhooks(\/[a-zA-Z0-9_-]+){0,2}|subtitles\/settings|media-servers(\/[a-z]+){0,2}|usenet-clients(\/[a-zA-Z0-9_-]+){0,2}|irc|indexers\/[a-zA-Z0-9_-]+\/irc)$/.test(body.path))
+        throw Error("Unknown operation.");
+      value = await api(body.path, body.body, body.method);
     } else if (message.path === "community-site") {
       if (!["state", "start", "poll", "check", "disconnect"].includes(body.action) && !/^items-(browse|prepare|download|history|updates|cancel|publish|apply)$/.test(body.action)
           && !/^achievements-(state|enable|disable|share-existing|sync|recover|backup|restore|reset|pair-enable|pair-disable|invitation|pair-inspect|pair-add|pair-remove)$/.test(body.action))
