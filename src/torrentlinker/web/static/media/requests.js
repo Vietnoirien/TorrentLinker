@@ -15,7 +15,7 @@ const requestStates = () => ({
   cancelled: [say("Cancelled", "Annulée"), "no"], expired: [say("Expired", "Expirée"), "no"],
 });
 function requestState(row) {
-  if (row.kind === "wish" && row.state === "pending") return [say("Wish · pending", "Vœu · en attente"), "wait"];
+  if (row.origin === "wish" && row.state === "pending") return [say("Wish · pending", "Vœu · en attente"), "wait"];
   return requestStates()[row.state] || [row.state, ""];
 }
 const requestSize = bytes => `${Math.max(0, Math.floor(bytes / 1e9))} ${say("GB", "Go")}`;
