@@ -173,6 +173,7 @@ def test_rollback_after_the_takeover_removes_unchanged_records_and_lists_the_cha
     assert radarr.storage.link_into_library() is False
     assert radarr.setup.settings.release_score.get("trust_names") in (None, False)
     assert radarr.setup.settings.cross_seed.on_completion is False
+    assert radarr.storage.unpack_on_completion() is False
     assert Path(radarr.films / "Dune (2024)" / "Dune.mkv").exists()  # files stay
 
 

@@ -967,6 +967,7 @@ class Board:
             "scanning": self.scanning(), "tokens": list(TOKENS), "defaults": DEFAULTS,
             "link_root": self._link_root(),
             "link_into_library": self.storage.link_into_library(),
+            "unpack_on_completion": self.storage.unpack_on_completion(),
         }  # fmt: skip
 
     def _link_root(self) -> str:

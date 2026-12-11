@@ -39,6 +39,10 @@ class LinkIntoLibrary(BaseModel):
     on: bool
 
 
+class UnpackOnCompletion(BaseModel):
+    on: bool
+
+
 class Paths(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=50)
     override: bool = False  # Ranger once in a folder a connected Sonarr or Radarr manages
@@ -100,6 +104,12 @@ def organisation_routes(
         """Link into the library (ADR-0035): same disk, hardlink and leave the torrent."""
         storage.set_link_into_library(body.on)
         return {"link_into_library": storage.link_into_library()}
+
+    @app.post("/api/files/organisation/unpack-on-completion")
+    def unpack_on_completion(body: UnpackOnCompletion) -> dict[str, Any]:
+        """Unpack on completion (#261): an archive release is unpacked next to itself."""
+        storage.set_unpack_on_completion(body.on)
+        return {"unpack_on_completion": storage.unpack_on_completion()}
 
     @app.post("/api/files/organisation/template")
     def save_template(body: Template) -> dict[str, Any]:

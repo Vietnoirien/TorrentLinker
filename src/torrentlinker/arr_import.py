@@ -290,6 +290,7 @@ class ArrImport:
             changes["episodes"] = True  # Sonarr grabs each episode as it airs
         asked = {f"follows.{k}": v for k, v in changes.items()}
         wanted = {**asked, "trust_names": True, "cross_seed.on_completion": True}
+        wanted["unpack_on_completion"] = True  # replaces Unpackerr (#261)
         hardlinks = snapshot["mediamanagement"].get("copyUsingHardlinks") is True
         if hardlinks:
             wanted["link_into_library"] = True
@@ -298,6 +299,7 @@ class ArrImport:
         out["setting:follows"] = ["imported", "switches_ticked"]
         self._switch_set("trust_names", True)
         out["setting:trust_names"] = ["imported", "switch_ticked"]
+        self._switch_set("unpack_on_completion", True)
         self._switch_set("cross_seed.on_completion", True)  # replaces cross-seed's webhook (#260)
         if hardlinks:
             self._switch_set("link_into_library", True)  # applies on one disk only (ADR-0035)
@@ -332,6 +334,8 @@ class ArrImport:
             return self.setup.settings.release_score.get("trust_names")
         if key == "link_into_library":
             return self.storage.link_into_library()
+        if key == "unpack_on_completion":
+            return self.storage.unpack_on_completion()
         folder, kind = key.removeprefix("naming:"), "film"
         if folder.startswith("series:"):
             folder, kind = folder.removeprefix("series:"), "series"
@@ -355,6 +359,8 @@ class ArrImport:
                 self.setup.save()
         elif key == "link_into_library":
             self.storage.set_link_into_library(bool(value))
+        elif key == "unpack_on_completion":
+            self.storage.set_unpack_on_completion(bool(value))
         else:
             folder, kind = key.removeprefix("naming:"), "film"
             if folder.startswith("series:"):

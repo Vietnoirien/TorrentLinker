@@ -19,6 +19,8 @@ from typing import Any
 
 from guessit import guessit
 
+from torrentlinker.archives import ArchiveError, Unpacked, unpack, unpacked
+from torrentlinker.domain import LocalItem
 from torrentlinker.media import VIDEO
 from torrentlinker.storage_moves import refusal
 
@@ -33,6 +35,7 @@ class AutoTidy:
         release_media: Callable[[str, str], dict] = lambda client, key: {},
         owner_of: Callable[[Path], str | None] = lambda path: None,
         kept_library: Callable[[str, dict], str] | None = None,
+        unpack_on_completion: Callable[[], bool] = lambda: False,
     ):
         """`enqueue(label, actor, rows)` queues a batch of {top, prov, kind, title}."""
         self.enqueue = enqueue
@@ -40,6 +43,7 @@ class AutoTidy:
         self.owner_of = owner_of  # who manages a folder (a connected Sonarr or Radarr)
         # `kept_library(infohash, media)`: the library a followed title keeps, or "" (#247).
         self.kept_library = kept_library
+        self.unpack_on_completion = unpack_on_completion  # the switch (#261, ADR-0007)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(directory / "auto-tidy.sqlite", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -144,6 +148,10 @@ class AutoTidy:
         save = Path(torrent.save_path)
         tops = sorted({Path(name).parts[0] for name in torrent.files})
         videos = sorted(n for n in torrent.files if Path(n).suffix.lower() in VIDEO)
+        if not videos and self.unpack_on_completion():
+            found = self._unpack(client_id, torrent, root)
+            if found is not None:
+                return found
         state, detail = "skipped", "No video in this torrent."
         kind = ""
         if videos:
@@ -173,3 +181,67 @@ class AutoTidy:
                 (client_id, torrent.hash.lower(), time.time(), state, detail),
             )
         return state
+
+    # Unpack on completion (#261) ---------------------------------------------------------
+
+    @staticmethod
+    def _archive(torrent) -> Path | None:
+        """The archive to open: the only .zip or .7z, or a rar's first volume."""
+        found = []
+        for name in sorted(torrent.files):
+            low = Path(name).name.lower()
+            if low.endswith((".zip", ".7z")):
+                found.append(name)
+            elif low.endswith(".rar") and not _later_volume(low):
+                found.append(name)
+        return Path(found[0]) if len(found) == 1 else None
+
+    def _unpack(self, client_id: str, torrent, root: Path) -> str | None:
+        """Unpack the release's archive into a new folder next to it and range that copy; the
+        torrent keeps seeding the archive. None when the torrent holds no single archive."""
+        name = self._archive(torrent)
+        if name is None:
+            return None
+        save = Path(torrent.save_path)
+        path = save / name
+        try:
+            target = unpacked(LocalItem(path, {name.name: path.stat().st_size}))
+            if target is None:
+                raise ArchiveError(
+                    "The archive cannot be read: rar and 7z need 7-Zip (or unrar for rar)."
+                )
+            unpack(target)  # never overwrites; a failure removes only the folder it made
+        except (OSError, ArchiveError) as error:
+            detail = f"Not unpacked, the archive is untouched: {error}"
+            return self._record(client_id, torrent, "failed", detail)
+        return self._range_unpacked(client_id, torrent, root, target)
+
+    def _range_unpacked(self, client_id: str, torrent, root: Path, target: Unpacked) -> str:
+        folder = target.item.path
+        videos = sorted(n for n in target.item.files if Path(n).suffix.lower() in VIDEO)
+        if not videos:
+            return self._record(client_id, torrent, "skipped", "No video in the unpacked archive.")
+        kind = "series" if guessit(videos[0]).get("type") == "episode" else "film"
+        row: dict[str, Any] = {"top": str(folder), "prov": str(root), "kind": kind}
+        if keep := self._kept(client_id, torrent.hash.lower()):
+            row["keep"] = keep
+        try:
+            self.enqueue(f"Ranger {folder.name}", ACTOR, [row])
+        except Exception as error:  # noqa: BLE001 - recorded, and never tried again
+            return self._record(client_id, torrent, "failed", str(error))
+        return self._record(client_id, torrent, "queued", f"Unpacked to {folder}")
+
+    def _record(self, client_id: str, torrent, state: str, detail: str) -> str:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO tidied VALUES (?,?,?,?,?)",
+                (client_id, torrent.hash.lower(), time.time(), state, detail),
+            )
+        return state
+
+
+def _later_volume(name: str) -> bool:
+    """`x.part02.rar` and the like: a volume 7-Zip finds from the first one."""
+    stem = name.removesuffix(".rar")
+    _, _, number = stem.rpartition(".part")
+    return number.isdigit() and int(number) > 1

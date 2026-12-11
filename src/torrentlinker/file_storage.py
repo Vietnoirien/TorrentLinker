@@ -182,6 +182,26 @@ class FileStorage:
                 json.dumps({**current, "link_into_library": bool(on)}), encoding="utf-8"
             )
 
+    def unpack_on_completion(self) -> bool:
+        """Unpack on completion (#261, ADR-0007): a release that completes as a rar, zip or 7z
+        archive is unpacked next to it and the unpacked copy is ranged. Off by default."""
+        try:
+            return bool(
+                json.loads(self._settings.read_text(encoding="utf-8"))["unpack_on_completion"]
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+
+    def set_unpack_on_completion(self, on: bool) -> None:
+        with self._lock:
+            try:
+                current = json.loads(self._settings.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                current = {}
+            self._settings.write_text(
+                json.dumps({**current, "unpack_on_completion": bool(on)}), encoding="utf-8"
+            )
+
     # The two names of a linked release (ADR-0035) -----------------------------------
 
     def pair_names(self, first: Path, second: Path) -> None:

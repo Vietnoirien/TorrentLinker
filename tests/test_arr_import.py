@@ -178,6 +178,7 @@ def test_a_clean_setup_needs_one_click_and_asks_nothing(radarr):
     assert radarr.setup.settings.release_score["trust_names"] is True
     assert radarr.storage.link_into_library() is True
     assert radarr.setup.settings.cross_seed.on_completion is True  # replaces the webhook (#260)
+    assert radarr.storage.unpack_on_completion() is True  # replaces Unpackerr (#261)
     assert radarr.storage.templates()[str(radarr.films)]["film"] == (
         "{Movie Title} ({Release Year})/{Movie Title} ({Release Year}) {Quality Full}"
     )

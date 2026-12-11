@@ -132,3 +132,11 @@ def test_the_link_into_the_library_switch_is_off_until_the_owner_turns_it_on(ser
     reply = browser.post("/api/files/organisation/link-into-library", json={"on": True})
     assert reply.status_code == 200 and reply.json() == {"link_into_library": True}
     assert board(browser)["link_into_library"] is True
+
+
+def test_the_unpack_on_completion_switch_is_off_until_the_owner_turns_it_on(server):
+    _, browser, *_ = server
+    assert board(browser)["unpack_on_completion"] is False
+    reply = browser.post("/api/files/organisation/unpack-on-completion", json={"on": True})
+    assert reply.status_code == 200 and reply.json() == {"unpack_on_completion": True}
+    assert board(browser)["unpack_on_completion"] is True
