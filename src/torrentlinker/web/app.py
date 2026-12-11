@@ -977,6 +977,9 @@ def create_app(
 
         request_storage_routes(app, service, agent_service.torrents_workspace)
         request_routes(app, requests, agent_service.media, household_asks)
+        from torrentlinker.web.seerr import seerr_routes
+
+        seerr_routes(app, directory, accounts, app.state.title_requests)
         from torrentlinker.member_follows import MemberFollows
         from torrentlinker.web.member_follows import member_follow_routes
 
