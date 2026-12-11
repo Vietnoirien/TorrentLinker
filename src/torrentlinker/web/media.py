@@ -859,6 +859,25 @@ def media_routes(app, agent, assistant):
         except (OSError, ValueError) as error:
             raise HTTPException(404, "Subtitle unavailable.") from error
 
+    @app.get("/api/media/items/{identifier}/embedded-subtitles")
+    @needs(Permission.MANAGE_FILES)
+    def embedded_subtitles(identifier: str, request: Request, client_id: str = ""):
+        chosen = item(request, client_id, identifier)
+        try:
+            return {"tracks": media.embedded_tracks(chosen, identifier)}
+        except (OSError, ValueError) as error:
+            raise HTTPException(404, NOT_FOUND) from error
+
+    @app.post("/api/media/items/{identifier}/embedded-subtitles/{number}/extract")
+    @needs(Permission.MANAGE_FILES)
+    def extract_subtitle(identifier: str, number: int, body: MediaClient, request: Request):
+        """Write an embedded text track as a sidecar .srt beside the video."""
+        chosen = item(request, body.client_id, identifier)
+        try:
+            return media.extract_subtitle(chosen, identifier, number)
+        except (OSError, ValueError) as error:
+            raise HTTPException(409, str(error)) from error
+
     @app.post("/api/media/items/{identifier}/forget-progress")
     @needs(*WATCH)
     def forget_progress(identifier: str, body: MediaClient, request: Request):

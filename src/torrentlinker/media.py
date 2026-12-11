@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import logging
@@ -266,6 +267,56 @@ def sidecar_language(suffix):
         if len(code) == 2 and code.isalpha():
             return code
     return ""
+
+
+def sidecar_subtitles(path: Path) -> list[dict[str, Any]]:
+    """The .srt and .vtt files named after the video, beside it."""
+    found = []
+    for subtitle in sorted(path.parent.glob(glob.escape(path.stem) + "*"))[:100]:
+        if subtitle.suffix.lower() in {".srt", ".vtt"} and (
+            subtitle.stem == path.stem or subtitle.stem.startswith(path.stem + ".")
+        ):
+            found.append(
+                {
+                    "id": identity(subtitle.name),
+                    "label": subtitle.stem,
+                    "language": sidecar_language(subtitle.stem[len(path.stem) :]),
+                    "path": str(subtitle),
+                }
+            )
+    return found
+
+
+def free_subtitle_path(video: Path, language: str) -> Path:
+    """`Name.lang.srt` beside the video, or `Name.lang.2.srt`… when a file is already there:
+    an existing subtitle is never overwritten."""
+    code = language if len(language) == 2 and language.isalpha() else "und"
+    candidate = video.with_name(f"{video.stem}.{code}.srt")
+    number = 1
+    while candidate.exists() or candidate.is_symlink():
+        number += 1
+        candidate = video.with_name(f"{video.stem}.{code}.{number}.srt")
+    return candidate
+
+
+def embedded_subtitle_tracks(body) -> list[dict[str, Any]]:
+    """Every subtitle stream inside the video, for extraction: text ones are extractable,
+    picture ones (PGS, VobSub) are listed as not."""
+    tracks = []
+    for number, track in enumerate(body.get("embedded_subtitles") or []):
+        code = media_tracks.language(str(track.get("language", track.get("label", ""))))
+        text = str(track.get("format", "")).lower() in _TEXT_SUBTITLE_FORMATS
+        tracks.append(
+            {
+                "number": number,
+                "language": code if len(code) == 2 else "",
+                "format": str(track.get("format", "")),
+                "forced": bool(track.get("forced")),
+                "sdh": bool(track.get("sdh")),
+                "extractable": text and ffmpeg_available(),
+            }
+        )
+    return tracks
 
 
 def embedded_subtitle_rows(body):
@@ -2283,18 +2334,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     break
                 except (OSError, ValueError, ElementTree.ParseError):
                     continue
-            for subtitle in sorted(path.parent.glob(path.stem + "*"))[:100]:
-                if subtitle.suffix.lower() in {".srt", ".vtt"} and (
-                    subtitle.stem == path.stem or subtitle.stem.startswith(path.stem + ".")
-                ):
-                    body["subtitles"].append(
-                        {
-                            "id": identity(subtitle.name),
-                            "label": subtitle.stem,
-                            "language": sidecar_language(subtitle.stem[len(path.stem) :]),
-                            "path": str(subtitle),
-                        }
-                    )
+            body["subtitles"].extend(sidecar_subtitles(path))
         candidates = [path.with_suffix(".jpg"), path.with_suffix(".png")]
         candidates += [
             path.parent / name
@@ -3169,6 +3209,69 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         except OSError:
             pass
         return done.stdout
+
+    def embedded_tracks(self, client_id, identifier) -> list[dict[str, Any]]:
+        row = self.record(client_id, identifier)
+        return embedded_subtitle_tracks(json.loads(row["body"]))
+
+    def extract_subtitle(self, client_id, identifier, number: int) -> dict[str, Any]:
+        """Write one embedded text track as `Name.lang.srt` beside the video (never over a file
+        there), then read the item's sidecars again. The video itself is not touched, and the
+        new file belongs to no torrent."""
+        row = self.record(client_id, identifier)
+        body = json.loads(row["body"])
+        tracks = embedded_subtitle_tracks(body)
+        if not 0 <= number < len(tracks):
+            raise ValueError("This subtitle track does not exist.")
+        track = tracks[number]
+        if not track["extractable"]:
+            raise ValueError("This is a picture subtitle: it cannot be extracted to text.")
+        video = self.checked_path(
+            client_id, str(self.resolve(client_id, identifier)), row["folder"]
+        )
+        written = self.write_subtitle(video, self._ffmpeg_srt(video, number), track["language"])
+        with self.lock, self.db:
+            fresh = self.db.execute(
+                "SELECT body FROM media_items WHERE client=? AND id=?", (client_id, identifier)
+            ).fetchone()
+            if fresh:
+                current = json.loads(fresh["body"])
+                current["subtitles"] = sidecar_subtitles(video)
+                self.db.execute(
+                    "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                    (json.dumps(current), client_id, identifier),
+                )
+        return {"path": written.name, "subtitles": sidecar_subtitles(video)}
+
+    @staticmethod
+    def _ffmpeg_srt(video: Path, number: int) -> bytes:
+        try:
+            done = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", str(video), "-map", f"0:s:{number}"]
+                + ["-f", "srt", "-"],
+                capture_output=True,
+                timeout=300,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError("The subtitle could not be read from the video.") from error
+        if done.returncode or not done.stdout.strip():
+            raise ValueError("The subtitle could not be read from the video.")
+        return done.stdout
+
+    def write_subtitle(self, video: Path, data: bytes, language: str) -> Path:
+        """A new sidecar .srt beside `video`, which is already a checked library file."""
+        self.agent.setup.path_under_root(str(video.parent), directory=True)
+        for _ in range(50):
+            target = free_subtitle_path(video, language)
+            try:
+                with open(target, "xb") as handle:  # exclusive: a racing writer is not erased
+                    handle.write(data)
+            except FileExistsError:
+                continue
+            return target
+        raise ValueError("No free subtitle name beside the video.")
 
     def watched(self, client_id, identifier, watched, *, account=OWNER, viewer=""):
         who = {"account": account, "viewer": viewer}

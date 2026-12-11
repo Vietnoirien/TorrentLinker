@@ -1030,3 +1030,57 @@ def test_sidecar_subtitles_keep_their_label_and_gain_a_language(tmp_path):
         assert item["subtitles"] == [
             {"id": item["subtitles"][0]["id"], "label": "Film.2026.fr", "language": "fr"}
         ]
+
+
+def _mkv_with_two_tracks(path):
+    import shutil
+    import subprocess
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    srt = path.with_name("cue.srt.txt")
+    srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nBonjour le monde\n")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=2"]
+        + ["-f", "srt", "-i", str(srt), "-map", "0", "-map", "1", "-c:v", "libx264"]
+        + ["-c:s", "srt", "-metadata:s:s:0", "language=fre", str(path)],
+        check=True,
+    )
+    srt.unlink()
+
+
+def test_an_embedded_text_track_is_extracted_to_a_sidecar_srt_never_over_a_file(tmp_path):
+    app, root = media_app(tmp_path)
+    video = root / "Film.2026.mkv"
+    _mkv_with_two_tracks(video)
+    before = video.read_bytes()
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        item = browser.get("/api/media?client_id=default&kind=video").json()["rows"][0]
+        base = f"/api/media/items/{item['id']}/embedded-subtitles"
+        tracks = browser.get(base + "?client_id=default").json()["tracks"]
+        assert [(t["number"], t["language"], t["extractable"]) for t in tracks] == [(0, "fr", True)]
+        done = browser.post(base + "/0/extract", json={"client_id": "default"})
+        assert done.status_code == 200, done.text
+        assert (root / "Film.2026.fr.srt").read_text().count("Bonjour le monde") == 1
+        again = browser.post(base + "/0/extract", json={"client_id": "default"})
+        assert again.status_code == 200
+        assert (root / "Film.2026.fr.2.srt").exists()
+        assert len(again.json()["subtitles"]) == 2  # the two sidecars
+        assert video.read_bytes() == before
+        assert browser.post(base + "/5/extract", json={"client_id": "default"}).status_code == 409
+
+
+def test_a_picture_track_is_listed_as_not_extractable():
+    from torrentlinker import media
+
+    tracks = media.embedded_subtitle_tracks(
+        {
+            "embedded_subtitles": [
+                {"format": "HDMV PGS", "language": "en"},
+                {"format": "SubRip", "language": "fr"},
+            ]
+        }
+    )
+    assert [t["extractable"] for t in tracks] == [False, media.ffmpeg_available()]
