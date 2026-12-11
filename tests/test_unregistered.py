@@ -103,8 +103,9 @@ def test_qbittorrent_reads_each_active_torrents_tracker_message():
             return {
                 "full_update": True, "rid": 1,
                 "torrents": {
-                    "A" * 40: {"state": "stalledUP"},
-                    "B" * 40: {"state": "pausedUP"},
+                    "A" * 40: {"state": "stalledUP", "tracker": ""},
+                    "B" * 40: {"state": "pausedUP", "tracker": ""},
+                    "C" * 40: {"state": "stalledUP", "tracker": "https://t/announce"},
                 },
             }  # fmt: skip
 
@@ -117,7 +118,8 @@ def test_qbittorrent_reads_each_active_torrents_tracker_message():
 
     api._client = Client()  # type: ignore[assignment]
     assert api.tracker_messages() == {"a" * 40: ["torrent not registered with this tracker"]}
-    assert asked == ["A" * 40]  # a paused torrent is not asked
+    # a paused torrent and one with a working tracker are never asked
+    assert asked == ["A" * 40]
 
 
 def test_the_api_lists_unregistered_torrents_of_every_client(tmp_path):
@@ -151,3 +153,45 @@ def test_the_api_lists_unregistered_torrents_of_every_client(tmp_path):
         found = browser.get("/api/torrents/unregistered").json()
         assert found["count"] == 1 and found["torrents"][0]["name"] == "Gone"
         assert found["unsupported"] == [] and found["errors"] == []
+
+
+def test_the_answer_is_kept_a_few_minutes_per_client(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from torrentlinker.web.app import create_app
+
+    calls = []
+
+    class Fake(Said):
+        def tracker_messages(self):
+            calls.append(1)
+            return self.said
+
+        def check(self):
+            return "5.0"
+
+        def default_save_path(self):
+            return "/downloads"
+
+        def folder_settings(self):
+            return []
+
+    fake = Fake({"a" * 40: ["Unregistered torrent"]}, {"a" * 40: "Gone"})
+    app = create_app(
+        tmp_path / "config",
+        password="test-password-long",
+        connector=lambda *args: fake,
+        monitor_verifications=False,
+    )
+    with TestClient(app) as browser:
+        browser.headers["X-TorrentLinker"] = "1"
+        assert browser.post("/api/login", json={"password": "test-password-long"}).is_success
+        body = {"client": "qbittorrent", "host": "http://192.0.2.10:8080", "name": "Q"}
+        assert browser.post(
+            "/api/setup/client", json={**body, "username": "u", "password": "p"}
+        ).is_success
+        first = browser.get("/api/torrents/unregistered").json()
+        again = browser.get("/api/torrents/unregistered").json()
+        assert first == again and len(calls) == 1
+        browser.get("/api/torrents/unregistered?refresh=true")
+        assert len(calls) == 2

@@ -12,6 +12,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+CACHE_SECONDS = 300  # a qBittorrent answer costs a call per torrent without a working tracker
+
 # The usual tracker answers, in English, plus the French wordings a French tracker may use.
 MESSAGES = re.compile(
     r"unregistered torrent|torrent (is )?not registered|not registered with this tracker"

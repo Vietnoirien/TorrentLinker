@@ -237,11 +237,14 @@ class QbitApi:
         self._client.torrents_reannounce(torrent_hashes=hash)
 
     def tracker_messages(self) -> dict[str, list[str]]:
-        """What each tracker last said about each torrent (#264), one call per torrent that
-        is not paused: qBittorrent keeps the message per tracker, not in its torrent list."""
+        """What each tracker last said about each torrent (#264). qBittorrent keeps the message
+        per tracker, one call per torrent, so only a torrent whose list entry has no working
+        tracker (an empty `tracker` field) is asked; paused ones are skipped too."""
         found: dict[str, list[str]] = {}
         for t in self._synced():
             if str(t.get("state", "")).startswith(("paused", "stopped", "missingFiles")):
+                continue
+            if t.get("tracker"):
                 continue
             rows = self._client.torrents_trackers(t["hash"])
             said = [

@@ -2148,9 +2148,12 @@ def create_app(
             },
         }
 
+    unregistered_cache: dict[str, tuple[float, dict]] = {}
+
     @app.get("/api/torrents/unregistered")
-    def unregistered_torrents(client_id: str = "all") -> dict:
+    def unregistered_torrents(client_id: str = "all", refresh: bool = False) -> dict:
         """The torrents a tracker calls unregistered (#264); only a list, nothing is removed."""
+        from torrentlinker.unregistered import CACHE_SECONDS as UNREGISTERED_CACHE_SECONDS
         from torrentlinker.unregistered import unregistered
 
         profiles = [
@@ -2164,9 +2167,18 @@ def create_app(
                 clients.append((p.id, p.name, for_client(p.id).setup.client()))
             except Exception as error:  # noqa: BLE001 - one client not set up hides no other
                 down.append({"client_id": p.id, "name": p.name, "message": str(error)})
-        found = unregistered(clients)
-        found["errors"] += down
-        return found
+        now = time.monotonic()
+        merged: dict = {"torrents": [], "unsupported": [], "errors": list(down)}
+        for entry in clients:
+            hit = unregistered_cache.get(entry[0])
+            if hit is None or refresh or now - hit[0] > UNREGISTERED_CACHE_SECONDS:
+                hit = (now, unregistered([entry]))
+                unregistered_cache[entry[0]] = hit
+            for key in merged:
+                merged[key] += hit[1][key]
+        merged["torrents"].sort(key=lambda r: (r["client"].casefold(), r["name"].casefold()))
+        merged["count"] = len(merged["torrents"])
+        return merged
 
     @app.get("/api/torrents/{infohash}/files")
     def torrent_files(infohash: str, client_id: str = "") -> list:
