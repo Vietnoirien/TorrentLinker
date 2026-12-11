@@ -13,6 +13,7 @@ import json
 import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -468,10 +469,30 @@ class TrackerRows:
         return best
 
     def _upgrade_pick(
-        self, preferences, entry: dict[str, Any], order, threshold: float
-    ) -> tuple[dict[str, Any], float] | None:
+        self, preferences, entry: dict[str, Any], order, threshold: float, target: str = "",
+        accept: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> tuple[dict[str, Any], float] | None:  # fmt: skip
         """The entry's best release and the score of the film's own file, when the release
         beats the file by the margin and reaches the threshold."""
+        if target:
+            wanted = int(target[:-1])
+            facts = entry["facts"]
+            if any(
+                self._height(f["name"], f["size"], facts) >= wanted
+                for f in entry.get("files") or []
+            ):
+                return None  # the film's own file already reaches the target
+            entry = {
+                **entry,
+                "releases": [
+                    r
+                    for r in entry.get("releases") or []
+                    if self._height(r["name"], r["size"], facts) <= wanted
+                    and (accept is None or accept(r))
+                ],
+            }
+        elif accept is not None:
+            entry = {**entry, "releases": [r for r in entry.get("releases") or [] if accept(r)]}
         best = self._best(preferences, entry, order)
         if not best or best["score"] < threshold:
             return None
@@ -484,7 +505,16 @@ class TrackerRows:
         )
         return (best, own) if best["score"] >= own + UPGRADE_MARGIN else None
 
-    def better_version(self, client_id, setup, keys: list[str]) -> dict[str, Any] | None:
+    @staticmethod
+    def _height(name: str, size: int, facts: dict[str, Any]) -> float:
+        from torrentlinker.release_score.estimate import estimate
+
+        return float((estimate(name, size, facts) or {}).get("h") or 0)
+
+    def better_version(
+        self, client_id, setup, keys: list[str], *, target: str = "",
+        accept: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> dict[str, Any] | None:  # fmt: skip
         """What Better versions suggests for the first of these library films: the release's
         hash and name, its score and the score of the film's own file."""
         from torrentlinker.release_score.preferences import Preferences
@@ -497,7 +527,7 @@ class TrackerRows:
             if key not in library or key not in known:
                 continue
             found = self._upgrade_pick(
-                preferences, known[key], setup.settings.tracker_order, threshold
+                preferences, known[key], setup.settings.tracker_order, threshold, target, accept
             )
             if found:
                 best, own = found

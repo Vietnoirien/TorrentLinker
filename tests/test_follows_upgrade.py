@@ -16,11 +16,11 @@ NEW_NAME = "Dune.Part.Two.2024.FRENCH.1080p.WEB.H265-GRP"
 FACTS = {"title": "Dune: Part Two", "year": "2024", "runtime": 166, "kind": "movie"}
 
 
-def hold(world):
+def hold(world, old_name=OLD_NAME, releases=None):
     """The library holds a 720p file; Better versions suggests a 1080p H.265 web release."""
     folder = world.films / "Dune"
     folder.mkdir(parents=True)
-    path = folder / OLD_NAME
+    path = folder / old_name
     path.write_bytes(b"x" * 100)
     media = world.service.media
     item = identity(str(path))
@@ -39,9 +39,10 @@ def hold(world):
         "default", "tracker-upgrade", film_key("Dune: Part Two", "2024"),
         {
             "at": 1, "title": "Dune: Part Two", "year": "2024", "facts": FACTS,
-            "releases": [{"hash": NEW_HASH, "name": NEW_NAME, "size": 5 * 1024**3,
-                          "seeders": 9, "category": 2000}],
-            "files": [{"name": OLD_NAME, "size": 4 * 1024**3}], "library_id": item,
+            "releases": releases
+            or [{"hash": NEW_HASH, "name": NEW_NAME, "size": 5 * 1024**3,
+                 "seeders": 9, "category": 2000}],
+            "files": [{"name": old_name, "size": 4 * 1024**3}], "library_id": item,
         },
     )  # fmt: skip
     world.follows._library.clear()
@@ -169,3 +170,47 @@ def test_the_disk_reserve_blocks_an_upgrade(world):
     limits(world, reserve_gb=0)
     world.follows.tick()
     assert len(runs(world)) == 1
+
+
+UHD_HASH = "d" * 40
+UHD_NAME = "Dune.Part.Two.2024.FRENCH.2160p.WEB.H265-GRP"
+FHD_OLD = "Dune.Part.Two.2024.1080p.WEB.H264-GRP.mkv"
+GB = 1024**3
+
+
+def release(hash_, name, size=5 * GB):
+    return {"hash": hash_, "name": name, "size": size, "seeders": 9, "category": 2000}
+
+
+def test_a_720p_film_with_target_1080p_goes_to_the_1080p_release_not_the_2160p(world):
+    world.setup.settings.release_score = {**world.setup.settings.release_score, "trust_names": True}
+    hold(world, releases=[release(UHD_HASH, UHD_NAME, 12 * GB), release(NEW_HASH, NEW_NAME)])
+    follow(world, upgrade=True, cutoff=0, upgrade_to="1080p", rules={"excluded": {"audio": ["xx"]}})
+    world.follows.tick()
+    [run] = runs(world)
+    assert run["new_hash"] == NEW_HASH
+
+
+def test_a_release_failing_the_rules_never_replaces_the_film(world):
+    world.setup.settings.release_score = {**world.setup.settings.release_score, "trust_names": True}
+    hold(world)
+    follow(
+        world, upgrade=True, cutoff=99, upgrade_to="1080p", rules={"required": {"codec": ["H264"]}}
+    )
+    world.follows.tick()
+    assert runs(world) == []  # the only release is H.265
+
+
+def test_a_1080p_film_with_target_1080p_is_never_upgraded_whatever_its_score(world):
+    hold(world, old_name=FHD_OLD, releases=[release(NEW_HASH, NEW_NAME, 9 * GB)])
+    follow(world, upgrade=True, cutoff=100, upgrade_to="1080p")
+    world.follows.tick()
+    assert runs(world) == []
+
+
+def test_a_follow_without_a_target_keeps_the_numeric_cutoff(world):
+    hold(world, releases=[release(NEW_HASH, NEW_NAME), release(UHD_HASH, UHD_NAME, 12 * GB)])
+    old, _ = scores(world)
+    follow(world, upgrade=True, cutoff=int(old) + 1)
+    world.follows.tick()
+    assert len(runs(world)) == 1  # no target: the best score decides, a 2160p is allowed

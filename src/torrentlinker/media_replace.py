@@ -215,13 +215,16 @@ def download_replacing(
 
 def auto_upgrade(
     media, replacements, client_id: str, keys: list[str], cutoff: int, rule: FinRule,
-    send: Callable[[str, str], Any],
+    send: Callable[[str, str], Any], *, target: str = "",
+    accept: Callable[[dict[str, Any]], bool] | None = None,
 ) -> str:  # fmt: skip
     """Replace the library film by the better release Better versions suggests, when the
     film's own file scores below the cutoff. Returns what was replaced, or "" when nothing was."""
     setup = media.setup(client_id)
-    better = media.better_version(client_id, setup, keys)
-    if better is None or better["own_score"] >= cutoff:
+    better = media.better_version(client_id, setup, keys, target=target, accept=accept)
+    # With a target quality the film's file is judged by it (the pick already refused a file
+    # that reaches it); otherwise by the numeric cutoff.
+    if better is None or (not target and better["own_score"] >= cutoff):
         return ""
     if any(
         run["film"] == better["film"] and run["state"] in {"downloading", "seeding-out"}

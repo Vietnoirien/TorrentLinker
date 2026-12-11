@@ -797,12 +797,12 @@ def create_app(
     ranger.resume()
     replacements.on_complete = replaced
 
-    def upgrade_film(client_id: str, keys: list[str], cutoff: int, send) -> str:
+    def upgrade_film(client_id: str, keys: list[str], cutoff: int, send, **limits) -> str:
         from torrentlinker.library_replace import FinRule
         from torrentlinker.media_replace import auto_upgrade
 
         return auto_upgrade(
-            agent_service.media, replacements, client_id, keys, cutoff, FinRule(), send
+            agent_service.media, replacements, client_id, keys, cutoff, FinRule(), send, **limits
         )
 
     agent_service.feed_control.follows.upgrader = upgrade_film

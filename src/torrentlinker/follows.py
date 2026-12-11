@@ -70,9 +70,7 @@ class Follows:
         self.libraries: Callable[[], list[dict[str, Any]]] = lambda: []
         # Replaces a held film by a better release (client, film keys, cutoff) -> what it
         # replaced, "" when nothing: set by the app, which owns Replace.
-        self.upgrader: Callable[[str, list[str], int, Callable[[str, str], None]], str] | None = (
-            None
-        )
+        self.upgrader: Callable[..., str] | None = None
         self._library: dict[str, tuple[float, set[str], set[str]]] = {}
         self._genres: dict[str, str] | None = None
         with self.lock, self.db:
@@ -827,6 +825,18 @@ class Follows:
                 kept.append({**c, "fit": fit})
         return kept
 
+    def _accepts(self, row: dict[str, Any]) -> Callable[[dict[str, Any]], bool] | None:
+        """Whether a release passes the follow's rules, for the automatic upgrade."""
+        if not row["rules"]:
+            return None
+        return lambda release: bool(
+            self._allowed(
+                row,
+                [{"name": release["name"], "size": release["size"],
+                  "seeders": release.get("seeders", 0), "categories": []}],
+            )
+        )  # fmt: skip
+
     def _best(self, row: dict[str, Any], pool: list[dict[str, Any]]) -> dict[str, Any] | None:
         order = {identifier: i for i, identifier in enumerate(self._order())}
         scored = [self._scored(row, c) for c in self._allowed(row, pool)]
@@ -1113,6 +1123,7 @@ class Follows:
             replaced = self.upgrader(
                 row["client"], keys, int(row["cutoff"]),
                 lambda client, infohash: self._send_upgrade(identifier, client, infohash),
+                target=row["upgrade_to"], accept=self._accepts(row),
             )  # fmt: skip
         except Exception as error:  # noqa: BLE001 - blocked: tried again at the next tick
             reason = self.service.setup.secrets.redact(str(error))[:300]
