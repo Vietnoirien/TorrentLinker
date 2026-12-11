@@ -66,7 +66,7 @@ from torrentlinker.config import MEDIA_HORIZON_VIEWS, MEDIA_LAYOUTS, Settings
 from torrentlinker.credentials import get_secret
 from torrentlinker.domain import ContentKind, ItemState, LibraryFolder
 from torrentlinker.downloads import IndexerCategory
-from torrentlinker.ebooks import UNLOCK_COUNT, book_categories, book_roots, seeded_ebooks
+from torrentlinker.ebooks import book_categories, book_roots
 from torrentlinker.gui.batch_runner import BatchRunner
 from torrentlinker.gui.catalogue_runner import CatalogueRunner
 from torrentlinker.gui.documentation import DocumentationTab
@@ -364,10 +364,9 @@ class MainWindow(QMainWindow):
         self.zen_tab.seeding_view.updated.connect(self.library_model.set_seeding)
         self.zen_tab.seeding_view.unavailable.connect(lambda: self.library_model.set_seeding(None))
         self.zen_tab.seeding_view.updated.connect(self._update_reading_room)
-        self.zen_tab.seeding_view.unavailable.connect(self._lock_reading_room)
+        self.zen_tab.seeding_view.unavailable.connect(self._update_reading_room)
         self.reading_room: ReadingRoom | None = None
         self._reader_view: Seeding | None = None
-        self._reader_unlocked = False
         self.tabs.tabBar().hide()
         self.aggregate_clients = False
         self.setup_needed = False
@@ -651,30 +650,30 @@ class MainWindow(QMainWindow):
     def _sync_navigation(self, index: int) -> None:
         self.shell_host.refresh()
 
-    def _update_reading_room(self, view: Seeding) -> None:
-        if seeded_ebooks(view) < UNLOCK_COUNT:
-            self._lock_reading_room()
-            return
-        self._reader_unlocked = True
+    def _update_reading_room(self, view: Seeding | None = None) -> None:
         self._reader_view = view
-        self.shell_host.refresh()
         if self.reading_room is not None:
             self.reading_room.set_roots(
                 book_roots(self.settings, view), book_categories(self.settings, view)
             )
 
-    def _lock_reading_room(self) -> None:
-        self._reader_unlocked = False
-        self._reader_view = None
-        self.shell_host.refresh()
+    def _reading_audio(self, refresh, stop):
+        from torrentlinker.gui.audiobooks import audiobook_chapters
+
+        library = self.assistant_service().agent.media
+        return audiobook_chapters(library, self.settings.active_client_id, refresh, stop)
+
+    def _play_reading_audio(self, chapters: list, index: int) -> None:
+        self.media_tab.activate()
+        self.media_tab.command("play", media_ids=chapters, index=index)
         if self.reading_room is not None:
-            index = self.tabs.indexOf(self.reading_room)
-            if index >= 0:
-                if self.tabs.currentIndex() == index:
-                    self.tabs.setCurrentIndex(0)
-                self.tabs.removeTab(index)
-            self.reading_room.hide()
-            self.reading_room.stop()
+            self.reading_room.audiobooks.status.setText(
+                self.media_tab.notice.text() or self.media_tab.now_playing.text()
+            )
+
+    def _pause_reading_audio(self) -> None:
+        if (self.media_tab.current_row or {}).get("kind") == "audiobook":
+            self.media_tab.command("pause")
 
     def _open_documentation(self) -> None:
         if self.documentation_tab is None:
@@ -683,10 +682,12 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.documentation_tab)
 
     def _open_reading_room(self) -> None:
-        if not self._reader_unlocked or self._reader_view is None:
-            return
         if self.reading_room is None:
-            self.reading_room = ReadingRoom(self.settings_path.parent / "reading-progress.json")
+            self.reading_room = ReadingRoom(
+                self.settings_path.parent / "reading-progress.json", self._reading_audio
+            )
+            self.reading_room.play_audio.connect(self._play_reading_audio)
+            self.reading_room.audiobooks.pause_requested.connect(self._pause_reading_audio)
             self.reading_room.settings_requested.connect(self.open_settings)
         self.reading_room.set_roots(
             book_roots(self.settings, self._reader_view),
@@ -702,7 +703,7 @@ class MainWindow(QMainWindow):
             self.assistant_tab.focus_composer()
             return
         if self.reading_room is not None and self.tabs.currentWidget() is self.reading_room:
-            self.reading_room.filter.setFocus()
+            self.reading_room.focus_search()
             return
         if self.tabs.currentWidget() is self.search_tab:
             self.search_tab.focus_search()
@@ -2374,7 +2375,7 @@ class MainWindow(QMainWindow):
             self.zen_tab.plan_view.set_speed(
                 self.settings.download_speed, self.settings.download_speed_tested
             )
-            self._lock_reading_room()
+            self._update_reading_room()
             self.torrents_tab.reset_connection()
             self.settings.capture_client()
             self.shell_host.refresh()

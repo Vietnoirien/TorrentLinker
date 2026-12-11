@@ -2475,6 +2475,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             watched=bool(saved["watched"]) if saved else False,
             artwork_url=media_artwork.link(record["id"], record["client"], body),
         )
+        if public.get("kind") == "audiobook":
+            # Older progress rows predate the playback timestamp.
+            public["progress_updated"] = (saved["updated"] or 0.0) if saved else 0.0
         if public.get("series") and (year := body.get("series_display_year")):
             public["series"] = f"{public['series']} ({year})"
         if not check:
@@ -2578,9 +2581,18 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 "AND viewer=? AND position>0 AND NOT watched)"
             )
             args.extend((client_id, actor.account, actor.viewer))
+        order = "added DESC,id"
+        if kind == "audiobook" and view == "continue":
+            # Order the whole shelf before pagination. A fresh report can move a
+            # chapter even while the cached library rows have the same started count.
+            order = (
+                "(SELECT updated FROM media_progress WHERE client=media_items.client "
+                "AND item=media_items.id AND account=? AND viewer=?) DESC,id"
+            )
+            args.extend((actor.account, actor.viewer))
         with self.lock:
             records = self.db.execute(
-                f"SELECT * FROM media_items WHERE {' AND '.join(where)} ORDER BY added DESC,id",
+                f"SELECT * FROM media_items WHERE {' AND '.join(where)} ORDER BY {order}",
                 tuple(args),
             ).fetchall()
             error = self.db.execute(

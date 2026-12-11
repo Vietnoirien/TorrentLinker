@@ -80,8 +80,8 @@ const pages = {
   reading: [
     "Reading room",
     "Salon de lecture",
-    "Ten thousand books kept alive. Take a moment to read one.",
-    "Dix mille livres préservés. Prenez un moment pour en lire un.",
+    "",
+    "",
   ],
   documentation: [
     "Documentation",

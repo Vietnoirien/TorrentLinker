@@ -415,7 +415,7 @@ async function settingsSection(section, detail) {
 const viewTabs = {
   notifications: [], "member-assistant": [], "member-search": [], "member-queue": [], "member-torrents": [],
   torrents: [], zen: ["profile", "seeding", "plan", "catalogue", "community"], search: [],
-  feeds: [], queue: [], files: [], media: ["video", "music"], library: ["reseed", "cross", "items", "review", "folders", "activity"],
+  feeds: [], queue: [], files: [], reading: [], media: ["video", "music"], library: ["reseed", "cross", "items", "review", "folders", "activity"],
   upload: ["local", "remote", "sources"], assistant: [], jobs: [], documentation: [], requests: [],
   setup: ["connections", "clients", "general", "library", "downloads", "paths", "matching", "release_score", "indexers", "zen", "interface", "companion", "assistant", "agents", "users", "account", "notifications", "community_site"],
 };
@@ -482,6 +482,10 @@ async function navigate(view, section, detail) {
   if (view !== "media" && document.body.classList.contains("media-center-mode")) await mediaExitCenter();
   if (activeRoute !== route) return;
   if (typeof mediaCloseChat === "function" && media.chat) mediaCloseChat();
+  if (state.view === "reading" && view !== "reading") {
+    await readingRoom.leave();
+    if (activeRoute !== route) return;
+  }
   state.view = view;
   document.body.classList.toggle("media-view", view === "media");
   if (typeof mediaPageChanged === "function") mediaPageChanged(view === "media");
@@ -505,6 +509,7 @@ async function navigate(view, section, detail) {
     if (activeRoute !== route) return;
   }
   shellEnsureBand();
+  if (view === "reading") await readingRoom.load();
   if (view === "assistant") await loadAssistant();
   if (view === "media") {
     media.kind = section;
@@ -929,6 +934,7 @@ $("login-jellyfin").onclick = () => {
 $("login-owner").onclick = () => loginMode($("login-name").hidden === false);
 loginMode();
 async function logout() {
+  if (state.view === "reading") await readingRoom.leave();
   await notificationsLogout();
   document.dispatchEvent(new Event("tl-logout"));
   await api("logout", {});

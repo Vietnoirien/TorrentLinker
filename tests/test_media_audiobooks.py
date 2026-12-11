@@ -175,3 +175,47 @@ def test_medias_resumes_an_audiobook_where_it_stopped(tmp_path):
             == (item["id"])
         )
         assert rows(browser, kind="music", view="continue") == []
+
+
+def test_audiobook_resume_orders_partly_played_chapters_by_their_latest_report(tmp_path):
+    app, root = library(tmp_path)
+    for n in (1, 2):
+        tagged("cbr128.mp3", root / f"{n}.mp3", title=f"Chapter {n}", tracknumber=str(n), **BOOK)
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        chapters = rows(browser, kind="audiobook")
+        assert len(chapters) == 2 and all(r["progress_updated"] == 0 for r in chapters)
+        first, second = [r["id"] for r in chapters]
+        player = browser.post("/api/media/sessions", json={"client_id": "default"}).json()
+
+        def report(identifier, position):
+            response = browser.post(
+                "/api/media/sessions/" + player["id"],
+                json={
+                    "token": player["token"],
+                    "report": {
+                        "current_id": identifier,
+                        "queue": [identifier],
+                        "position": position,
+                        "duration": 900,
+                        "paused": True,
+                    },
+                },
+            )
+            assert response.is_success, response.text
+
+        def resume(**params):
+            return rows(browser, kind="audiobook", view="continue", **params)
+
+        report(first, 120)
+        report(second, 45)
+        recent, older = resume()
+        assert [recent["id"], older["id"]] == [second, first]
+        assert recent["progress_updated"] > older["progress_updated"] > 0
+        # Both chapters are already in the resume shelf. Another device can change
+        # the order without changing its size, even while the listing is cached.
+        report(first, 125)
+        [latest] = resume(resume_shelf="true", limit=1)
+        assert latest["id"] == first and latest["position"] == 125
+        assert latest["progress_updated"] > recent["progress_updated"]

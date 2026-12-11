@@ -750,7 +750,7 @@ class MediaTab(QWidget):
             and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
         )
         self._refresh_player_views()
-        video = playing and self.current_row.get("kind") != "music"
+        video = playing and self.current_row.get("kind") not in {"music", "audiobook"}
         if video != self.video_playing:
             self.video_playing = video
             self.video_playing_changed.emit(video)

@@ -6562,6 +6562,18 @@ La mettre à la corbeille ?</translation>
 <context>
     <name>ReadingRoom</name>
     <message>
+        <source>Books</source>
+        <translation>Livres</translation>
+    </message>
+    <message>
+        <source>Comics</source>
+        <translation>BD et comics</translation>
+    </message>
+    <message>
+        <source>Audiobooks</source>
+        <translation>Livres audio</translation>
+    </message>
+    <message>
         <location filename="../gui/ebook_reader.py" line="608"/>
         <source>Find a book…</source>
         <translation>Rechercher un livre…</translation>
@@ -12170,6 +12182,65 @@ c411 refuse un upload dont l’uploader ne partage pas : ne le publiez pas avant
     <message>
         <source>The renderer for this page stopped.</source>
         <translation>Le moteur d’affichage de cette page s’est arrêté.</translation>
+    </message>
+</context>
+<context>
+    <name>AudiobookShelf</name>
+    <message>
+        <source>Add an Audiobooks Library Folder, then refresh the library.</source>
+        <translation>Ajoutez un dossier de bibliothèque de type Livres audio, puis actualisez la bibliothèque.</translation>
+    </message>
+    <message>
+        <source>Books</source>
+        <translation>Livres</translation>
+    </message>
+    <message>
+        <source>Continue</source>
+        <translation>Reprendre</translation>
+    </message>
+    <message>
+        <source>Authors</source>
+        <translation>Auteurs</translation>
+    </message>
+    <message>
+        <source>Find an audiobook…</source>
+        <translation>Rechercher un livre audio…</translation>
+    </message>
+    <message>
+        <source>Audiobooks</source>
+        <translation>Livres audio</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Lire</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>Refresh library</source>
+        <translation>Actualiser la bibliothèque</translation>
+    </message>
+    <message>
+        <source>Loading audiobooks…</source>
+        <translation>Chargement des livres audio…</translation>
+    </message>
+    <message>
+        <source>Unknown author</source>
+        <translation>Auteur inconnu</translation>
+    </message>
+    <message>
+        <source>{0} · {1} · Chapter {2} of {3}</source>
+        <translation>{0} · {1} · Chapitre {2} sur {3}</translation>
+    </message>
+    <message>
+        <source> · Resume at {0}:{1:02d}</source>
+        <translation> · Reprendre à {0}:{1:02d}</translation>
+    </message>
+    <message>
+        <source>No audiobooks found.</source>
+        <translation>Aucun livre audio trouvé.</translation>
     </message>
 </context>
 </TS>

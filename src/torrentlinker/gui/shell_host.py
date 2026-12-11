@@ -35,7 +35,7 @@ class ShellHost:
             "page": self.page(),
             "pages": [
                 *WORKSPACES,
-                *(["reading"] if owner._reader_unlocked else []),
+                "reading",
                 "documentation",
                 "setup",
             ],
@@ -68,7 +68,7 @@ class ShellHost:
                 owner.tabs.setCurrentIndex(WORKSPACES.index(page))
             elif page == "documentation":
                 owner._open_documentation()
-            elif page == "reading" and owner._reader_unlocked:
+            elif page == "reading":
                 owner._open_reading_room()
             elif page == "setup":
                 owner.open_settings()

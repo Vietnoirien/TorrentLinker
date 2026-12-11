@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStackedWidget,
+    QTabBar,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -38,6 +39,7 @@ from torrentlinker.ebooks import (
     discover_books,
     member_path,
 )
+from torrentlinker.gui.audiobooks import AudiobookShelf
 from torrentlinker.gui.book_pages import BookPages
 from torrentlinker.gui.controls import set_role
 from torrentlinker.gui.tasks import run_in_background
@@ -593,8 +595,9 @@ class BookReader(QWidget):
 
 class ReadingRoom(QWidget):
     settings_requested = Signal()
+    play_audio = Signal(list, int)
 
-    def __init__(self, progress_path: Path) -> None:
+    def __init__(self, progress_path: Path, load_audio=None) -> None:
         super().__init__()
         self.roots: tuple[Path, ...] = ()
         self.categories: dict[Path, tuple[str, ...]] = {}
@@ -604,6 +607,7 @@ class ReadingRoom(QWidget):
         self._cancel = threading.Event()
         self._generation = 0
         self._scanned = False
+        self._unavailable = 0
         self.filter = QLineEdit()
         self.filter.setPlaceholderText(self.tr("Find a book…"))
         self.filter.setClearButtonEnabled(True)
@@ -646,7 +650,35 @@ class ReadingRoom(QWidget):
         self.splitter.setSizes([260, 900])
         overall = QVBoxLayout(self)
         overall.setContentsMargins(0, 0, 0, 0)
-        overall.addWidget(self.splitter)
+        self.shelves = QTabBar()
+        self.shelves.setExpanding(False)
+        for label in (self.tr("Books"), self.tr("Comics"), self.tr("Audiobooks")):
+            self.shelves.addTab(label)
+        self.audiobooks = AudiobookShelf(load_audio or (lambda _refresh, _stop: ()))
+        self.audiobooks.play_requested.connect(self.play_audio)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.splitter)
+        self.pages.addWidget(self.audiobooks)
+        overall.addWidget(self.shelves)
+        overall.addWidget(self.pages)
+        self.shelves.currentChanged.connect(self._select_shelf)
+
+    def _select_shelf(self, index: int) -> None:
+        self.pages.setCurrentIndex(int(index == 2))
+        if index == 2:
+            self.audiobooks.reload()
+        else:
+            path = self.reader.path
+            if path and (path.suffix.casefold() in {".cbz", ".cbr"}) != (index == 1):
+                self.reader.clear()
+                self.bookshelf.show()
+            self._filter(self.filter.text())
+            if not self._scanned and self.refresh.isEnabled():
+                self.scan()
+
+    def focus_search(self) -> None:
+        field = self.audiobooks.filter if self.shelves.currentIndex() == 2 else self.filter
+        field.setFocus()
 
     def set_roots(
         self, roots: tuple[Path, ...], categories: dict[Path, tuple[str, ...]] | None = None
@@ -664,7 +696,9 @@ class ReadingRoom(QWidget):
                 self.scan()
 
     def activate(self) -> None:
-        if not self._scanned:
+        if self.shelves.currentIndex() == 2:
+            self.audiobooks.reload()
+        elif not self._scanned:
             self.scan()
 
     def scan(self) -> None:
@@ -716,14 +750,8 @@ class ReadingRoom(QWidget):
                 branch.setToolTip(0, " / ".join(key))
             self.library.sortItems(0, Qt.SortOrder.AscendingOrder)
             self.library.setUpdatesEnabled(True)
+            self._unavailable = result.unavailable
             self._filter(self.filter.text())
-            status = self.tr("{0} books").format(len(result.books))
-            if not result.books or result.unavailable:
-                status += "\n" + self.tr(
-                    "Books must be accessible on this computer. "
-                    "Check Library Folders and Client Paths in Settings."
-                )
-            self.status.setText(status)
 
         def failed(_error: Exception) -> None:
             if generation == self._generation:
@@ -739,13 +767,18 @@ class ReadingRoom(QWidget):
                 key for key, item in self.branches.items() if item.isExpanded()
             }
         counts: dict[tuple[str, ...], int] = {}
+        visible_books = 0
         for item in self.book_items:
             parent = item.parent()
             assert parent is not None
             key = parent.data(0, Qt.ItemDataRole.UserRole + 1)
-            visible = query in (item.text(0) + " " + " / ".join(key)).casefold()
+            path = item.data(0, Qt.ItemDataRole.UserRole)
+            comic = path.suffix.casefold() in {".cbz", ".cbr"}
+            on_shelf = comic == (self.shelves.currentIndex() == 1)
+            visible = on_shelf and query in (item.text(0) + " " + " / ".join(key)).casefold()
             item.setHidden(not visible)
             if visible:
+                visible_books += 1
                 for depth in range(1, len(key) + 1):
                     counts[key[:depth]] = counts.get(key[:depth], 0) + 1
         for key, item in self.branches.items():
@@ -758,6 +791,14 @@ class ReadingRoom(QWidget):
                 item.setExpanded(key in self._expanded_before_search)
         if not query:
             self._expanded_before_search = None
+        if self._scanned:
+            status = self.tr("{0} books").format(visible_books)
+            if (not self.book_items or self._unavailable) and not query:
+                status += "\n" + self.tr(
+                    "Books must be accessible on this computer. "
+                    "Check Library Folders and Client Paths in Settings."
+                )
+            self.status.setText(status)
 
     def _open(self, item: QTreeWidgetItem, column: int = 0) -> None:
         path = item.data(0, Qt.ItemDataRole.UserRole)
@@ -765,6 +806,7 @@ class ReadingRoom(QWidget):
             self.reader.open_book(path)
 
     def stop(self) -> None:
+        self.audiobooks.stop()
         self._generation += 1
         self._cancel.set()
         self.reader.clear()

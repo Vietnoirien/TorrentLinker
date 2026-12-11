@@ -1,4 +1,4 @@
-"""Local, read-only books and the seeding threshold for the hidden reading room."""
+"""Local book discovery and read-only EPUB, PDF and comic support."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
@@ -22,7 +23,6 @@ from torrentlinker.domain import ContentKind
 from torrentlinker.downloads import IndexerCategory
 from torrentlinker.seeding import Seeding
 
-UNLOCK_COUNT = 10_000
 BOOK_SUFFIXES = {".epub", ".pdf", ".cbz", ".cbr"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 MAX_MEMBER = 32 * 1024 * 1024
@@ -43,21 +43,12 @@ def ebook_category(category: int | None, categories: Mapping[int, IndexerCategor
     return False
 
 
-def seeded_ebooks(view: Seeding) -> int:
-    return len(
-        {
-            row.torrent.hash.lower()
-            for row in view.rows
-            if row.torrent.is_seeding and ebook_category(row.category, view.categories)
-        }
-    )
-
-
-def book_roots(settings: Settings, view: Seeding) -> tuple[Path, ...]:
+def book_roots(settings: Settings, view: Seeding | None = None) -> tuple[Path, ...]:
     roots = {folder.path for folder in settings.library_folders if folder.kind == ContentKind.EBOOK}
-    for row in view.rows:
-        if ebook_category(row.category, view.categories):
-            roots.add(row.torrent.save_path)
+    if view is not None:
+        for row in view.rows:
+            if ebook_category(row.category, view.categories):
+                roots.add(row.torrent.save_path)
     for category in {7000, *settings.download_folders.by_category}:
         if ebook_category(category, settings.indexer_categories):
             folder = settings.download_folders.resolve(category, settings.indexer_categories)
@@ -66,9 +57,9 @@ def book_roots(settings: Settings, view: Seeding) -> tuple[Path, ...]:
     return tuple(sorted(roots))
 
 
-def book_categories(settings: Settings, view: Seeding) -> dict[Path, tuple[str, ...]]:
+def book_categories(settings: Settings, view: Seeding | None = None) -> dict[Path, tuple[str, ...]]:
     """Associate local paths with known categories, never infer a category from a format."""
-    categories = {**settings.indexer_categories, **view.categories}
+    categories = {**settings.indexer_categories, **(view.categories if view else {})}
     paths: dict[Path, tuple[str, ...]] = {}
 
     def labels(category: int) -> tuple[str, ...]:
@@ -100,6 +91,8 @@ def book_categories(settings: Settings, view: Seeding) -> dict[Path, tuple[str, 
     for category, folder in settings.download_folders.by_category.items():
         if folder.strip() and ebook_category(category, categories):
             add(Path(folder), category)
+    if view is None:
+        return paths
     for row in view.rows:
         if row.category is None or not ebook_category(row.category, categories):
             continue
@@ -133,6 +126,8 @@ def discover_books(
     roots: Iterable[Path],
     stop: Callable[[], bool] = lambda: False,
     categories: Mapping[Path, tuple[str, ...]] | None = None,
+    *,
+    skip_symlinks: bool = False,
 ) -> BookLibrary:
     """Scan once per directory; do not follow directory symlinks or open book contents."""
     hints = {path.resolve(): names for path, names in (categories or {}).items()}
@@ -147,13 +142,16 @@ def discover_books(
     for root in sorted(set(roots), key=lambda p: len(p.parts)):
         if stop():
             break
-        if not root.is_dir():
+        if not root.is_dir() or (skip_symlinks and root.resolve() != root.absolute()):
             unavailable += 1
             continue
         for directory, dirs, files in os.walk(root, followlinks=False, onerror=failed):
             if stop():
                 return BookLibrary([], unavailable)
             path = Path(directory).resolve()
+            if skip_symlinks and path != Path(directory).absolute():
+                dirs[:] = []
+                continue
             if path in visited:
                 dirs[:] = []
                 continue
@@ -162,7 +160,9 @@ def discover_books(
             for name in files:
                 file = path / name
                 if file.suffix.lower() in BOOK_SUFFIXES:
-                    resolved = file.resolve()
+                    if skip_symlinks and (file.is_symlink() or not file.is_file()):
+                        continue
+                    resolved = file if skip_symlinks else file.resolve()
                     category: tuple[str, ...] = ()
                     for parent in (resolved, *resolved.parents):
                         if parent in hints:
@@ -193,9 +193,10 @@ def member_path(base: str, href: str) -> str:
 
 
 class ZipBook:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, source: BinaryIO | None = None) -> None:
         self.path = path
-        with zipfile.ZipFile(path) as archive:
+        self.source = path if source is None else source
+        with zipfile.ZipFile(self.source) as archive:
             entries = archive.infolist()
             if len(entries) > MAX_ENTRIES:
                 raise BookError("Too many book resources")
@@ -206,7 +207,7 @@ class ZipBook:
     def read(self, name: str) -> bytes:
         if name not in self.members or self.members[name] > MAX_MEMBER:
             raise BookError("Missing or oversized book resource")
-        with zipfile.ZipFile(self.path) as archive, archive.open(name) as source:
+        with zipfile.ZipFile(self.source) as archive, archive.open(name) as source:
             result = source.read(MAX_MEMBER + 1)
         if len(result) > MAX_MEMBER:
             raise BookError("Oversized book resource")
@@ -226,8 +227,8 @@ class Chapter:
 
 
 class EpubBook(ZipBook):
-    def __init__(self, path: Path) -> None:
-        super().__init__(path)
+    def __init__(self, path: Path, source: BinaryIO | None = None) -> None:
+        super().__init__(path, source)
         container = self.xml("META-INF/container.xml")
         rootfile = container.find(".//{*}rootfile")
         if rootfile is None:
@@ -281,9 +282,9 @@ def natural_key(name: str) -> list[tuple[int, str | int]]:
 
 
 class ComicBook:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, source: BinaryIO | None = None) -> None:
         self.path = path
-        self.zip = ZipBook(path) if zipfile.is_zipfile(path) else None
+        self.zip = ZipBook(path, source) if zipfile.is_zipfile(source or path) else None
         self.tool: str | None = None
         if self.zip is not None:
             self.members = self.zip.members

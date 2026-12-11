@@ -1,4 +1,3 @@
-from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -16,7 +15,6 @@ from torrentlinker.ebooks import (
     discover_books,
     ebook_category,
     member_path,
-    seeded_ebooks,
 )
 from torrentlinker.seeding import Seeding, SeedingRow
 from torrentlinker.zen import ZenProfile, estimate
@@ -63,23 +61,6 @@ def make_epub(path: Path, *, chapters: int = 2) -> Path:
                 + "</body></html>",
             )
     return path
-
-
-def test_unlock_counts_unique_seeding_ebooks_only():
-    view = ebook_view(9999)
-    assert seeded_ebooks(view) == 9999
-    view.rows.append(view.rows[0])
-    assert seeded_ebooks(view) == 9999
-    torrent = Torrent("f" * 40, "Last book", Path("/books"), state="uploading")
-    view.rows.append(SeedingRow(torrent, 1, 7020))
-    assert seeded_ebooks(view) == 10000
-    for state, progress, category in [
-        ("pausedUP", 1, 7020),
-        ("downloading", 0.5, 7020),
-        ("stalledUP", 1, 2030),
-    ]:
-        view.rows[-1] = SeedingRow(replace(torrent, state=state, progress=progress), 1, category)
-        assert seeded_ebooks(view) == 9999
 
 
 def test_category_uses_ancestors_and_avoids_cycles():
