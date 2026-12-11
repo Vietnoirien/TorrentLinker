@@ -123,6 +123,9 @@ logger = logging.getLogger(__name__)
 class ImportRequest(BaseModel):
     # The Owner's one optional confirmation: disable the Source's download clients now.
     confirm_disable_clients: bool = False
+    # Readarr only (#270): its root folders by hand, or its config folder, when it no longer runs.
+    roots: list[str] = Field(default_factory=list, max_length=50)
+    config: str = Field(default="", max_length=4096)
 
 
 class ClientSelection(BaseModel):
@@ -1501,7 +1504,12 @@ def create_app(
     @app.post("/api/arr/{source}/import")
     def import_arr(source: ArrApp, body: ImportRequest | None = None) -> dict:
         confirm = body.confirm_disable_clients if body else False
-        return arr_import.run(source, confirm_disable_clients=confirm)
+        return arr_import.run(
+            source,
+            confirm_disable_clients=confirm,
+            roots=body.roots if body else None,
+            config=body.config if body else "",
+        )
 
     @app.get("/api/arr/{source}/import")
     def import_arr_status(source: ArrApp) -> dict:

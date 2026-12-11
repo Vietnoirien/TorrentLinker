@@ -237,6 +237,14 @@ def series_identities(setup, titles):
 
 def preview(setup, source, app):
     status = source.status(app)
+    if app == "readarr":  # its import reads root folders, authors and books itself (#270)
+        return {
+            "source": status,
+            "roots": [{"source": r["path"], "local": None, "proof": None}
+                      for r in rows(source, "rootfolder")],
+            "counts": {b: 0 for b in BUCKETS}, "records": {b: [] for b in BUCKETS},
+            "profiles": [], "metadata_profiles": [], "adoption": [],
+        }  # fmt: skip
     series = app == "sonarr"
     music = app == "lidarr"
     kind = "series" if series else "artist" if music else "movie"

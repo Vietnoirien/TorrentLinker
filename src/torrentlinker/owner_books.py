@@ -243,11 +243,11 @@ class OwnerBooks:
             raise ValueError("Give an Open Library author id (OL…A), or the author's name.")
         if not (isbn or work or key or name):
             raise ValueError("Give an ISBN, an Open Library work, or an author.")
-        if existing := self.by_ref(isbn=isbn, work=work, author=key or name):
+        book = bool(isbn or work)
+        if existing := self.by_ref(isbn=isbn, work=work, author="" if book else key or name):
             return existing
         client = str(body.get("client_id") or self.f.service.setup.settings.default_client_id)
         self.f.service.setup.settings.profile(client)
-        book = bool(isbn or work)
         title = year = ""
         if book:
             known = self._ask("book", isbn) if isbn else self._ask("work", work)

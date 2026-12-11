@@ -61,6 +61,11 @@ class ArrImport:
         self.range_one = range_one  # Auto's single-torrent ranging, for adopted downloads
         self.connections = ArrConnections(setup)
         self.make_source = make_source or self.connections.source
+        from torrentlinker.arr_readarr import ReadarrImport
+
+        self.readarr = ReadarrImport(
+            setup, follows, lambda app: self.make_source(app), clock=lambda: self.clock()
+        )  # Readarr's import is a small one of its own (#270)
         self.dir = self.connections.path.parent / "arr-import"
         self.taken_path = self.connections.path.parent / "arr-takeover.json"
         self.db, self.lock = follows.db, follows.lock
@@ -127,6 +132,8 @@ class ArrImport:
             return None
 
     def status(self, app: App, run_id: str = "") -> dict[str, Any]:
+        if app == "readarr":
+            return self.readarr.status()
         found = self._journals(app)
         if run_id:
             found = [j for j in found if j["run_id"] == run_id]
@@ -162,8 +169,17 @@ class ArrImport:
             "rollback": journal.get("rollback"),
         }
 
-    def run(self, app: App, *, confirm_disable_clients: bool = False) -> dict[str, Any]:
+    def run(
+        self,
+        app: App,
+        *,
+        confirm_disable_clients: bool = False,
+        roots: list[str] | None = None,
+        config: str = "",
+    ) -> dict[str, Any]:
         """One click. Resumes an unfinished run of this Source, else starts a new one."""
+        if app == "readarr":
+            return self.readarr.run(roots=roots, config=config)
         if not self._running.acquire(blocking=False):
             raise ValueError("An import is already running.")
         try:
@@ -1033,6 +1049,10 @@ class ArrImport:
         only the records unchanged since. The switches it ticked are unticked when unchanged
         since, in both cases; the others are kept and listed. Files stay where Tâches put
         them, and nothing is written to the Source: this never opens a connection to it."""
+        if app == "readarr":
+            raise ValueError(
+                "A Readarr import has no run to undo: remove its follows and Library Folders."
+            )
         if not self._running.acquire(blocking=False):
             raise ValueError("An import is running.")
         try:

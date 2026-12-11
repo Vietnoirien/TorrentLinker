@@ -1,4 +1,4 @@
-"""Owner-configured Sonarr, Radarr and Lidarr sources for read-only migration."""
+"""Owner-configured Sonarr, Radarr, Lidarr and Readarr sources for read-only migration."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ from pydantic import BaseModel, Field, SecretStr
 from torrentlinker import net
 from torrentlinker.web.security import atomic_private
 
-App = Literal["sonarr", "radarr", "lidarr"]
-SUPPORTED = {"sonarr": (4, 5), "radarr": (5, 6, 7), "lidarr": (1, 2, 3)}
-API = {"lidarr": "v1"}  # Sonarr and Radarr answer under /api/v3, Lidarr under /api/v1
+App = Literal["sonarr", "radarr", "lidarr", "readarr"]
+SUPPORTED = {"sonarr": (4, 5), "radarr": (5, 6, 7), "lidarr": (1, 2, 3), "readarr": (0, 1)}
+API = {"lidarr": "v1", "readarr": "v1"}  # Sonarr and Radarr: /api/v3, Lidarr, Readarr: /api/v1
 RESOURCES = frozenset(
     "system/status rootfolder remotepathmapping downloadclient series movie episode episodefile "
     "moviefile qualityprofile customformat qualitydefinition tag importlistexclusion exclusions "
     "importlist history queue blocklist config/mediamanagement config/naming indexer "
-    "artist album trackfile metadataprofile".split()
+    "artist album trackfile metadataprofile author book bookfile".split()
 )
 
 
@@ -73,6 +73,8 @@ class ArrSource:
             "episode": {"seriesId"},
             "trackfile": {"artistId"},
             "album": {"artistId"},
+            "book": {"authorId"},
+            "bookfile": {"authorId"},
         }
         if any(
             name not in allowed.get(resource, ()) or type(value) is not int or value < 1
