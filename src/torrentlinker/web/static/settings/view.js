@@ -347,11 +347,12 @@ const connectionTabs = () => [
   ...(environment.mode === "web"
     ? [["subtitles", say("Subtitles", "Sous-titres")], ["mediaservers", say("Media servers", "Serveurs multimédia")]]
     : []),
+  ["metadata", say("Metadata", "Métadonnées")],
 ];
 let connectionTab = "c411";
 // An older link or saved location to Clients, Indexers or Companion lands on that tab.
 const connectionTabOf = (value) =>
-  ["clients", "indexers", "companion", "usenet", "subtitles", "mediaservers"].includes(value) ? value : null;
+  ["clients", "indexers", "companion", "usenet", "subtitles", "mediaservers", "metadata"].includes(value) ? value : null;
 const hasSecret = (data, key, saved) => Boolean(data[key]) || (saved && data[key] !== "");
 // The tabs stay on one row that scrolls sideways; the selected tab is brought into view, and the
 // arrow keys, Home and End move between tabs (Enter or Space opens the focused one).
@@ -419,6 +420,11 @@ function connections(form) {
     const root = element("div");
     form.append(root);
     queueMicrotask(() => guard(() => settingsIndexers(root)));
+    return;
+  }
+  if (connectionTab === "metadata") {
+    metadataKeys(form, draft("connections"), snapshot.connections.secrets);
+    saveBar(form, "connections");
     return;
   }
   if (connectionTab === "companion") {

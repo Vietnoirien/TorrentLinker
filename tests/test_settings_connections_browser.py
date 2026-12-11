@@ -322,13 +322,12 @@ def test_the_connection_tabs_stay_on_one_row_that_scrolls_and_follows_the_keyboa
         bar = panel.locator(".conn-tabs")
         expect(bar).to_be_visible(timeout=5000)
         tabs = panel.locator(".conn-tabs [role=tab]")
-        assert tabs.count() >= 7
         tops = {round(tabs.nth(i).bounding_box()["y"]) for i in range(tabs.count())}
         assert len(tops) == 1, "the tabs wrapped onto several rows"
         assert bar.evaluate("e => getComputedStyle(e).overflowX") == "auto"
         assert bar.evaluate("e => getComputedStyle(e).flexWrap") == "nowrap"
-        if width == 640:
-            assert bar.evaluate("e => e.scrollWidth > e.clientWidth")
+        assert tabs.count() == 10
+        assert bar.evaluate("e => e.scrollWidth > e.clientWidth"), "ten tabs scroll sideways"
         shot(page, f"7-onglets-{width}")
 
         # The last tab is reached by the keyboard, and the selected tab is brought into view.
@@ -444,4 +443,42 @@ def test_the_media_servers_tab_tests_connects_and_disconnects_jellyfin_and_plex(
         expect(block.get_by_text("Hors ligne")).to_be_visible(timeout=5000)
         assert api.get("/api/media-servers").json() == {}
         assert jellyfin.writes == [] and plex.writes == []  # a media server is only ever read
+        assert not errors
+
+
+@pytest.mark.parametrize("adult", [False, True])
+def test_the_metadata_tab_offers_stashdb_and_tpdb_keys_only_with_adult_content(served, adult):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, base, api = served
+    service = app.state.agent_service
+    service.setup.settings.adult_content = adult
+    with sync_playwright() as pw:
+        page, panel, errors = open_settings(pw, base)
+        connection_tab(panel, "Métadonnées")
+        comic = panel.get_by_label("Clé API ComicVine", exact=True)
+        expect(comic).to_be_visible(timeout=5000)
+        stash = panel.get_by_label("Clé API StashDB", exact=True)
+        tpdb = panel.get_by_label("Clé API TPDB", exact=True)
+        if adult:
+            expect(stash).to_be_visible()
+            expect(tpdb).to_be_visible()
+            shot(page, "11-metadonnees")
+        else:
+            expect(stash).to_have_count(0)
+            expect(tpdb).to_have_count(0)
+            assert "StashDB" not in panel.locator("body").inner_text()
+            shot(page, "11b-metadonnees-sans-adulte")
+        comic.fill("comicvine-key-1234567890")
+        if adult:
+            stash.fill("stashdb-key-1234567890")
+            tpdb.fill("tpdb-key-1234567890")
+        panel.get_by_role("button", name="Enregistrer", exact=True).click()
+        expect(panel.locator("#settings-status")).to_contain_text("enregistr", timeout=5000)
+        secrets = service.setup.secrets
+        assert secrets.get("comicvine-api-key") == "comicvine-key-1234567890"
+        assert secrets.get("stashdb-api-key") == ("stashdb-key-1234567890" if adult else "")
+        assert secrets.get("tpdb-api-key") == ("tpdb-key-1234567890" if adult else "")
+        saved = api.get("/api/settings").json()["connections"]["secrets"]
+        assert saved["comicvine_api_key"] is True and "comicvine-key" not in str(saved)
         assert not errors
