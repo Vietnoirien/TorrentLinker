@@ -41,10 +41,15 @@ def _downloads(world: World, *, archive: bytes | None = None) -> tuple[Path, Tor
     return downloads, torrent
 
 
-def _complete(world: World, on: bool, torrent: Torrent) -> tuple[list, list[str]]:
+def _complete(
+    world: World, on: bool, torrent: Torrent, background: bool = False
+) -> tuple[list, list[str]]:
     queued: list = []
     tidy = AutoTidy(
-        world.data, lambda label, actor, rows: queued.append(rows), unpack_on_completion=lambda: on
+        world.data,
+        lambda label, actor, rows: queued.append(rows),
+        unpack_on_completion=lambda: on,
+        background=background,
     )
     roots = world.board.auto_roots()
     tidy.tick("c", [torrent], roots)
@@ -92,7 +97,7 @@ def test_nothing_is_overwritten_and_a_failed_unpack_leaves_the_archive_untouched
     assert states == ["failed"] and queued == []
     assert (existing / "keep.txt").read_bytes() == b"mine" and len(list(existing.iterdir())) == 1
     detail = _results(world)[0]["detail"]
-    assert "already exists" in detail and "archive is untouched" in detail
+    assert "existe déjà" in detail and "l'archive est intacte" in detail
 
 
 def test_a_corrupt_archive_says_why_and_nothing_is_left_behind(world):
@@ -105,7 +110,7 @@ def test_a_corrupt_archive_says_why_and_nothing_is_left_behind(world):
         f"{RELEASE}.nfo",
         f"{RELEASE}.zip",
     ]
-    assert "Not unpacked" in _results(world)[0]["detail"]
+    assert "Non dépaqueté" in _results(world)[0]["detail"]
 
 
 def test_a_rar_without_its_tools_says_why(world, monkeypatch):
@@ -119,7 +124,7 @@ def test_a_rar_without_its_tools_says_why(world, monkeypatch):
     queued, states = _complete(world, True, torrent)
 
     assert states == ["failed"] and queued == []
-    assert "7-Zip" in _results(world)[0]["detail"]
+    assert "7-Zip est nécessaire" in _results(world)[0]["detail"]
 
 
 def test_only_the_first_rar_volume_is_the_archive():
@@ -129,6 +134,40 @@ def test_only_the_first_rar_volume_is_the_archive():
     assert AutoTidy._archive(two) is None  # which one is not for the app to guess
 
 
-def _results(world: World) -> list[dict]:
-    tidy = AutoTidy(world.data, lambda *a: None)
+def _results(world: World, tidy: AutoTidy | None = None) -> list[dict]:
+    tidy = tidy or AutoTidy(world.data, lambda *a: None)
     return tidy.results()
+
+
+def test_the_loop_returns_at_once_while_an_unpack_runs_then_the_copy_is_ranged(world, monkeypatch):
+    import threading
+
+    gate, started = threading.Event(), threading.Event()
+    from torrentlinker import auto_tidy
+
+    real = auto_tidy.unpack
+
+    def slow(target):
+        started.set()
+        gate.wait(10)
+        return real(target)
+
+    monkeypatch.setattr(auto_tidy, "unpack", slow)
+    downloads, torrent = _downloads(world)
+    queued: list = []
+    tidy = AutoTidy(
+        world.data,
+        lambda label, actor, rows: queued.append(rows),
+        unpack_on_completion=lambda: True,
+    )
+    roots = world.board.auto_roots()
+    tidy.tick("c", [torrent], roots)
+    done = replace(torrent, progress=1.0, state="uploading")
+    assert tidy.tick("c", [done], roots) == ["unpacking"]  # the loop is not held
+    assert started.wait(5) and queued == []
+    assert tidy.tick("c", [done], roots) == ["unpacking"]  # not queued a second time
+    gate.set()
+    tidy.wait()
+    assert len(queued) == 1 and queued[0][0]["top"].endswith(RELEASE + "/" + RELEASE)
+    assert _results(world, tidy)[0]["state"] == "queued"
+    tidy.close()

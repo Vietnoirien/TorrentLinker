@@ -9,6 +9,8 @@ completion watcher, including unfinished naming in destination libraries.
 
 from __future__ import annotations
 
+import logging
+import queue
 import sqlite3
 import threading
 import time
@@ -25,6 +27,7 @@ from torrentlinker.media import VIDEO
 from torrentlinker.storage_moves import refusal
 
 ACTOR = "Rangement automatique"
+logger = logging.getLogger(__name__)
 
 
 class AutoTidy:
@@ -36,6 +39,7 @@ class AutoTidy:
         owner_of: Callable[[Path], str | None] = lambda path: None,
         kept_library: Callable[[str, dict], str] | None = None,
         unpack_on_completion: Callable[[], bool] = lambda: False,
+        background: bool = True,
     ):
         """`enqueue(label, actor, rows)` queues a batch of {top, prov, kind, title}."""
         self.enqueue = enqueue
@@ -44,6 +48,12 @@ class AutoTidy:
         # `kept_library(infohash, media)`: the library a followed title keeps, or "" (#247).
         self.kept_library = kept_library
         self.unpack_on_completion = unpack_on_completion  # the switch (#261, ADR-0007)
+        # An unpack can take minutes: one worker does them one at a time, off the completion
+        # loop (`background=False` runs it inline, for tests that read the result at once).
+        self.background = background
+        self._jobs: queue.Queue[tuple[str, Any, Path] | None] = queue.Queue()
+        self._pending: set[tuple[str, str]] = set()
+        self._worker: threading.Thread | None = None
         self._lock = threading.RLock()
         self._db = sqlite3.connect(directory / "auto-tidy.sqlite", check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -58,8 +68,15 @@ class AutoTidy:
             )
 
     def close(self) -> None:
+        if self._worker is not None:
+            self._jobs.put(None)
+            self._worker.join(timeout=5)
         with self._lock:
             self._db.close()
+
+    def wait(self) -> None:
+        """Return once every queued unpack has ended."""
+        self._jobs.join()
 
     def results(self) -> list[dict[str, Any]]:
         rows = self._db.execute("SELECT * FROM tidied ORDER BY at DESC LIMIT 50").fetchall()
@@ -197,30 +214,72 @@ class AutoTidy:
         return Path(found[0]) if len(found) == 1 else None
 
     def _unpack(self, client_id: str, torrent, root: Path) -> str | None:
-        """Unpack the release's archive into a new folder next to it and range that copy; the
-        torrent keeps seeding the archive. None when the torrent holds no single archive."""
-        name = self._archive(torrent)
-        if name is None:
+        """Hand the release's archive to the unpack worker; None when the torrent holds no
+        single archive. "unpacking" until the worker ends, which records the outcome."""
+        if self._archive(torrent) is None:
             return None
-        save = Path(torrent.save_path)
-        path = save / name
+        key = (client_id, torrent.hash.lower())
+        with self._lock:
+            if key in self._pending:
+                return "unpacking"
+            self._pending.add(key)
+        if not self.background:
+            self._unpack_now(client_id, torrent, root)
+            return self._state(client_id, torrent)
+        with self._lock:
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._work, daemon=True, name="unpack")
+                self._worker.start()
+        self._jobs.put((client_id, torrent, root))
+        return "unpacking"
+
+    def _work(self) -> None:
+        while (job := self._jobs.get()) is not None:
+            try:
+                self._unpack_now(*job)
+            except Exception:  # noqa: BLE001 - the next archive still goes ahead
+                logger.warning("An unpack could not run.", exc_info=True)
+            finally:
+                self._jobs.task_done()
+        self._jobs.task_done()
+
+    def _state(self, client_id: str, torrent) -> str:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT state FROM tidied WHERE client=? AND hash=?",
+                (client_id, torrent.hash.lower()),
+            ).fetchone()
+        return row["state"] if row else ""
+
+    def _unpack_now(self, client_id: str, torrent, root: Path) -> None:
+        """Unpack the archive into a new folder next to it and range that copy; the torrent
+        keeps seeding the archive. Nothing is overwritten."""
+        key = (client_id, torrent.hash.lower())
         try:
-            target = unpacked(LocalItem(path, {name.name: path.stat().st_size}))
-            if target is None:
-                raise ArchiveError(
-                    "The archive cannot be read: rar and 7z need 7-Zip (or unrar for rar)."
-                )
-            unpack(target)  # never overwrites; a failure removes only the folder it made
-        except (OSError, ArchiveError) as error:
-            detail = f"Not unpacked, the archive is untouched: {error}"
-            return self._record(client_id, torrent, "failed", detail)
-        return self._range_unpacked(client_id, torrent, root, target)
+            name = self._archive(torrent)
+            assert name is not None
+            path = Path(torrent.save_path) / name
+            try:
+                target = unpacked(LocalItem(path, {name.name: path.stat().st_size}))
+                if target is None:
+                    raise ArchiveError("no tool to read this archive: install 7-Zip")
+                unpack(target)  # never overwrites; a failure removes only the folder it made
+            except (OSError, ArchiveError) as error:
+                detail = f"Non dépaqueté, l'archive est intacte : {_reason(error)}"
+                self._record(client_id, torrent, "failed", detail)
+                return
+            self._range_unpacked(client_id, torrent, root, target)
+        finally:
+            with self._lock:
+                self._pending.discard(key)
 
     def _range_unpacked(self, client_id: str, torrent, root: Path, target: Unpacked) -> str:
         folder = target.item.path
         videos = sorted(n for n in target.item.files if Path(n).suffix.lower() in VIDEO)
         if not videos:
-            return self._record(client_id, torrent, "skipped", "No video in the unpacked archive.")
+            return self._record(
+                client_id, torrent, "skipped", "Aucune vidéo dans l'archive dépaquetée."
+            )
         kind = "series" if guessit(videos[0]).get("type") == "episode" else "film"
         row: dict[str, Any] = {"top": str(folder), "prov": str(root), "kind": kind}
         if keep := self._kept(client_id, torrent.hash.lower()):
@@ -229,7 +288,7 @@ class AutoTidy:
             self.enqueue(f"Ranger {folder.name}", ACTOR, [row])
         except Exception as error:  # noqa: BLE001 - recorded, and never tried again
             return self._record(client_id, torrent, "failed", str(error))
-        return self._record(client_id, torrent, "queued", f"Unpacked to {folder}")
+        return self._record(client_id, torrent, "queued", f"Dépaqueté dans {folder}")
 
     def _record(self, client_id: str, torrent, state: str, detail: str) -> str:
         with self._lock, self._db:
@@ -245,3 +304,26 @@ def _later_volume(name: str) -> bool:
     stem = name.removesuffix(".rar")
     _, _, number = stem.rpartition(".part")
     return number.isdigit() and int(number) > 1
+
+
+_REASONS = (
+    ("already exists", "le dossier {0} existe déjà"),
+    ("no tool", "7-Zip est nécessaire (ou unrar pour un rar)"),
+    ("links inside archives", "les liens dans une archive ne sont pas pris en charge"),
+    ("unsafe path", "chemin dangereux dans l'archive : {0}"),
+    ("was not unpacked whole", "{0} n'a pas été dépaqueté en entier"),
+)
+
+
+def _reason(error: Exception) -> str:
+    """Why an unpack failed, in French where the Owner reads it; a tool's own words stay."""
+    text = str(error)
+    if isinstance(error, FileNotFoundError):
+        return "l'archive est introuvable"
+    for needle, french in _REASONS:
+        if needle in text:
+            detail = text.split(" already exists")[0].split(": ", 1)[-1]
+            if needle == "was not unpacked whole":
+                detail = text.removesuffix(" was not unpacked whole")
+            return french.format(detail)
+    return text or type(error).__name__
