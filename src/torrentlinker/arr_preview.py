@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import httpx
 
 from torrentlinker import net
+from torrentlinker.arr_profiles import translate
 from torrentlinker.paths import PathMapper
 from torrentlinker.ranger import same_media
 from torrentlinker.tmdb import Tmdb
@@ -195,6 +196,7 @@ def preview(setup, source, app):
     inventory = {
         key: rows(source, key) for key in ("downloadclient", "qualityprofile", exclusion_kind)
     }
+    translated = translate(inventory["qualityprofile"], rows(source, "customformat"))
     queue = pages(source, "queue")
     history = pages(source, "history")
     events = defaultdict(list)
@@ -375,4 +377,5 @@ def preview(setup, source, app):
         "roots": summary,
         "counts": {k: len(v) for k, v in records.items()},
         "records": records,
+        "profiles": translated,
     }

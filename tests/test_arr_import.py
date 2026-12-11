@@ -66,6 +66,7 @@ class Radarr:
             "queue": [],
             "downloadclient": self.clients,
             "qualityprofile": [{"id": 1, "name": "HD", "upgradeAllowed": True, "cutoff": 7}],
+            "customformat": [],
             "exclusions": [
                 {"id": 1, "tmdbId": int(ANATOMIE), "movieTitle": "Anatomie d'une chute",
                  "movieYear": 2023},

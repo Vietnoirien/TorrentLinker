@@ -57,6 +57,7 @@ def test_radarr_two_disks_with_hardlink_copy_alias_and_unmapped_root(tmp_path):
         "rootfolder": roots,
         "history": [],
         "qualityprofile": [],
+        "customformat": [],
         "exclusions": [],
         "queue": [{"id": x, "protocol": "usenet"} for x in range(1, 23)],
         "downloadclient": [{"id": 1, "name": "Transmission", "fields": [{"value": "PRIVATE"}]}],
@@ -196,6 +197,7 @@ def test_sonarr_series_episode_and_file_identity(tmp_path, monkeypatch):
             "rootfolder": [{"id": 1, "path": "/data/TV"}],
             "downloadclient": [],
             "qualityprofile": [],
+            "customformat": [],
             "importlistexclusion": [],
         }
     )

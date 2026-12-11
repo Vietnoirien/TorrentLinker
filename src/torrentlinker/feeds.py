@@ -28,7 +28,16 @@ from torrentlinker.sqlite_support import concurrent
 GENRE_LOOKUPS = 40  # releases whose genre one preview or refresh reads from their Tracker
 
 MetadataField = Literal[
-    "quality", "codec", "audio", "subtitles", "format", "bitrate", "platform", "license", "genre"
+    "quality",
+    "codec",
+    "audio",
+    "subtitles",
+    "format",
+    "bitrate",
+    "platform",
+    "license",
+    "genre",
+    "group",
 ]
 RankingField = Literal[MetadataField, "size", "seeders"]
 
@@ -87,6 +96,7 @@ class Preferences(BaseModel):
             "bitrate",
             "platform",
             "license",
+            "group",
             "size",
             "seeders",
         }

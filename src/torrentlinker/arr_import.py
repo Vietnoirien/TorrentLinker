@@ -180,6 +180,7 @@ class ArrImport:
             self._switches(snapshot, journal)
             steps["switches"] = "done"
             self._save(journal)
+        self._profiles(snapshot, journal)
         self._films(app, snapshot, journal)
         self._exclusions(app, snapshot, journal)
         journal["deletable"] = self._deletable(app, snapshot)
@@ -269,6 +270,25 @@ class ArrImport:
             out["setting:link_into_library"] = ["skipped", "hardlinks_off"]
         out["setting:naming"] = self._naming(snapshot, movies)
 
+    def _profiles(self, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
+        """Each quality profile's ReleaseScore profile, written (or updated) by name (#257)."""
+        from torrentlinker.release_score.preferences import Preferences, Profile
+
+        found = snapshot["preview"].get("profiles", [])
+        if not found:
+            return
+        with self.setup.lock:
+            score = dict(self.setup.settings.release_score)
+            profiles = {
+                n: p.model_dump() for n, p in Preferences.model_validate(score).profiles.items()
+            }
+            for entry in found:
+                made = entry["release_score"]
+                profiles[made["name"]] = Profile.model_validate(made["profile"]).model_dump()
+            self.setup.settings.release_score = {**score, "profiles": profiles}
+            self.setup.save()
+        self._save(journal)
+
     def _naming(self, snapshot: dict[str, Any], movies: list[dict[str, Any]]) -> list[str]:
         naming = snapshot["naming"]
         if naming.get("renameMovies") is not True:
@@ -355,7 +375,9 @@ class ArrImport:
             "files": [f["local_path"] for f in files],
             "ids": {"tmdb": tmdb, "imdb": movie.get("imdb_id") or ""},
         }
+        translation = self._translation(snapshot, movie)
         payload = {
+            "profile": translation,
             "title": movie["title"],
             "tmdb": tmdb,
             "library": library,
@@ -373,7 +395,7 @@ class ArrImport:
         follow = old["follow"] if old else ""
         if movie.get("monitored") and (not old or old["digest"] != digest or not follow):
             follow = self._follow(
-                app, journal, movie, tmdb, library, held, bool(old and old["follow"])
+                app, journal, movie, tmdb, library, held, bool(old and old["follow"]), translation
             )
         counts = journal["records"]
         with self.lock, self.db:
@@ -400,7 +422,28 @@ class ArrImport:
                 )  # fmt: skip
                 counts["updated"] += 1
 
-    def _follow(self, app, journal, movie, tmdb, library, held, ours) -> str:
+    @staticmethod
+    def _translation(snapshot: dict[str, Any], movie: dict[str, Any]) -> dict[str, Any]:
+        """What the film's quality profile gives its follow: the ReleaseScore profile, the rules
+        and the upgrade target; nothing when Radarr named no profile."""
+        entry = next(
+            (
+                p
+                for p in snapshot["preview"].get("profiles", [])
+                if p["id"] == movie.get("quality_profile_id")
+            ),
+            None,
+        )
+        if entry is None:
+            return {}
+        return {
+            "profile": entry["release_score"]["name"],
+            "rules": entry["rules"],
+            "upgrade": entry["upgrade_allowed"],
+            "upgrade_to": entry["upgrade_to"],
+        }
+
+    def _follow(self, app, journal, movie, tmdb, library, held, ours, translation) -> str:
         """The film's follow: created once, never duplicated, its library kept (#247)."""
         existing = self.follows.by_tmdb(tmdb)
         if existing is None:
@@ -414,9 +457,11 @@ class ArrImport:
                 body["held_by"] = f"{app}:{journal['run_id']}"
             if held:  # the Library has not scanned this film yet: nothing is downloaded for it
                 body["auto"] = False
-            return str(self.follows.create(body)["id"])
-        if ours and existing["library"] != library:
-            self.follows.update(existing["id"], {"library": library})
+            return str(self.follows.create({**body, **translation})["id"])
+        if ours and (
+            existing["library"] != library or any(existing[k] != v for k, v in translation.items())
+        ):
+            self.follows.update(existing["id"], {"library": library, **translation})
         elif library not in ("", "auto"):
             self.follows.remember_library("film", tmdb, library)
         return str(existing["id"])

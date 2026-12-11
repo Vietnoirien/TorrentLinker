@@ -25,6 +25,12 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+from pydantic import ValidationError
+
+from torrentlinker.feeds import Preferences as Rules
+from torrentlinker.feeds import evaluate
+from torrentlinker.indexer import Candidate
+
 POSTER_BASE = "https://image.tmdb.org/t/p/w342"
 SEARCH_EVERY = 6 * 3600  # a follow's live search is repeated this often at most
 SEARCHES_PER_TICK = 3  # follows searched live by one tick; each Indexer paces its own reads
@@ -101,6 +107,8 @@ class Follows:
                 ("upgrade_checked", "REAL DEFAULT 0"),
                 ("keep_library", "INTEGER DEFAULT 0"),
                 ("held_by", "TEXT DEFAULT ''"),
+                ("rules", "TEXT DEFAULT ''"),
+                ("upgrade_to", "TEXT DEFAULT ''"),
             ):
                 if column not in have:
                     self.db.execute(f"ALTER TABLE follow ADD COLUMN {column} {ddl}")
@@ -235,6 +243,7 @@ class Follows:
             found[key] = (
                 json.loads(found[key]) if found[key] else ([] if key == "candidates" else None)
             )
+        found["rules"] = json.loads(found["rules"]) if found.get("rules") else {}
         found["auto"] = bool(found["auto"])
         found["retry"] = bool(found["retry"])
         found["upgrade"] = bool(found["upgrade"])
@@ -290,6 +299,8 @@ class Follows:
             "retry": row["retry"],
             "upgrade": row["upgrade"],
             "cutoff": row["cutoff"],
+            "rules": row["rules"],
+            "upgrade_to": row["upgrade_to"],
             "keep_library": row["keep_library"],
             "held_until_takeover": bool(row["held_by"]),
             "held_source": row["held_by"].partition(":")[0],
@@ -494,6 +505,17 @@ class Follows:
             out["keep_library"] = int(bool(body["keep_library"]))
         if "cutoff" in body:
             out["cutoff"] = self._cutoff(body["cutoff"])
+        if "rules" in body:
+            rules = body["rules"] or {}
+            if not isinstance(rules, dict):
+                raise ValueError("The rules are an object of release preferences.")
+            try:
+                checked = Rules.model_validate(rules).model_dump(mode="json", exclude_defaults=True)
+            except ValidationError:
+                raise ValueError("Give valid release rules.") from None
+            out["rules"] = json.dumps(checked) if checked else ""
+        if "upgrade_to" in body:
+            out["upgrade_to"] = str(body["upgrade_to"] or "")[:20]
         return out
 
     def create(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -786,18 +808,38 @@ class Follows:
         result = score(estimate(c["name"], c["size"], facts), self._preferences(row["profile"]))
         return {**c, "score": result.get("score"), "color": result.get("color", "grey")}
 
+    def _allowed(self, row: dict[str, Any], pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The releases the follow's rules let through, each with how well it fits the rules'
+        preferences (0 is the first preferred); all of them when the follow has no rules."""
+        if not row["rules"]:
+            return [{**c, "fit": 0} for c in pool]
+        rules = Rules.model_validate(row["rules"])
+        trust = bool(self.service.setup.settings.release_score.get("trust_names"))
+        kept = []
+        for c in pool:
+            seen = Candidate(
+                title=c["name"], size=c["size"], download_url="", seeders=c["seeders"],
+                categories=tuple(c.get("categories") or ()),
+            )  # fmt: skip
+            verdict = evaluate(seen, rules, trust_names=trust)
+            if verdict["eligible"]:
+                fit = sum(r for r in verdict["rank"] if isinstance(r, int))
+                kept.append({**c, "fit": fit})
+        return kept
+
     def _best(self, row: dict[str, Any], pool: list[dict[str, Any]]) -> dict[str, Any] | None:
         order = {identifier: i for i, identifier in enumerate(self._order())}
-        scored = [self._scored(row, c) for c in pool]
+        scored = [self._scored(row, c) for c in self._allowed(row, pool)]
         scored.sort(
             key=lambda c: (
                 -1 if c["score"] is None else c["score"],
+                -c["fit"],
                 -order.get(c["indexer"], len(order)),
                 c["seeders"],
             ),
             reverse=True,
         )
-        return scored[0] if scored else None
+        return {k: v for k, v in scored[0].items() if k != "fit"} if scored else None
 
     def refresh(
         self,
@@ -887,6 +929,8 @@ class Follows:
                 found = self._best(row, pool)
                 if found and not found["verified"]:
                     note = "unverified"
+                elif not found and row["rules"]:
+                    note, detail = "none", "rules"
         self._write(
             identifier,
             {"found": json.dumps(found) if found else "", "note": note, "detail": detail},
