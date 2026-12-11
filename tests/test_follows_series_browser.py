@@ -85,6 +85,20 @@ def test_suivre_on_a_series_panel_creates_a_follow_and_switching_off_removes_it(
         browser.close()
 
 
+def no_overflow(rss, collapsed=False):
+    """Nothing in a Suivis row reaches past the table, the sidebar open or collapsed."""
+    if collapsed:
+        page = rss.owner.page
+        page.evaluate("document.body.classList.add('navigation-collapsed')")
+    box = rss.locator("#follows-body table").bounding_box()
+    for node in rss.locator("#follows-body tbody tr td *").all():
+        inner = node.bounding_box()
+        if inner:
+            assert inner["x"] + inner["width"] <= box["x"] + box["width"] + 1, node.inner_text()
+    if collapsed:
+        page.evaluate("document.body.classList.remove('navigation-collapsed')")
+
+
 def test_the_chips_valider_ignorer_the_header_default_and_the_sheet(tmp_path, served):
     from playwright.sync_api import expect, sync_playwright
 
@@ -112,6 +126,17 @@ def test_the_chips_valider_ignorer_the_header_default_and_the_sheet(tmp_path, se
         assert chips.count() >= 5
         expect(row.locator(".follow-release")).to_have_count(3)
         shot(page, "2A-suivis-chips")
+        no_overflow(rss)
+        no_overflow(rss, collapsed=True)
+        page.emulate_media(color_scheme="dark")
+        page.evaluate("localStorage.setItem('tl-theme','dark')")
+        for frame in page.frames:
+            frame.evaluate("document.documentElement.dataset.theme = 'dark'")
+        shot(page, "2A-dark")
+        no_overflow(rss)
+        for frame in page.frames:
+            frame.evaluate("document.documentElement.dataset.theme = 'light'")
+        page.emulate_media(color_scheme="light")
 
         # -- the header default ----------------------------------------------------------------
         defaults = rss.locator(".follow-global .follow-defaults")

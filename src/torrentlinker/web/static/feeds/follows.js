@@ -77,9 +77,13 @@ function feedFollowsBody(list, toValidate) {
     if (series) {
       stateCell.append(TLFollow.seasonChips(f)); // a chip per season
       const found = f.targets.filter((t) => t.state === "found");
-      for (const t of found) releaseCell.append(TLFollow.targetLine(f, t));
+      if (found.length > 1) {
+        // several targets: each release carries its own Valider / Ignorer on its line
+        for (const t of found) { const line = element("div", undefined, "follow-target-row"); line.append(TLFollow.targetLine(f, t), TLFollow.seriesReview(f, t)); releaseCell.append(line); }
+      } else {
+        for (const t of found) { releaseCell.append(TLFollow.targetLine(f, t)); actions.append(TLFollow.seriesReview(f, t)); }
+      }
       if (!found.length) releaseCell.append(element("span", TLFollow.seriesNote(f), "muted"));
-      for (const t of found) actions.append(TLFollow.seriesReview(f, t));
     } else {
       stateCell.append(element("div", f.last_search ? feedText("Search ", "Recherche ") + TLFollow.ago(f.last_search) : feedText("Not searched yet", "Pas encore cherché"), "muted follow-last"));
       const line = TLFollow.foundLine(f);

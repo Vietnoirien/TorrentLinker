@@ -96,6 +96,10 @@
 .follow-chip.off { background: transparent; border-style: dashed; color: var(--muted, #98aab7); font-weight: 500; }
 .follow-kind { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line, #33404b); font-size: 11px; font-weight: 600; color: var(--muted, #98aab7); vertical-align: 1px; }
 .follow-target { display: inline-block; padding: 0 7px; border-radius: 6px; font-size: 12px; font-weight: 700; background: var(--raised, #26323c); border: 1px solid var(--line, #33404b); }
+.follow-target-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.follow-target-row + .follow-target-row { border-top: 1px solid var(--line, #33404b); }
+.follow-target-row .follow-release { flex: 1 1 auto; min-width: 0; }
+.follow-target-row .follow-review { flex: none; margin-right: 0; }
 .follow-review-target { display: block; margin-bottom: 4px; }
 .follow-dialog-series { width: min(520px, 94vw); max-height: 94vh; overflow: auto; }
 .follow-seasons-title { display: flex; align-items: center; gap: 4px; font-weight: 600; margin-bottom: 6px; }
