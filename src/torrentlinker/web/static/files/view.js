@@ -311,15 +311,15 @@ const TAB_TIPS = {
   disks: () => ["Each disk is mounted separately. The trash is counted apart. Health alerts come from smartctl or Scrutiny (settings ⚙).", "Chaque disque est monté séparément. La corbeille est comptée à part. Les alertes de santé viennent de smartctl ou de Scrutiny (réglages ⚙)."],
   trash: () => ["Deleting, in Files, always means moving to the trash. Each disk has its own: the move is instant.", "Supprimer, dans Fichiers, veut toujours dire mettre à la corbeille. Chaque disque a la sienne : le déplacement est instantané."],
 };
-const TABS = [["explorer", "Explorer", "Explorateur"], ["disks", "Disks", "Disques"], ["organisation", "Organisation", "Organisation"], ["trash", "Trash", "Corbeille"], ["tasks", "Tasks", "Tâches"]];
+const TABS = [["explorer", "Explorer", "Explorateur"], ["disks", "Disks", "Disques"], ["organisation", "Organisation", "Organisation"], ["trash", "Trash", "Corbeille"], ["orphans", "Orphans", "Orphelins"], ["cleanup", "Cleanup", "Nettoyage"], ["tasks", "Tasks", "Tâches"]];
 // A Member with "Gérer les fichiers" gets Explorateur, Corbeille and Tâches, never Disques.
-const tabsFor = () => TABS.filter(([id]) => S.owner || !["disks", "organisation"].includes(id));
+const tabsFor = () => TABS.filter(([id]) => S.owner || !["disks", "organisation", "orphans", "cleanup"].includes(id));
 // A render only replaces the page when something changed, and keeps where each list was scrolled:
 // a timer or a theme change must never move the page under a finger, nor drop a selection.
 let drawn = "";
 function render() {
   const tabs = tabsFor().map(([id, en, french]) => `<button data-tab="${id}" class="${S.tab === id ? "selected" : ""}">${say(en, french)}${id === "trash" && S.trash ? `<span class="badge count">${S.trash.disks.reduce((a, d) => a + d.items.length, 0)}</span>` : ""}</button>${S.tab === id && TAB_TIPS[id] ? `<span class="tabtip">${tip(...TAB_TIPS[id](), say("Help on this tab", "Aide sur cet onglet"))}</span>` : ""}`).join("");
-  const html = `<nav class="tabs" role="tablist">${tabs}</nav>${S.tab === "trash" ? trashHTML() : S.tab === "disks" ? disksHTML() : S.tab === "organisation" ? orgHTML() : S.tab === "explorer" ? explorerHTML() : tasksHTML()}`;
+  const html = `<nav class="tabs" role="tablist">${tabs}</nav>${S.tab === "trash" ? trashHTML() : S.tab === "disks" ? disksHTML() : S.tab === "organisation" ? orgHTML() : S.tab === "orphans" ? orphansHTML() : S.tab === "cleanup" ? cleanupHTML() : S.tab === "explorer" ? explorerHTML() : tasksHTML()}`;
   if (html !== drawn) {
     const all = () => [...$("app").querySelectorAll("*")];
     const scrolled = all().map((el, i) => [i, el.scrollTop, el.scrollLeft]).filter(([, top, left]) => top || left);
@@ -342,7 +342,9 @@ async function load() {
       S.rebal = await api("rebalance");
       if (!S.rebPick && S.rebal.state === "proposal") S.rebPick = new Set(S.rebal.sources.flatMap((b) => b.films.slice(0, 3).map((f) => f.path)));
     }
-    else if (S.tab === "organisation") S.org = await api("organisation");
+    else if (S.tab === "organisation") { S.org = await api("organisation"); S.autoResults = (await api("organisation/auto-results")).results; }
+    else if (S.tab === "orphans") await orphansLoad();
+    else if (S.tab === "cleanup") await cleanupLoad();
     else if (S.tab === "trash") { S.trash = await api("trash"); S.owner = S.trash.owner !== false; }
     else {
       const queue = await api("tasks");

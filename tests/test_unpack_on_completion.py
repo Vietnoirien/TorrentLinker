@@ -98,6 +98,7 @@ def test_nothing_is_overwritten_and_a_failed_unpack_leaves_the_archive_untouched
     assert (existing / "keep.txt").read_bytes() == b"mine" and len(list(existing.iterdir())) == 1
     detail = _results(world)[0]["detail"]
     assert "existe déjà" in detail and "l'archive est intacte" in detail
+    assert _results(world)[0]["name"] == torrent.name  # each row names its release (#262)
 
 
 def test_a_corrupt_archive_says_why_and_nothing_is_left_behind(world):

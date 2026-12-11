@@ -71,6 +71,8 @@ class AutoTidy:
                     PRIMARY KEY(client, hash));
                 """
             )
+            if "name" not in {r["name"] for r in self._db.execute("PRAGMA table_info(tidied)")}:
+                self._db.execute("ALTER TABLE tidied ADD COLUMN name TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         if self._worker is not None:
@@ -84,6 +86,8 @@ class AutoTidy:
         self._jobs.join()
 
     def results(self) -> list[dict[str, Any]]:
+        """What Auto did lately, newest first, each with the release's `name` (empty for a row
+        recorded before the name was kept)."""
         rows = self._db.execute("SELECT * FROM tidied ORDER BY at DESC LIMIT 50").fetchall()
         return [dict(r) for r in rows]
 
@@ -213,8 +217,9 @@ class AutoTidy:
                 state, detail = "failed", str(error)
         with self._lock, self._db:
             self._db.execute(
-                "INSERT OR REPLACE INTO tidied VALUES (?,?,?,?,?)",
-                (client_id, torrent.hash.lower(), time.time(), state, detail),
+                "INSERT OR REPLACE INTO tidied (client, hash, at, state, detail, name) "
+                "VALUES (?,?,?,?,?,?)",
+                (client_id, torrent.hash.lower(), time.time(), state, detail, torrent.name),
             )
         self._announce(torrent, state, detail)
         return state
@@ -321,8 +326,9 @@ class AutoTidy:
     def _record(self, client_id: str, torrent, state: str, detail: str) -> str:
         with self._lock, self._db:
             self._db.execute(
-                "INSERT OR REPLACE INTO tidied VALUES (?,?,?,?,?)",
-                (client_id, torrent.hash.lower(), time.time(), state, detail),
+                "INSERT OR REPLACE INTO tidied (client, hash, at, state, detail, name) "
+                "VALUES (?,?,?,?,?,?)",
+                (client_id, torrent.hash.lower(), time.time(), state, detail, torrent.name),
             )
         self._announce(torrent, state, detail)
         return state

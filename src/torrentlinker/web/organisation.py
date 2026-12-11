@@ -66,6 +66,11 @@ def organisation_routes(
         board.ensure_scanned()
         return {**board.state(), "jobs": queue.active()}
 
+    @app.get("/api/files/organisation/auto-results")  # no declaration: the Owner's alone
+    def auto_results() -> dict[str, Any]:
+        """What Auto did lately, newest first, each row with its release's name (#261, #262)."""
+        return {"results": app.state.auto_tidy.results()}
+
     @app.get("/api/files/organisation/folders")
     def folders() -> dict[str, Any]:
         return {"folders": board.folders(), "disks": board.disks()}
