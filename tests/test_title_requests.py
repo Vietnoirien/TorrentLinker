@@ -179,6 +179,10 @@ def test_a_member_asks_for_seasons_of_any_series_and_the_approver_finds_packs_li
     ]
     member(app, "lea", Permission.SERIES, Permission.REQUEST)
     sign_in(browser, "lea")
+    found = browser.get("/api/requests/titles", params={"q": "Severance", "type": "tv"})
+    [series] = found.json()["titles"]
+    assert series["seasons"] == 2
+    assert series["season_numbers"] == [1, 2]
     bad = browser.post("/api/requests/title", json={"tmdb_id": SHOW, "type": "tv", "seasons": [9]})
     assert bad.status_code == 409
     asked = browser.post(
@@ -193,10 +197,37 @@ def test_a_member_asks_for_seasons_of_any_series_and_the_approver_finds_packs_li
     assert entry["preselected"] == infohash
 
 
+def test_title_search_offers_only_known_regular_seasons(house, monkeypatch):
+    app, browser, *_ = house
+    member(app, "lea", Permission.SERIES, Permission.REQUEST)
+    sign_in(browser, "lea")
+    original = Tmdb.details
+
+    def details(self, tmdb_id, media_type):
+        info = original(self, tmdb_id, media_type)
+        info.raw["seasons"] = [{"season_number": n} for n in (0, 3, 3, "1", "unknown", -1)] + [None]
+        return info
+
+    monkeypatch.setattr(Tmdb, "details", details)
+    [series] = browser.get("/api/requests/titles", params={"q": "Severance", "type": "tv"}).json()[
+        "titles"
+    ]
+    assert series["seasons"] == 2 and series["season_numbers"] == [1, 3]
+    assert (
+        browser.post(
+            "/api/requests/title", json={"tmdb_id": SHOW, "type": "tv", "seasons": [2]}
+        ).status_code
+        == 409
+    )
+
+
 def test_a_member_without_the_series_permission_cannot_ask_for_a_series(house):
     app, browser, *_ = house
     member(app, "lea", Permission.FILMS, Permission.REQUEST)
     sign_in(browser, "lea")
+    assert browser.get("/api/requests/titles", params={"q": "Severance", "type": "tv"}).json() == {
+        "titles": []
+    }
     refused = browser.post(
         "/api/requests/title", json={"tmdb_id": SHOW, "type": "tv", "seasons": [1]}
     )

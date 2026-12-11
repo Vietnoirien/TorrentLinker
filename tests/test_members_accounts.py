@@ -208,6 +208,7 @@ def test_every_existing_route_without_a_declaration_is_the_owners(server):
         # Any TMDb title, and automatic follows of airing series (#279, #280): a Member asks,
         # the Approver answers.
         "/api/requests/titles",
+        "/api/requests/poster",
         "/api/requests/title",
         "/api/member-follows",
         "/api/member-follows/{identifier}/stop",

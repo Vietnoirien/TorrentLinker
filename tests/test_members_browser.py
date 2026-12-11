@@ -284,6 +284,7 @@ def test_a_member_asks_for_a_tracker_film_and_follows_it_in_the_bell(tmp_path):
     import uvicorn
     from playwright.sync_api import expect, sync_playwright
 
+    from tests.test_title_requests import DUNE, Tmdb
     from torrentlinker.accounts import Caps, Permission
 
     config, setup, _, _ = prepared(tmp_path)
@@ -308,6 +309,8 @@ def test_a_member_asks_for_a_tracker_film_and_follows_it_in_the_bell(tmp_path):
         [("c411", dune, "Dune.Part.Two.2024.1080p", 7 * 10**9, 80, "7")],
         poster=False,
     )
+    app.state.agent_service.setup.secrets.update({"tmdb-api-key": "fixture"})
+    app.state.agent_service.media.tmdb_client = lambda _: Tmdb()
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -322,6 +325,7 @@ def test_a_member_asks_for_a_tracker_film_and_follows_it_in_the_bell(tmp_path):
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="en-US")
+                page.route("**/api/requests/poster?*", lambda route: route.fulfill(status=404))
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(f"http://127.0.0.1:{listener.getsockname()[1]}/")
@@ -339,14 +343,14 @@ def test_a_member_asks_for_a_tracker_film_and_follows_it_in_the_bell(tmp_path):
                 [asked] = app.state.requests.mine(lea)
                 assert asked["state"] == "pending" and asked["size"] == 7 * 10**9
 
-                # The wish is made from the panel, or from the bell's drawer once a film is asked.
                 frame.locator("#media-requests-bell").click()
-                frame.locator("#media-requests").get_by_role("button", name="Make a wish").click()
-                dialog = frame.locator("#media-wish")
-                dialog.get_by_label("Title").fill("Ponyo")
-                dialog.get_by_role("button", name="Send the wish").click()
-                expect(dialog).to_be_hidden()
-                frame.locator("#media-requests").get_by_role("button", name="Close").click()
+                drawer = frame.locator("#media-requests")
+                drawer.get_by_role("searchbox").fill("Dune")
+                result = drawer.locator(".media-title").first
+                result.get_by_role("button", name="Ask", exact=True).click()
+                expect(result.get_by_role("button", name="Asked")).to_be_disabled()
+                assert any(r["film"] == f"tmdb-{DUNE}" for r in app.state.requests.mine(lea))
+                drawer.get_by_role("button", name="Close").click()
 
                 app.state.requests.move(asked["id"], "refused", "owner", "Already in 4K")
                 frame.locator("#media-requests-bell").evaluate(
@@ -356,7 +360,6 @@ def test_a_member_asks_for_a_tracker_film_and_follows_it_in_the_bell(tmp_path):
                 frame.locator("#media-requests-bell").click()
                 drawer = frame.locator("#media-requests")
                 expect(drawer.get_by_text("« Already in 4K »")).to_be_visible()
-                expect(drawer.get_by_text("Wish · pending")).to_be_visible()
                 expect(frame.locator("#media-requests-bell b")).to_be_hidden()
                 drawer.get_by_role("button", name="Cancel the Request").click()
                 expect(drawer.get_by_text("Cancelled")).to_be_visible()
@@ -555,11 +558,38 @@ def test_approver_accepts_a_request_and_sees_it_in_history(tmp_path):
                 page.locator("#login-form button.primary").click()
                 shell_navigate(page, "requests")
                 expect(page.locator(".request-inspector h3").first).to_have_text("Example 2025")
-                page.screenshot(path="/tmp/tl-requests-approval.png", full_page=True)
                 page.get_by_role("button", name="Accept", exact=True).click()
                 expect(page.get_by_text("No Requests here.")).to_be_visible()
                 page.get_by_role("button", name="History", exact=True).click()
                 expect(page.locator(".request-inspector")).to_contain_text("Sent")
+                # A migrated wish carries a film key and kind=request. The Approver can
+                # search for its release and inspect the catalogue match before accepting.
+                wish = app.state.requests.wish(lea, "Ponyo", "2008")
+                assert wish["origin"] == "wish" and wish["kind"] == "request"
+                page.route(
+                    "**/requests/releases?*",
+                    lambda route: route.fulfill(
+                        json={
+                            "releases": [
+                                {
+                                    "hash": "b" * 40,
+                                    "name": "Ponyo.BluRay",
+                                    "tracker": "c411",
+                                    "size": 1_000_000,
+                                    "score": 900,
+                                    "catalogue": {"title": "Ponyo match"},
+                                }
+                            ]
+                        }
+                    ),
+                )
+                page.get_by_role("button", name="Refresh", exact=True).click()
+                page.get_by_role("button", name="Pending", exact=True).click()
+                panel = page.locator(".request-inspector")
+                panel.get_by_role("button", name="Find releases").click()
+                panel.get_by_label("Ponyo.BluRay", exact=False).check()
+                expect(panel.get_by_text("Ponyo match")).to_be_visible()
+                expect(panel.get_by_text("Best score")).to_be_visible()
                 browser.close()
         finally:
             server.should_exit = True

@@ -114,14 +114,25 @@ def request_routes(app: FastAPI, requests: Requests, media, household_asks) -> N
 
     @app.get("/api/requests/titles")
     @needs(Permission.REQUEST)
-    def title_search(q: str = "", type: str = "movie") -> dict:
+    def title_search(request: Request, q: str = "", type: str = "movie") -> dict:
         """TMDb's films or series for a text, for a Member to ask for (ADR-0033)."""
         try:
-            return {"titles": titles.search(q, type)}
+            return {"titles": titles.search(actor(request), q, type)}
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
         except Exception as error:  # noqa: BLE001 - TMDb not answering
             raise HTTPException(502, "TMDb does not answer.") from error
+
+    @app.get("/api/requests/poster")
+    @needs(Permission.REQUEST)
+    def title_poster(path: str) -> FileResponse:
+        try:
+            image = app.state.agent_service.feed_control.follows.poster(path)
+        except (OSError, ValueError):
+            image = None
+        if image is None:
+            raise HTTPException(404, "Poster unavailable.")
+        return FileResponse(image, headers={"Cache-Control": "private, max-age=86400"})
 
     @app.post("/api/requests/title")
     @needs(Permission.REQUEST)

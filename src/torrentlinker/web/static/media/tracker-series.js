@@ -173,18 +173,21 @@
       if (waiting.length) actions.append(button(say("Cancel the Request", "Annuler la demande"), async () => { for (const r of waiting) await requestCancel(r); await requestsLoad(); mediaRenderFeature(); }, "media-secondary"));
     }
     const following = requests.following.includes(s.tseries);
+    const automatic = activeAutoFollow(s);
     if (following) {
       copy.append(element("p", say("You follow this series: each new complete season pack creates a pending Request for the owner, never an automatic download.", "Vous suivez cette série : chaque nouveau pack de saison complet crée une demande en attente pour le propriétaire, jamais un téléchargement automatique."), "media-quota"));
       actions.append(button(say("Stop following", "Ne plus suivre"), async () => { await api("requests/series/follow", {client_id: mediaClient(), series: s.tseries, on: false}); await requestsLoad(); mediaRenderFeature(); }, "media-secondary"));
     }
     if (requestPermission("request")) {
       const left = s.seasons.filter(x => x.askable && !seasons.includes(x.n));
-      if (left.length || (airing(s) && !following)) actions.prepend(button(mine.length ? say("Ask for other seasons", "Demander d'autres saisons") : say("Ask the owner", "Demander au propriétaire"), () => askSheet(s), "media-primary"));
+      if (left.length || (airing(s) && !following && !automatic)) actions.prepend(button(mine.length ? say("Ask for other seasons", "Demander d'autres saisons") : say("Ask the owner", "Demander au propriétaire"), () => askSheet(s), "media-primary"));
       else if (!mine.length) copy.append(element("p", say("No season can be asked for yet.", "Aucune saison ne peut être demandée pour l'instant."), "media-quota"));
     }
     copy.append(actions);
   };
   const airing = s => !!s.status && !/ended|canceled/i.test(s.status);
+  const tmdbOf = s => /^tv-([0-9]+)$/.exec(s.tseries)?.[1];
+  const activeAutoFollow = s => requests.follows.some(f => f.tmdb === tmdbOf(s) && ["pending", "active"].includes(f.state));
   async function quoteOf(s, seasons) {
     if (!seasons.length) return {size: 0, integrale: false};
     return api(`media/tracker-series/${encodeURIComponent(s.tseries)}/quote`, {client_id: mediaClient(), seasons});
@@ -212,13 +215,36 @@
       line.append(label); list.append(line);
     }
     form.append(list);
-    let follow = null;
-    if (airing(s) && !requests.following.includes(s.tseries)) {
+    let follow, automatic, episodes;
+    if (airing(s) && !requests.following.includes(s.tseries) && !activeAutoFollow(s)) {
       follow = element("input"); follow.type = "checkbox";
-      const label = element("label", undefined, "ts-check ts-follow"), copy = element("span");
-      copy.append(element("strong", say("Follow the series", "Suivre la série")), element("small", say("Each new complete season pack on the tracker creates a pending Request for the owner, never an automatic download. You are notified.", "Chaque nouveau pack de saison complet sur le tracker crée une demande en attente pour le propriétaire, jamais un téléchargement automatique. Vous êtes prévenu."), "ts-note"));
-      label.append(follow, copy); form.append(label);
-      follow.onchange = () => sync();
+      const label = element("label", undefined, "ts-check ts-follow");
+      label.append(follow, element("strong", say("Follow the series", "Suivre la série")));
+      form.append(label);
+      const choices = element("div", undefined, "ts-follow-choice"); choices.hidden = true;
+      const mode = (text, checked) => {
+        const input = element("input"), option = element("label", undefined, "ts-check");
+        input.type = "radio"; input.name = "ts-follow-mode"; input.checked = checked;
+        option.append(input, element("strong", text)); choices.append(option);
+        input.onchange = () => { episodeLabel.hidden = !automatic.checked; sync(); };
+        return input;
+      };
+      if (tmdbOf(s) && ["Returning Series", "In Production"].includes(s.status)) {
+        mode(say("Notify me (a Request per season)", "Me prévenir (une demande par saison)"), true);
+        automatic = mode(say("Follow with automatic download", "Suivre avec téléchargement automatique"), false);
+        automatic.parentNode.append(autoFollowHelp());
+        episodes = element("input"); episodes.type = "checkbox";
+      }
+      const episodeLabel = element("label", undefined, "ts-check ts-follow-eps"); episodeLabel.hidden = true;
+      if (episodes) {
+        episodeLabel.append(episodes, element("span", say("Episodes as they air", "Épisodes à la diffusion")),
+          requestHelp("Download each episode as it appears. Leave this off for complete seasons only.", "Télécharger chaque épisode dès qu’il est trouvé. Laisser décoché pour les saisons complètes."));
+        choices.append(episodeLabel);
+      } else {
+        choices.append(element("p", say("New season packs create pending Requests.", "Chaque nouveau pack de saison crée une demande en attente."), "ts-note"));
+      }
+      follow.onchange = () => { choices.hidden = !follow.checked; sync(); };
+      form.append(choices);
     }
     const quota = element("div", undefined, "ts-quota"), actions = element("div", undefined, "media-feature-actions");
     const send = element("button", say("Send the Request", "Envoyer la demande"), "media-primary"); send.type = "submit";
@@ -230,6 +256,10 @@
       const mine = ++version, chosen = [...picked].sort((a, b) => a - b);
       whole.checked = all.length > 0 && chosen.length === all.length;
       send.disabled = !chosen.length && !follow?.checked;
+      if (follow?.checked && automatic?.checked) {
+        quota.replaceChildren(element("p", say("Each download counts towards your quota when sent.", "Chaque téléchargement compte sur votre quota lors de son envoi."), "ts-note"));
+        send.title = ""; return;
+      }
       let quote = {size: 0};
       try { quote = await quoteOf(s, chosen); } catch { /* the server checks again */ }
       if (mine !== version) return;
@@ -242,7 +272,12 @@
     form.onsubmit = event => {
       event.preventDefault();
       guard(async () => {
-        await api("requests/series", {client_id: mediaClient(), series: s.tseries, seasons: [...picked].sort((a, b) => a - b), follow: !!follow?.checked});
+        const seasons = [...picked].sort((a, b) => a - b);
+        if (follow?.checked && automatic?.checked) {
+          await api("member-follows", {tmdb_id: tmdbOf(s), episodes: episodes.checked, seasons});
+        } else {
+          await api("requests/series", {client_id: mediaClient(), series: s.tseries, seasons, follow: !!follow?.checked});
+        }
         dialog.close(); toast(say(`Request sent for ${s.title}`, `Demande envoyée pour ${s.title}`));
         await requestsLoad(); mediaRenderFeature(); mediaRenderHome(); await mediaRenderEpisodes(media.selected);
       });

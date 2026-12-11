@@ -8,7 +8,10 @@ Approver, who finds a release on any Indexer. The Member names a title, never a 
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+import httpx
 
 from torrentlinker import age_ratings
 from torrentlinker.accounts import Actor, Permission
@@ -36,25 +39,61 @@ class TitleRequests:
             raise ValueError("TMDb is not set up: ask the Owner to add a TMDb key.")
         return self.media.tmdb_client(key)
 
-    def search(self, query: str, media_type: str) -> list[dict[str, Any]]:
-        """TMDb's titles for a text: only what a Member may read, no release of any kind."""
+    def search(self, actor: Actor, query: str, media_type: str) -> list[dict[str, Any]]:
+        """Search permitted titles. TMDb lists season numbers only in the series details."""
         if media_type not in TYPES:
             raise ValueError("Ask for a film or a series.")
         if not query.strip():
             return []
         tv = media_type == "tv"
-        found = self._tmdb().search_titles(query.strip()[:200], media_type)
-        return [
-            {
-                "tmdb_id": str(row["id"]),
+        permitted = (Permission.SERIES, Permission.ANIME) if tv else (Permission.FILMS,)
+        if not any(actor.holds(permission) for permission in permitted):
+            return []
+        client = self._tmdb()
+        found = client.search_titles(query.strip()[:200], media_type)[:20]
+
+        def result(row: dict[str, Any]) -> dict[str, Any] | None:
+            tmdb_id = str(row["id"])
+            if not self._may_see(actor, tmdb_id, media_type, client):
+                return None
+            title = {
+                "tmdb_id": tmdb_id,
                 "type": media_type,
                 "title": str(row.get("name" if tv else "title") or ""),
                 "year": str(row.get("first_air_date" if tv else "release_date") or "")[:4],
                 "overview": str(row.get("overview") or ""),
                 "poster": str(row.get("poster_path") or ""),
             }
-            for row in found[:20]
-        ]
+            if not tv:
+                return title
+            try:
+                info = client.details(tmdb_id, "tv")
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code == 404:
+                    return None  # TMDb search can still list a removed title
+                raise
+            if not info or not actor.holds(
+                Permission.ANIME if is_anime(info.raw) else Permission.SERIES
+            ):
+                return None
+            seasons = sorted(self._season_numbers(info.raw))
+            return {**title, "seasons": len(seasons), "season_numbers": seasons}
+
+        if not tv and actor.age_limit is None:
+            return [title for row in found if (title := result(row)) is not None]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return [title for title in pool.map(result, found) if title is not None]
+
+    @staticmethod
+    def _season_numbers(raw: dict[str, Any]) -> set[int]:
+        return {
+            int(number)
+            for season in raw.get("seasons") or []
+            if isinstance(season, dict)
+            and (number := str(season.get("season_number", ""))).isascii()
+            and number.isdigit()
+            and int(number) > 0
+        }
 
     def _info(self, tmdb_id: str, media_type: str):
         if not tmdb_id.isdigit() or media_type not in TYPES:
@@ -75,12 +114,13 @@ class TitleRequests:
         info = self._info(tmdb_id, "tv")
         return Permission.ANIME if is_anime(info.raw) else Permission.SERIES
 
-    def _may_see(self, actor: Actor, tmdb_id: str, media_type: str) -> bool:
+    def _may_see(self, actor: Actor, tmdb_id: str, media_type: str, client: Any = None) -> bool:
         """Under an Age Rating limit a title without a known rating stays hidden (ADR-0028)."""
         if actor.age_limit is None:
             return True
         try:
-            found = age_ratings.from_tmdb(self._tmdb().certifications(tmdb_id, media_type))
+            tmdb = client or self._tmdb()
+            found = age_ratings.from_tmdb(tmdb.certifications(tmdb_id, media_type))
         except Exception:  # noqa: BLE001
             return False
         rank = age_ratings.rank(found.rating) if found else None
@@ -110,11 +150,7 @@ class TitleRequests:
                     actor.account, FilmAsk(f"tmdb-{info.id}", info.title, info.year, 0)
                 )
             ]
-        known = {
-            int(s["season_number"])
-            for s in info.raw.get("seasons") or []
-            if str(s.get("season_number", "")).isdigit() and int(s["season_number"]) >= 1
-        }
+        known = self._season_numbers(info.raw)
         chosen = sorted(set(seasons or ()))
         if not chosen or len(chosen) > MAX_SEASONS or not set(chosen) <= known:
             raise ValueError("Choose seasons of this series.")

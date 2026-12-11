@@ -529,3 +529,22 @@ dialog.ts-sheet { max-width: 560px; width: calc(100% - 24px); }
 .media-replace-gear { text-decoration: none; font-size: 15px; margin-left: 4px; }
 .media-replace-dialog h2 { display: flex; gap: 8px; align-items: center; }
 .media-episode-arrows { margin-left: auto; display: inline-flex; gap: 6px; }
+
+.media-titles, .media-myfollows { margin: 14px 0; }
+.media-titles-tabs { display: inline-flex; gap: 4px; margin-bottom: 8px; }
+.media-titles-tab { font: inherit; font-size: 13px; padding: 3px 14px; border-radius: 999px; border: 1px solid var(--line, #33404b); background: transparent; color: inherit; cursor: pointer; }
+.media-titles-tab[aria-pressed="true"] { background: var(--accent, #80bdb6); color: #102a2b; font-weight: 600; }
+.media-titles input[type="search"] { display: block; width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: inherit; font: inherit; }
+.media-titles-list { display: grid; gap: 10px; margin-top: 10px; }
+.media-title { display: flex; gap: 12px; padding: 8px; border: 1px solid var(--line, #33404b); border-radius: 10px; }
+.media-title img { width: 54px; height: 81px; object-fit: cover; border-radius: 6px; flex: none; background: var(--raised, #26323c); }
+.media-title p { margin: 4px 0; font-size: 13px; opacity: .8; }
+.media-title-overview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.media-season-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.media-season-chip { font: inherit; font-size: 12px; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line, #33404b); background: transparent; color: inherit; cursor: pointer; }
+.media-season-chip[aria-pressed="true"] { background: var(--accent, #80bdb6); color: #102a2b; border-color: var(--accent, #80bdb6); font-weight: 600; }
+.media-origin-tag { font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 6px; border: 1px solid var(--line, #33404b); opacity: .75; }
+.ts-follow-choice { margin: 4px 0 10px 26px; display: grid; gap: 6px; }
+.ts-follow-eps { margin-left: 26px; }
+
+.ts-follow-choice[hidden], .ts-follow-eps[hidden] { display: none; }

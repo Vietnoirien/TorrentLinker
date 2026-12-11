@@ -148,17 +148,22 @@ class MemberFollows:
             rows = self.db.execute(
                 "SELECT * FROM member_follow WHERE state IN ('pending','active') ORDER BY created"
             ).fetchall()
+            owned = self.db.execute("SELECT tmdb, follow FROM member_follow_series").fetchall()
+        # Read the follow identities once. Building a full series card would scan the Library.
+        member_owned = {row["tmdb"] for row in owned}
+        owner_follows = (
+            {row["tmdb"] for row in self.series._rows()} - member_owned if rows else set()
+        )
         follows = [
             {
                 "id": r["id"], "tmdb": r["tmdb"], "title": r["title"], "year": r["year"],
                 "state": r["state"], "episodes": bool(r["episodes"]),
+                "owner_follows": r["tmdb"] in owner_follows,
                 "account": r["account"], "member": self.accounts.display_name(r["account"]),
             }
             for r in rows
         ]  # fmt: skip
         waiting = []
-        with self.lock:
-            owned = self.db.execute("SELECT tmdb, follow FROM member_follow_series").fetchall()
         for found in owned:
             try:
                 row = self.series._row(found["follow"])

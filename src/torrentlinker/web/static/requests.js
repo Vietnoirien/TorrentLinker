@@ -64,8 +64,16 @@ function requestMembers() {
 async function loadRequests() {
   const generation = ++requestReview.generation, client = requestClient();
   if (client !== requestReview.client) { requestReview.destination = ""; requestReview.destinationId = ""; }
-  const result = await api("requests/review?" + new URLSearchParams({client_id: client}));
+  if (!requestReview.rows.length) {
+    const loading = requestNode("p", say("Searching Indexers…", "Recherche sur les Indexers…"), "request-searching");
+    loading.setAttribute("role", "status");
+    $("view-requests").replaceChildren(loading);
+  }
+  const [result, follows] = await Promise.all([
+    api("requests/review?" + new URLSearchParams({client_id: client})), api("member-follows/review")
+  ]);
   if (generation !== requestReview.generation || client !== requestClient()) return;
+  requestReview.follows = follows;
   requestReview.queue = result.queue || []; requestReview.rows = result.requests; requestReview.members = result.members;
   requestReview.margin = result.margin; requestReview.client = client;
   requestReview.picks.clear(); requestReview.wishResults.clear(); requestReview.storage = null; requestReview.storageKey = "";
@@ -75,6 +83,7 @@ function renderRequests() {
   const root = $("view-requests"); root.replaceChildren();
   const stats = requestNode("section", undefined, "request-stats"); stats.id = "request-capacity";
   root.append(stats, requestMembers());
+  requestFollowsReview(root);
   const controls = requestNode("div", undefined, "toolbar");
   const search = requestNode("input"); search.type = "search"; search.placeholder = say("Find a title", "Rechercher un titre"); search.value = requestReview.query;
   search.setAttribute("aria-label", search.placeholder);
@@ -112,6 +121,9 @@ function requestInspector(panel, row) {
   const meta = [catalogue.genre, catalogue.duration && `${catalogue.duration} min`, age].filter(Boolean).join(" · ");
   if (meta) text.append(requestNode("small", meta));
   if (catalogue.description) text.append(requestNode("p", catalogue.description));
+  if (row.film && !row.catalogue && row.state === "pending" && !row.releases?.some(r => r.tracker === "c411")) {
+    text.append(requestNode("p", say("No release on c411 yet", "Aucune release sur c411 pour l’instant"), "request-nocatalogue"));
+  }
   if (row.note) text.append(requestNode("p", row.note));
   hero.append(text); panel.append(hero);
   if (row.below_threshold) panel.append(requestNode("p", say("Best release below the ReleaseScore threshold.", "La meilleure release est sous le seuil ReleaseScore.")));
@@ -143,7 +155,7 @@ function requestInspector(panel, row) {
     for (const id of covered) requestReview.picks.set(id, hash);
     requestReview.picks.set(row.id, hash); draw();
   }
-  if (!row.film && row.state === "pending") {
+  if ((!row.film || row.origin === "wish") && row.state === "pending") {
     const search = requestNode("input"); search.value = row.title; search.type = "search";
     search.setAttribute("aria-label", say("Find a release", "Chercher une release"));
     const find = requestButton(say("Find releases", "Chercher les releases"), e => guard(async () => {
@@ -192,7 +204,7 @@ function requestInspector(panel, row) {
     releases.replaceChildren(); description.textContent = "";
     if (row.state === "pending" && options.length) {
       releases.append(requestNode("h3", say("Choose a release", "Choisir une release")), requestReleaseTable(options, selected?.hash, pick));
-      if (selected?.catalogue && row.kind === "wish") {
+      if (selected?.catalogue && row.origin === "wish") {
         const match = requestNode("div", undefined, "request-hero"), info = requestNode("div");
         const img = requestCover(selected.catalogue); if (img) match.append(img);
         const card = selected.catalogue;
@@ -230,4 +242,38 @@ function requestInspector(panel, row) {
     requestReview.updateImpact();
   }
   draw();
+}
+
+function requestFollowsReview(host) {
+  const found = requestReview.follows;
+  if (!found || (!found.follows.length && !found.waiting.length)) return;
+  const section = requestNode("section", undefined, "pf-panel request-follows"), head = requestNode("h3", say("Series follows", "Suivis de séries"));
+  const tip = document.createElement("span");
+  tip.innerHTML = TLInfo.html(say("Approving a follow allows automatic downloads. Each download counts equally towards the quotas of the members following the series. Downloads over quota wait here.", "Un suivi validé une fois envoie ensuite chaque épisode ou chaque saison complète tout seul. Chaque téléchargement est facturé aux membres qui suivent la série, à parts égales, sur leur quota ; au-delà, il attend ici."), say("More info", "Plus d’infos"));
+  head.append(" ", tip.firstChild); section.append(head);
+  for (const f of found.follows) {
+    const card = requestNode("div", undefined, "request-follow"), text = requestNode("div");
+    text.append(requestNode("strong", `${f.title} (${f.year})`), requestNode("small", `${f.member} · ${f.episodes ? say("Episodes as they air", "Épisodes à la diffusion") : say("Complete seasons", "Saisons complètes")}`));
+    if (f.owner_follows) text.append(requestNode("small", say("Followed by the owner · no quota charge", "Suivi du propriétaire : non facturé"), "request-follow-free"));
+    card.append(text);
+    if (f.state === "pending") {
+      const actions = requestNode("div", undefined, "toolbar");
+      actions.append(requestButton(say("Approve follow", "Valider le suivi"), () => guard(async () => { await api(`member-follows/${encodeURIComponent(f.id)}/approve`, {}); await loadRequests(); }), "primary"), requestButton(say("Refuse", "Refuser"), () => guard(async () => { await api(`member-follows/${encodeURIComponent(f.id)}/refuse`, {}); await loadRequests(); })));
+      card.append(actions);
+    } else card.append(requestNode("span", f.state === "active" ? say("Active", "Actif") : say("Refused", "Refusé"), "request-follow-state"));
+    section.append(card);
+  }
+  if (found.waiting.length) {
+    section.append(requestNode("h4", say("Downloads waiting for quota", "Téléchargements en attente (quota)")), requestNode("p", say("These members have reached their quota. Sending anyway charges them for this download.", "Ces membres ont atteint leur quota. « Envoyer quand même » les facture au-delà de leur quota."), "muted"));
+    const table = requestNode("table"), body = table.createTBody();
+    for (const w of found.waiting) {
+      const tr = body.insertRow(), target = (m => m ? `S${m[1].padStart(2, "0")}E${m[2].padStart(2, "0")}` : w.target)(/^s(\d+)e(\d+)$/.exec(w.target));
+      tr.insertCell().append(requestNode("strong", `${w.title} · ${target}`), requestNode("small", w.release));
+      tr.insertCell().append(requestNode("span", w.tracker, "tag"), requestNode("small", requestBytes(w.size)));
+      tr.insertCell().textContent = `${say("Charged to", "Facturé à")} · ${w.members.join(", ")}`;
+      tr.insertCell().append(requestButton(say("Send anyway", "Envoyer quand même"), () => guard(async () => { await api(`member-follows/series/${encodeURIComponent(w.series_id)}/send`, {target: w.target}); await loadRequests(); })));
+    }
+    section.append(table);
+  }
+  host.append(section);
 }
