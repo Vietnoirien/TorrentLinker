@@ -289,7 +289,7 @@ class ArrImport:
         if app == "sonarr":
             changes["episodes"] = True  # Sonarr grabs each episode as it airs
         asked = {f"follows.{k}": v for k, v in changes.items()}
-        wanted = {**asked, "trust_names": True}
+        wanted = {**asked, "trust_names": True, "cross_seed.on_completion": True}
         hardlinks = snapshot["mediamanagement"].get("copyUsingHardlinks") is True
         if hardlinks:
             wanted["link_into_library"] = True
@@ -298,6 +298,7 @@ class ArrImport:
         out["setting:follows"] = ["imported", "switches_ticked"]
         self._switch_set("trust_names", True)
         out["setting:trust_names"] = ["imported", "switch_ticked"]
+        self._switch_set("cross_seed.on_completion", True)  # replaces cross-seed's webhook (#260)
         if hardlinks:
             self._switch_set("link_into_library", True)  # applies on one disk only (ADR-0035)
             out["setting:link_into_library"] = ["imported", "hardlinks_on"]
@@ -325,6 +326,8 @@ class ArrImport:
     def _switch_get(self, key: str) -> Any:
         if key.startswith("follows."):
             return self.follows.settings()[key.removeprefix("follows.")]
+        if key.startswith("cross_seed."):
+            return getattr(self.setup.settings.cross_seed, key.removeprefix("cross_seed."))
         if key == "trust_names":
             return self.setup.settings.release_score.get("trust_names")
         if key == "link_into_library":
@@ -337,6 +340,10 @@ class ArrImport:
     def _switch_set(self, key: str, value: Any) -> None:
         if key.startswith("follows."):
             self.follows.set_settings({key.removeprefix("follows."): value})
+        elif key.startswith("cross_seed."):
+            with self.setup.lock:
+                setattr(self.setup.settings.cross_seed, key.removeprefix("cross_seed."), value)
+                self.setup.save()
         elif key == "trust_names":
             with self.setup.lock:
                 score = {**self.setup.settings.release_score}

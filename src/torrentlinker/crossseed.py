@@ -145,6 +145,7 @@ class CrossSeed:
         self.store = setup.store
         self._blocked: dict[str, tuple[float, str]] = {}
         self._reviews = 0
+        self._downloading: set[str] = set()  # hashes seen incomplete: their completion is news
         self._lock = threading.Lock()
 
     def tell(self, event: str, row: dict, state: str, note: str = "", dedup: str = "") -> None:
@@ -202,9 +203,17 @@ class CrossSeed:
         known = self.store.crossseed_known()
         queued: list[tuple[str, str, dict]] = []
         sources: list[tuple[str, str, str, set[str]]] = []
+        fresh: set[str] = set()
         for t in self.library.client().torrents(with_files=False):
-            if t.progress < 1 or TAG in t.tags or VERIFYING in t.tags or t.state == MISSING:
+            if t.progress < 1:
+                self._downloading.add(t.hash)
                 continue
+            if TAG in t.tags or VERIFYING in t.tags or t.state == MISSING:
+                continue
+            if t.hash in self._downloading:
+                self._downloading.discard(t.hash)
+                if self.rules.on_completion:
+                    fresh.add(f"torrent:{t.hash}")
             announced = announced_trackers(t)
             sources.append((f"torrent:{t.hash}", t.name, "torrent", announced))
         for entry in list(self.library.entries) if self.rules.include_library else ():
@@ -217,7 +226,10 @@ class CrossSeed:
                 if owner[indexer.id] in announced:
                     continue  # it already is a torrent of that Tracker: one torrent per Tracker
                 if (key, indexer.id) not in known:
-                    queued.append((key, indexer.id, {"name": name, "origin": origin}))
+                    payload: dict[str, Any] = {"name": name, "origin": origin}
+                    if key in fresh:
+                        payload["fresh"] = True  # searched before the backlog, same pacing
+                    queued.append((key, indexer.id, payload))
         if queued:
             self.store.queue_crossseed(queued)
         return len(queued)
@@ -270,7 +282,7 @@ class CrossSeed:
             return False
         row = rows[0]
         key = row["source"]
-        payload = {k: row[k] for k in ("name", "origin", "attempts") if k in row}
+        payload = {k: row[k] for k in ("name", "origin", "attempts", "fresh") if k in row}
         try:
             source = self.source(key, stop, target_tracker=self.indexer_tracker(identifier))
         except SourceGone as gone:

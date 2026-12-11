@@ -553,3 +553,68 @@ def test_previously_queued_torrent_now_announces_to_target(tmp_path, monkeypatch
     monkeypatch.setattr(f.engine, "indexer_tracker", lambda identifier: "c411")
     f.run()
     assert not f.fake.searches and len(f.qbit.by_hash) == 1
+
+
+def _second_download(f: Fixture, progress: float) -> str:
+    """A second torrent of the client, `progress` done, of another folder's data."""
+    from torrentlinker.torrent_meta import read_torrent
+
+    other = f.folder.parent / "Other"
+    other.mkdir(exist_ok=True)
+    (other / "a.mkv").write_bytes(b"x" * 50_000)
+    meta = read_torrent(torrent_of(other, {}, "NEW"))
+    f.qbit.by_hash[meta.infohash] = Torrent(
+        meta.infohash, meta.name, f.folder.parent, dict(meta.files), frozenset(), progress,
+        "downloading" if progress < 1 else "uploading", category="Series",
+    )  # fmt: skip
+    return meta.infohash
+
+
+def test_a_completed_download_is_searched_before_the_paced_backlog(tmp_path, monkeypatch):
+    f = Fixture(tmp_path, monkeypatch, EPISODES)
+    new = _second_download(f, 0.4)
+    f.engine.enqueue()  # the backlog: the first torrent; the download is not complete
+    f.engine.rules.on_completion = True
+    f.qbit.by_hash[new] = replace(f.qbit.by_hash[new], progress=1.0, state="uploading")
+
+    f.engine.enqueue()
+
+    queued = [r["source"] for r in f.setup.store.crossseed_rows("queued", "other")]
+    assert queued[0] == "torrent:" + new and len(queued) == 2
+    assert f.setup.store.crossseed_rows("queued", "other")[0]["fresh"] is True
+
+
+def test_with_the_switch_off_a_completed_download_waits_in_the_backlog(tmp_path, monkeypatch):
+    f = Fixture(tmp_path, monkeypatch, EPISODES)
+    new = _second_download(f, 0.4)
+    f.engine.enqueue()
+    f.qbit.by_hash[new] = replace(f.qbit.by_hash[new], progress=1.0, state="uploading")
+
+    f.engine.enqueue()
+
+    queued = [r["source"] for r in f.setup.store.crossseed_rows("queued", "other")]
+    assert queued[-1] == "torrent:" + new
+    assert "fresh" not in f.setup.store.crossseed_rows("queued", "other")[-1]
+
+
+def test_a_completion_search_goes_through_the_same_review_rules(tmp_path, monkeypatch):
+    f = Fixture(tmp_path, monkeypatch, EPISODES)
+    f.engine.rules.on_completion = True
+    new = _second_download(f, 0.4)
+    f.engine.enqueue()
+    f.qbit.by_hash[new] = replace(f.qbit.by_hash[new], progress=1.0, state="uploading")
+    f.engine.rules.auto_add = False
+    f.engine.enqueue()
+    f.offer()
+    assert f.engine.search_next("other", f.stop)  # the completion first
+    assert f.engine.search_next("other", f.stop)  # then the backlog
+    assert f.rows("verifying") == []  # a Match still waits for the Owner's review rules
+    assert len(f.rows("review")) == 1
+
+
+def test_the_switch_is_a_cross_seed_rule_off_by_default(tmp_path, monkeypatch):
+    f = Fixture(tmp_path, monkeypatch, EPISODES)
+    assert f.setup.settings.cross_seed.on_completion is False
+    from torrentlinker.web.setup import CrossSeedRules
+
+    assert f.setup.set_cross_seed(CrossSeedRules(on_completion=True))["on_completion"] is True

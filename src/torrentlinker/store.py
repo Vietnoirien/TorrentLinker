@@ -410,8 +410,11 @@ class Store:
             query += " AND indexer_id=?"
             args.append(indexer_id)
         with self._lock:
+            # A search queued by a completed download (#260) goes before the paced backlog.
+            first = "json_extract(payload, '$.fresh') DESC, " if state == "queued" else ""
             rows = self._db.execute(
-                query + f" ORDER BY updated {'DESC' if newest else 'ASC'} LIMIT ?", [*args, limit]
+                query + f" ORDER BY {first}updated {'DESC' if newest else 'ASC'} LIMIT ?",
+                [*args, limit],
             ).fetchall()
         return [
             {

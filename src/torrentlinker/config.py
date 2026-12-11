@@ -134,6 +134,9 @@ class CrossSeedSettings:
     paused: bool = False
     enabled: bool = False
     include_library: bool = False
+    # A download that completes is searched at once, ahead of the paced backlog (#260); off
+    # by default, ticked by an Import. It needs Cross-seed itself to be enabled.
+    on_completion: bool = False
 
 
 def _is_tr4ker_host(url: str) -> bool:
