@@ -150,6 +150,45 @@ def proof(setup, item, root, local, events, found):
     return None, "ambiguous_torrent_file" if choices else "torrent_file_differs"
 
 
+def follows_title(bucket, record):
+    """Whether Import gives this film a follow: monitored, identified, and either held with a
+    verified path or without a file yet (wanted)."""
+    if not record.get("monitored") or not record.get("tmdb_id"):
+        return False
+    return (bucket == "imported" and record["reason"] == "verified_path") or (
+        bucket == "skipped" and record["reason"] == "no_file"
+    )
+
+
+def adoption(queue, parent_key, found, titles):
+    """The downloads still pending in the Source's queue, as Import would adopt them (#258):
+    the title's follow, and the folder the torrent downloads in (an Auto provenance)."""
+    adopted = []
+    for row in queue:
+        download = str(row.get("downloadId") or "").casefold()
+        title = titles.get(row.get(parent_key))
+        entry = dict(
+            title=row.get("title") or "",
+            movie_id=row.get(parent_key),
+            download_id=download,
+            follow=bool(title and follows_title(*title)),
+            auto=False,
+            folder=None,
+            client_id=None,
+            reason="adopted",
+        )
+        if str(row.get("protocol", "")).lower() == "usenet":
+            entry["reason"] = "usenet"
+        elif not found.get(download):
+            entry["reason"] = "torrent_missing"
+        else:
+            profile, torrent, mapper, _ = found[download][0]
+            folder = Path(mapper.to_local(str(torrent.save_path)))
+            entry.update(auto=True, folder=str(folder), client_id=profile)
+        adopted.append(entry)
+    return adopted
+
+
 def series_identities(setup, titles):
     ids = {t["id"]: t.get("tmdbId") for t in titles}
     missing = {
@@ -208,6 +247,11 @@ def preview(setup, source, app):
             str(row["downloadId"]).casefold()
             for row in history
             if row.get("downloadId") and row.get("eventType") == "downloadFolderImported"
+        }
+        | {
+            str(row["downloadId"]).casefold()
+            for row in queue
+            if row.get("downloadId") and str(row.get("protocol", "")).lower() != "usenet"
         },
     )
     records = {bucket: [] for bucket in BUCKETS}
@@ -363,6 +407,12 @@ def preview(setup, source, app):
                     file_id=episode.get("episodeFileId"),
                     local_path=location[2],
                 )
+    by_parent = {
+        r["id"]: (bucket, r)
+        for bucket, entries in records.items()
+        for r in entries
+        if r["kind"] == kind
+    }
     for kind, entries in {**inventory, "queue": queue}.items():
         for row in entries:
             unsupported = str(row.get("protocol", "")).lower() == "usenet"
@@ -378,4 +428,5 @@ def preview(setup, source, app):
         "counts": {k: len(v) for k, v in records.items()},
         "records": records,
         "profiles": translated,
+        "adoption": adoption(queue, parent_key, found, by_parent),
     }

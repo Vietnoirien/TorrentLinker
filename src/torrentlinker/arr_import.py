@@ -51,8 +51,10 @@ class ArrImport:
         *,
         clock: Callable[[], float] = time.time,
         make_source: Callable[[App], ArrSource] | None = None,
+        board=None,
     ) -> None:
         self.setup, self.follows, self.storage, self.clock = setup, follows, storage, clock
+        self.board = board  # Organisation's board: the roles an adopted download's folder gets
         self.connections = ArrConnections(setup)
         self.make_source = make_source or self.connections.source
         self.dir = self.connections.path.parent / "arr-import"
@@ -67,14 +69,30 @@ class ArrImport:
                     source TEXT, kind TEXT, source_id TEXT, tmdb TEXT DEFAULT '',
                     title TEXT DEFAULT '', library TEXT DEFAULT '', follow TEXT DEFAULT '',
                     evidence TEXT DEFAULT '{}', digest TEXT, created_run TEXT, run TEXT,
-                    updated REAL, PRIMARY KEY(source, kind, source_id));
+                    updated REAL, follow_made INTEGER DEFAULT 0, follow_fp TEXT DEFAULT '',
+                    PRIMARY KEY(source, kind, source_id));
                 -- "Never propose" marks, from the Source's exclusions: no existing mechanism
                 -- keeps a title the Owner never wants proposed.
                 CREATE TABLE IF NOT EXISTS arr_never_propose (
                     source TEXT, tmdb TEXT, title TEXT DEFAULT '', year TEXT DEFAULT '',
                     created_run TEXT, run TEXT, PRIMARY KEY(source, tmdb));
+                -- A download pending in the Source's queue at import (#258): its title's follow
+                -- and the provenance its folder gave.
+                CREATE TABLE IF NOT EXISTS arr_adoption (
+                    source TEXT, download_id TEXT, title TEXT DEFAULT '', movie_id TEXT DEFAULT '',
+                    follow TEXT DEFAULT '', marked INTEGER DEFAULT 0, folder TEXT DEFAULT '',
+                    provenance TEXT DEFAULT '', role_set INTEGER DEFAULT 0,
+                    created_run TEXT, run TEXT, updated REAL,
+                    PRIMARY KEY(source, download_id));
                 """
             )
+            have = {r[1] for r in self.db.execute("PRAGMA table_info(arr_record)")}
+            for column, ddl in (
+                ("follow_made", "INTEGER DEFAULT 0"),
+                ("follow_fp", "TEXT DEFAULT ''"),
+            ):
+                if column not in have:
+                    self.db.execute(f"ALTER TABLE arr_record ADD COLUMN {column} {ddl}")
 
     # -- Runs --------------------------------------------------------------------------------
 
@@ -131,6 +149,8 @@ class ArrImport:
             "probe_failures": journal.get("probe_failures", 0),
             "last_probe": journal.get("last_probe"),
             "deletable": journal.get("deletable", []) if journal.get("takeover") else [],
+            "adopted": journal.get("adopted", []),
+            "rollback": journal.get("rollback"),
         }
 
     def run(self, app: App, *, confirm_disable_clients: bool = False) -> dict[str, Any]:
@@ -182,6 +202,7 @@ class ArrImport:
             self._save(journal)
         self._profiles(snapshot, journal)
         self._films(app, snapshot, journal)
+        self._adopt(app, snapshot, journal)
         self._exclusions(app, snapshot, journal)
         journal["deletable"] = self._deletable(app, snapshot)
         journal["stop_hint"] = self._stop_hint(app, snapshot)
@@ -256,19 +277,60 @@ class ArrImport:
         }
         if any(profiles.get(i, {}).get("upgradeAllowed") for i in used):
             changes["upgrade"] = True
+        asked = {f"follows.{k}": v for k, v in changes.items()}
+        wanted = {**asked, "trust_names": True}
+        hardlinks = snapshot["mediamanagement"].get("copyUsingHardlinks") is True
+        if hardlinks:
+            wanted["link_into_library"] = True
+        before = {key: self._switch_get(key) for key in wanted}
         self.follows.set_settings(changes)
         out["setting:follows"] = ["imported", "switches_ticked"]
-        with self.setup.lock:
-            score = {**self.setup.settings.release_score, "trust_names": True}
-            self.setup.settings.release_score = score
-            self.setup.save()
+        self._switch_set("trust_names", True)
         out["setting:trust_names"] = ["imported", "switch_ticked"]
-        if snapshot["mediamanagement"].get("copyUsingHardlinks") is True:
-            self.storage.set_link_into_library(True)  # applies on one disk only (ADR-0035)
+        if hardlinks:
+            self._switch_set("link_into_library", True)  # applies on one disk only (ADR-0035)
             out["setting:link_into_library"] = ["imported", "hardlinks_on"]
         else:
             out["setting:link_into_library"] = ["skipped", "hardlinks_off"]
+        templates = {
+            f"naming:{lib}": self._switch_get(f"naming:{lib}")
+            for lib in {lib["path"] for lib in self.follows.libraries()}
+        }
         out["setting:naming"] = self._naming(snapshot, movies)
+        after = {key: self._switch_get(key) for key in (*wanted, *templates)}
+        before.update(templates)
+        # What this run ticked, to undo it in a rollback: only the switches it changed.
+        journal["switch_changes"] = [
+            {"switch": key, "before": before[key], "after": after[key]}
+            for key in before
+            if before[key] != after[key]
+        ]
+
+    def _switch_get(self, key: str) -> Any:
+        if key.startswith("follows."):
+            return self.follows.settings()[key.removeprefix("follows.")]
+        if key == "trust_names":
+            return self.setup.settings.release_score.get("trust_names")
+        if key == "link_into_library":
+            return self.storage.link_into_library()
+        return self.storage.templates().get(key.removeprefix("naming:"), {}).get("film", "")
+
+    def _switch_set(self, key: str, value: Any) -> None:
+        if key.startswith("follows."):
+            self.follows.set_settings({key.removeprefix("follows."): value})
+        elif key == "trust_names":
+            with self.setup.lock:
+                score = {**self.setup.settings.release_score}
+                if value is None:
+                    score.pop("trust_names", None)
+                else:
+                    score["trust_names"] = value
+                self.setup.settings.release_score = score
+                self.setup.save()
+        elif key == "link_into_library":
+            self.storage.set_link_into_library(bool(value))
+        else:
+            self.storage.set_template(key.removeprefix("naming:"), "film", str(value or ""))
 
     def _profiles(self, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
         """Each quality profile's ReleaseScore profile, written (or updated) by name (#257)."""
@@ -282,9 +344,15 @@ class ArrImport:
             profiles = {
                 n: p.model_dump() for n, p in Preferences.model_validate(score).profiles.items()
             }
+            created = journal.setdefault("profiles_made", {})
             for entry in found:
                 made = entry["release_score"]
-                profiles[made["name"]] = Profile.model_validate(made["profile"]).model_dump()
+                dump = Profile.model_validate(made["profile"]).model_dump()
+                if made["name"] not in profiles:
+                    created[made["name"]] = dump  # this run made it: a rollback removes it
+                elif made["name"] in created:
+                    created[made["name"]] = dump
+                profiles[made["name"]] = dump
             self.setup.settings.release_score = {**score, "profiles": profiles}
             self.setup.save()
         self._save(journal)
@@ -388,23 +456,29 @@ class ArrImport:
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         with self.lock:
             old = self.db.execute(
-                "SELECT digest, follow FROM arr_record WHERE source=? AND kind='movie' "
-                "AND source_id=?",
+                "SELECT digest, follow, follow_made, follow_fp FROM arr_record "
+                "WHERE source=? AND kind='movie' AND source_id=?",
                 (app, str(movie["id"])),
             ).fetchone()
         follow = old["follow"] if old else ""
+        made, fingerprint = (old["follow_made"], old["follow_fp"]) if old else (0, "")
         if movie.get("monitored") and (not old or old["digest"] != digest or not follow):
-            follow = self._follow(
+            follow, created = self._follow(
                 app, journal, movie, tmdb, library, held, bool(old and old["follow"]), translation
             )
+            if not (old and old["follow"] == follow):
+                made = int(created)
+            fingerprint = self.follows.fingerprint(follow)
         counts = journal["records"]
         with self.lock, self.db:
             if old is None:
                 self.db.execute(
-                    "INSERT INTO arr_record VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO arr_record (source, kind, source_id, tmdb, title, library, "
+                    "follow, evidence, digest, created_run, run, updated, follow_made, follow_fp) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (app, "movie", str(movie["id"]), tmdb, movie["title"], library, follow,
                      json.dumps(evidence), digest, journal["run_id"], journal["run_id"],
-                     self.clock()),
+                     self.clock(), made, fingerprint),
                 )  # fmt: skip
                 counts["created"] += 1
             elif old["digest"] == digest and old["follow"] == follow:
@@ -416,9 +490,10 @@ class ArrImport:
             else:
                 self.db.execute(
                     "UPDATE arr_record SET tmdb=?, title=?, library=?, follow=?, evidence=?, "
-                    "digest=?, run=?, updated=? WHERE source=? AND kind='movie' AND source_id=?",
+                    "digest=?, run=?, updated=?, follow_made=?, follow_fp=? "
+                    "WHERE source=? AND kind='movie' AND source_id=?",
                     (tmdb, movie["title"], library, follow, json.dumps(evidence), digest,
-                     journal["run_id"], self.clock(), app, str(movie["id"])),
+                     journal["run_id"], self.clock(), made, fingerprint, app, str(movie["id"])),
                 )  # fmt: skip
                 counts["updated"] += 1
 
@@ -443,8 +518,11 @@ class ArrImport:
             "upgrade_to": entry["upgrade_to"],
         }
 
-    def _follow(self, app, journal, movie, tmdb, library, held, ours, translation) -> str:
-        """The film's follow: created once, never duplicated, its library kept (#247)."""
+    def _follow(
+        self, app, journal, movie, tmdb, library, held, ours, translation
+    ) -> tuple[str, bool]:
+        """The film's follow and whether this call made it: created once, never duplicated,
+        its library kept (#247)."""
         existing = self.follows.by_tmdb(tmdb)
         if existing is None:
             body: dict[str, Any] = {
@@ -457,14 +535,244 @@ class ArrImport:
                 body["held_by"] = f"{app}:{journal['run_id']}"
             if held:  # the Library has not scanned this film yet: nothing is downloaded for it
                 body["auto"] = False
-            return str(self.follows.create({**body, **translation})["id"])
+            return str(self.follows.create({**body, **translation})["id"]), True
         if ours and (
             existing["library"] != library or any(existing[k] != v for k, v in translation.items())
         ):
             self.follows.update(existing["id"], {"library": library, **translation})
         elif library not in ("", "auto"):
             self.follows.remember_library("film", tmdb, library)
-        return str(existing["id"])
+        return str(existing["id"]), False
+
+    # -- Adoption of the queue (#258) -------------------------------------------------------
+
+    def _provenance(self, folder: str) -> str:
+        """The configured Download Folder that is, or holds, the download's folder: the only
+        folders a role goes to. The narrowest one wins."""
+        if self.board is None:
+            return ""
+        here = Path(folder)
+        inside = [p for p in map(Path, self.board.download_folders()) if here.is_relative_to(p)]
+        return str(max(inside, key=lambda p: len(p.parts))) if inside else ""
+
+    def _adopt(self, app: str, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
+        """Downloads pending in the Source's queue: the title's follow counts the torrent as
+        sent, and its folder becomes an Auto provenance, so the torrent is ranged when it
+        completes after the takeover. Until then #241's guard keeps the folder the Source's."""
+        from torrentlinker.file_storage import StorageError
+
+        adopted = []
+        for entry in snapshot["preview"].get("adoption", []):
+            download, reason = entry["download_id"], entry["reason"]
+            with self.lock:
+                record = self.db.execute(
+                    "SELECT follow FROM arr_record WHERE source=? AND kind='movie' AND source_id=?",
+                    (app, str(entry["movie_id"])),
+                ).fetchone()
+                old = self.db.execute(
+                    "SELECT * FROM arr_adoption WHERE source=? AND download_id=?", (app, download)
+                ).fetchone()
+            follow = record["follow"] if record else ""
+            marked = bool(old and old["marked"])
+            if follow and download and not marked:
+                marked = self.follows.adopt(follow, download, entry["title"])
+            provenance, role_set = "", bool(old and old["role_set"])
+            auto = False
+            if entry["folder"]:
+                provenance = self._provenance(entry["folder"])
+                board = self.board
+                role = board.roles().get(provenance) if board and provenance else None
+                if not provenance:
+                    reason = "no_download_folder"
+                elif role == "lib":
+                    reason = "folder_is_library"
+                else:
+                    if role != "prov":
+                        try:
+                            board.set_role(provenance, "prov")
+                            role_set = True
+                        except StorageError:
+                            reason = "role_refused"
+                    if board.roles().get(provenance) == "prov":
+                        auto = board.auto_of(provenance)
+                        reason = "adopted" if auto else "auto_off"
+            if download and (follow or auto):
+                with self.lock, self.db:
+                    self.db.execute(
+                        "INSERT INTO arr_adoption VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(source, download_id) DO UPDATE SET title=excluded.title, "
+                        "follow=excluded.follow, marked=excluded.marked, folder=excluded.folder, "
+                        "provenance=excluded.provenance, role_set=excluded.role_set, "
+                        "run=excluded.run, updated=excluded.updated",
+                        (app, download, entry["title"], str(entry["movie_id"] or ""), follow,
+                         int(marked), entry["folder"] or "", provenance, int(role_set),
+                         journal["run_id"], journal["run_id"], self.clock()),
+                    )  # fmt: skip
+            adopted.append(
+                {
+                    "title": entry["title"],
+                    "download_id": download,
+                    "follow": bool(follow),
+                    "auto": auto,
+                    "folder": entry["folder"],
+                    "provenance": provenance,
+                    "reason": reason,
+                }
+            )
+        journal["adopted"] = adopted
+        self._save(journal)
+
+    # -- Rollback (#258) ---------------------------------------------------------------------
+
+    def rollback(self, app: App, run_id: str) -> dict[str, Any]:
+        """Undo one run. Before the takeover every record stamped with its id goes; after it,
+        only the records unchanged since, and the switches it ticked are unticked. The others
+        are kept and listed. Files stay where Tâches put them, and nothing is written to the
+        Source: this never opens a connection to it."""
+        if not self._running.acquire(blocking=False):
+            raise ValueError("An import is running.")
+        try:
+            journal = next((j for j in self._journals(app) if j["run_id"] == run_id), None)
+            if journal is None:
+                raise ValueError("This import run does not exist.")
+            if journal.get("rollback"):
+                return journal["rollback"]  # done already: nothing happens twice
+            taken = bool(journal.get("takeover") or self._taken(app))
+            removed: list[dict[str, str]] = []
+            kept: list[dict[str, str]] = []
+            unticked: list[dict[str, Any]] = []
+            kept_follows = self._rollback_records(app, run_id, taken, removed, kept)
+            self._rollback_adoptions(app, run_id, taken, removed, kept)
+            self._rollback_never_propose(app, run_id, removed)
+            self._rollback_profiles(journal, taken, kept_follows, removed, kept)
+            if taken:
+                for change in journal.get("switch_changes", []):
+                    key = change["switch"]
+                    if self._switch_get(key) != change["after"]:
+                        kept.append(
+                            {"kind": "switch", "title": key, "id": key, "reason": "changed_since"}
+                        )
+                        continue
+                    self._switch_set(key, change["before"])
+                    unticked.append(
+                        {"switch": key, "from": change["after"], "to": change["before"]}
+                    )
+            result = {
+                "run_id": run_id,
+                "source": app,
+                "taken_over": taken,
+                "removed": removed,
+                "kept": kept,
+                "unticked": unticked,
+                "at": self.clock(),
+            }
+            journal["rollback"], journal["status"] = result, "rolled_back"
+            self._save(journal)
+            return result
+        finally:
+            self._running.release()
+
+    def _rollback_records(self, app, run_id, taken, removed, kept) -> set[str]:
+        """The films' records and the follows this run made. Returns the follows kept."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM arr_record WHERE source=? AND created_run=? ORDER BY source_id",
+                (app, run_id),
+            ).fetchall()
+        kept_follows: set[str] = set()
+        for row in rows:
+            item = {"kind": row["kind"], "title": row["title"], "id": row["source_id"]}
+            follow = row["follow"]
+            if follow and row["follow_made"]:
+                try:
+                    current = self.follows.follow(follow)
+                except ValueError:
+                    current = None
+                if current is not None:
+                    if taken and self.follows.fingerprint(follow) != row["follow_fp"]:
+                        kept.append({**item, "reason": "changed_since"})
+                        kept_follows.add(current["profile"])
+                        continue
+                    self.follows.remove(follow)
+                    self.follows.remember_library("film", row["tmdb"], "auto")
+            with self.lock, self.db:
+                self.db.execute(
+                    "DELETE FROM arr_record WHERE source=? AND kind=? AND source_id=?",
+                    (app, row["kind"], row["source_id"]),
+                )
+            removed.append(item)
+        return kept_follows
+
+    def _rollback_adoptions(self, app, run_id, taken, removed, kept) -> None:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM arr_adoption WHERE source=? AND created_run=? ORDER BY download_id",
+                (app, run_id),
+            ).fetchall()
+        board = self.board
+        for row in rows:
+            item = {"kind": "adoption", "title": row["title"], "id": row["download_id"]}
+            prov = row["provenance"]
+            if row["role_set"] and board is not None and board.roles().get(prov) == "prov":
+                with self.lock:
+                    shared = self.db.execute(
+                        "SELECT 1 FROM arr_adoption WHERE provenance=? AND role_set=1 "
+                        "AND NOT (source=? AND download_id=?)",
+                        (prov, app, row["download_id"]),
+                    ).fetchone()
+                link = board.storage.board()["links"].get(prov, {})
+                if taken and link:
+                    kept.append({**item, "reason": "changed_since"})
+                    continue
+                if not shared:
+                    board.set_role(prov, "none")
+            if row["marked"] and row["follow"]:
+                self.follows.unadopt(row["follow"], row["download_id"])
+            with self.lock, self.db:
+                self.db.execute(
+                    "DELETE FROM arr_adoption WHERE source=? AND download_id=?",
+                    (app, row["download_id"]),
+                )
+            removed.append(item)
+
+    def _rollback_never_propose(self, app, run_id, removed) -> None:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM arr_never_propose WHERE source=? AND created_run=? ORDER BY tmdb",
+                (app, run_id),
+            ).fetchall()
+        for row in rows:
+            with self.lock, self.db:
+                self.db.execute(
+                    "DELETE FROM arr_never_propose WHERE source=? AND tmdb=?", (app, row["tmdb"])
+                )
+            removed.append({"kind": "never_propose", "title": row["title"], "id": row["tmdb"]})
+
+    def _rollback_profiles(self, journal, taken, kept_follows, removed, kept) -> None:
+        """The ReleaseScore profiles this run made, unless changed since or still used."""
+        from torrentlinker.release_score.preferences import Preferences
+
+        made = journal.get("profiles_made", {})
+        if not made:
+            return
+        with self.setup.lock:
+            score = dict(self.setup.settings.release_score)
+            profiles = {
+                n: p.model_dump() for n, p in Preferences.model_validate(score).profiles.items()
+            }
+            for name, dump in sorted(made.items()):
+                if name not in profiles:
+                    continue
+                item = {"kind": "profile", "title": name, "id": name}
+                if name in kept_follows:
+                    kept.append({**item, "reason": "used_by_kept_follow"})
+                elif taken and profiles[name] != dump:
+                    kept.append({**item, "reason": "changed_since"})
+                else:
+                    del profiles[name]
+                    removed.append(item)
+            self.setup.settings.release_score = {**score, "profiles": profiles}
+            self.setup.save()
 
     # -- Exclusions --------------------------------------------------------------------------
 

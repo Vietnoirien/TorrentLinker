@@ -15,6 +15,7 @@ disk-reserve checks. A followed film remembers its library for Auto (#247).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -603,6 +604,39 @@ class Follows:
             raise ValueError(
                 f"{source} gère encore ce film : le suivi démarre quand {source} s'arrête."
             )
+
+    def adopt(self, identifier: str, infohash: str, name: str) -> bool:
+        """A download another app started for this title (#258): the follow counts it as sent,
+        so it does not search again, and its completion keeps the title's library. Nothing is
+        replaced when the follow already sent a release."""
+        row = self._row(identifier)
+        if row["sent"]:
+            return False
+        sent = {"hash": infohash.lower(), "title": name, "adopted": True, "at": self.clock()}
+        self._write(identifier, {"sent": json.dumps({**sent, "auto": False}), "found": ""})
+        return True
+
+    def unadopt(self, identifier: str, infohash: str) -> None:
+        """Undo `adopt` when the follow still holds that adopted download."""
+        try:
+            row = self._row(identifier)
+        except ValueError:
+            return
+        sent = row["sent"] or {}
+        if sent.get("adopted") and sent.get("hash") == infohash.lower():
+            self._write(identifier, {"sent": "", "watch": ""})
+
+    #: The fields the Owner sets on a follow: an import's rollback tells a follow it left
+    #: alone from one the Owner changed since (#258).
+    FINGERPRINT = (
+        "client", "library", "delay", "profile", "auto", "retry", "upgrade", "cutoff",
+        "keep_library", "rules", "upgrade_to",
+    )  # fmt: skip
+
+    def fingerprint(self, identifier: str) -> str:
+        row = self._row(identifier)
+        facts = {k: row[k] for k in self.FINGERPRINT}
+        return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
     def release_holds(self, source: str) -> int:
         """Takeover of a Source (#256): its imported follows start on the next tick."""

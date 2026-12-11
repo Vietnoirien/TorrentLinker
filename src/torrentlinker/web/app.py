@@ -786,7 +786,7 @@ def create_app(
     arr_guard = ArrGuard(service)
     file_storage.owner_of = arr_guard.owner
     agent_service.feed_control.follows.libraries = board.libraries
-    auto_tidy = AutoTidy(
+    auto_tidy = app.state.auto_tidy = AutoTidy(
         directory,
         ranger.enqueue,
         release_media=release_media,
@@ -1382,7 +1382,7 @@ def create_app(
     from torrentlinker.arr_import import ArrImport
 
     arr_import = app.state.arr_import = ArrImport(
-        service, agent_service.feed_control.follows, file_storage
+        service, agent_service.feed_control.follows, file_storage, board=board
     )
     agent_service.feed_control.watchers.append(arr_import.watch)
 
@@ -1402,6 +1402,10 @@ def create_app(
     @app.get("/api/arr/{source}/import/{run_id}")
     def import_arr_run(source: ArrApp, run_id: str) -> dict:
         return arr_import.status(source, run_id)
+
+    @app.post("/api/arr/{source}/import/{run_id}/rollback")
+    def rollback_arr_import(source: ArrApp, run_id: str) -> dict:
+        return arr_import.rollback(source, run_id)
 
     @app.post("/api/arr/{source}/disconnect")
     def disconnect_arr(source: ArrApp) -> dict:
