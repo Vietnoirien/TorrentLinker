@@ -118,6 +118,8 @@ window.addEventListener("message", async (event) => {
         value = await api("arr/radarr/import");
       else if (body.action === "download-clients" && body.app === "radarr")
         value = await api("arr/radarr/download-clients");
+      else if (body.action === "rollback" && body.app === "radarr" && /^[a-zA-Z0-9_-]+$/.test(body.value?.run_id || ""))
+        value = await api(`arr/radarr/import/${body.value.run_id}/rollback`, {});
       else {
         if (!["sonarr", "radarr"].includes(body.app) ||
             !["test", "connect", "disconnect", "preview", "import"].includes(body.action))

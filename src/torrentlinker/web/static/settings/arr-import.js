@@ -133,11 +133,12 @@ function arrAgo(epoch) {
   if (s < 5400) return say(`${Math.round(s / 60)} min ago`, `il y a ${Math.round(s / 60)} min`);
   return say(`${Math.round(s / 3600)} h ago`, `il y a ${Math.round(s / 3600)} h`);
 }
-const arrState = (imp) => ({ running: "running", interrupted: "running", waiting: "waiting", taken_over: "done" }[imp.status] || "running");
+const arrState = (imp) => ({ running: "running", interrupted: "running", waiting: "waiting", taken_over: "done", rolled_back: "rolled" }[imp.status] || "running");
 const arrStateLabel = (imp) => ({
   running: say("In progress", "En cours"),
   waiting: say("Waiting for Radarr to stop", "En attente de l’arrêt de Radarr"),
   done: say("Done", "Terminé"),
+  rolled: say("Rolled back", "Annulé"),
 }[arrState(imp)]);
 // A command (docker stop radarr) gets a code chip and a copy button; a sentence stays text.
 const arrIsCommand = (hint) => /^[a-z][a-z0-9_-]*( \S+)+$/.test(hint) && !/[.…!]$/.test(hint);
@@ -164,6 +165,14 @@ function arrStage(imp) {
       else hint.append(element("span", imp.stop_hint));
       box.append(hint);
     }
+  } else if (state === "rolled") {
+    const out = imp.rollback, made = (...kinds) => out.removed.filter((r) => kinds.includes(r.kind)).length;
+    title.append(element("span", "↺", "ai-ok"), say("Import rolled back", "Import annulé"), " ",
+      arrInfo(say("Unchanged records were removed, the ones you changed since were kept. Nothing was written to Radarr, and the files stay where Tâches put them.", "Les enregistrements inchangés ont été retirés, ceux que vous avez modifiés depuis sont gardés. Rien n’a été écrit dans Radarr, et les fichiers restent où Tâches les a rangés.")));
+    line.textContent = `${arrNumber(made("movie", "episode"))} ` + say("follows removed", "suivis retirés") + ` · ${arrNumber(made("adoption"))} ` + say("adopted downloads removed", "téléchargements adoptés retirés") +
+      ` · ${arrNumber(out.unticked.length)} ` + say("settings unticked", "réglages décochés") + " · " + arrAgo(out.at);
+    box.append(title, line);
+    return box;
   } else {
     title.append(element("span", "✓", "ai-ok"), say("TorrentLinker has taken over", "TorrentLinker a pris la main"));
     line.textContent = imp.takeover?.how === "confirmed"
@@ -214,6 +223,8 @@ function arrBuckets(imp) {
     }
     wrap.append(details);
   }
+  const adopted = imp.status === "rolled_back" ? null : arrAdopted(imp);
+  if (adopted) wrap.append(adopted);
   return wrap;
 }
 function arrTicked(imp) {
@@ -238,17 +249,177 @@ function arrTicked(imp) {
   wrap.append(list);
   return wrap;
 }
-function arrBody(imp) {
+function arrBody(imp, onRollback) {
   const body = element("div", undefined, "ai-body");
   body.append(arrStage(imp));
   if (arrState(imp) === "done" && imp.deletable?.length) body.append(arrCleanup(imp));
-  body.append(arrBuckets(imp), arrTicked(imp));
+  body.append(arrBuckets(imp));
+  if (arrState(imp) === "rolled") body.append(arrKept(imp));
+  else body.append(arrTicked(imp));
+  if (imp.profiles?.length) { const p = arrProfiles(imp.profiles); p.classList.add("ai-wide"); body.append(p); }
+  if (arrState(imp) === "done" && onRollback) { const bar = arrRollbackBar(imp, onRollback); bar.classList.add("ai-wide"); body.append(bar); }
   return body;
 }
 const arrBlank = () => ({
   status: "running", counts: { imported: 0, skipped: 0, conflicted: 0, unsupported: 0 }, reasons: {},
-  records: { created: 0, updated: 0, unchanged: 0 }, takeover: null, stop_hint: "", deletable: [], error: "",
+  records: { created: 0, updated: 0, unchanged: 0 }, takeover: null, stop_hint: "", deletable: [], error: "", adopted: [], profiles: [],
 });
+
+// ---- #257: what each quality profile becomes ---------------------------------------------------------------
+const arrFields = () => ({ quality: say("Quality", "Qualité"), audio: say("Language", "Langue"), group: say("Release group", "Groupe de release"), size: say("Size", "Taille") });
+const arrGo = (bytes) => `${Math.round(bytes / 1024 ** 3 * 10) / 10}`.replace(".", say(".", ",")) + say(" GB", " Go");
+function arrRulesText(profile) {
+  const rules = profile.rules || {}, quality = rules.required?.quality || [], parts = [];
+  if (quality.length) parts.push(say("Requires ", "Exige ") + quality.join(say(" or ", " ou ")));
+  else parts.push(say("Accepts every quality", "Accepte toutes les qualités"));
+  if (rules.preferred?.quality?.length) parts.push(say("prefers ", "préfère ") + rules.preferred.quality[0]);
+  parts.push(profile.upgrade_allowed && profile.upgrade_to ? say("upgrades up to ", "mise à niveau jusqu’à ") + profile.upgrade_to : say("no upgrade", "pas de mise à niveau"));
+  if (rules.min_size && rules.max_size) parts.push(say("size ", "taille ") + arrGo(rules.min_size) + say(" to ", " à ") + arrGo(rules.max_size));
+  else if (rules.max_size) parts.push(say("size up to ", "taille jusqu’à ") + arrGo(rules.max_size));
+  else if (rules.min_size) parts.push(say("size from ", "taille à partir de ") + arrGo(rules.min_size));
+  else parts.push(say("no size limit", "aucune limite de taille"));
+  return parts.join(" · ");
+}
+function arrFormatBecomes(profile, format) {
+  const field = arrFields()[format.field] || format.field;
+  if (format.field === "size") return say("Size: limit", "Taille : limite");
+  const tongue = { fr: say("French", "français"), en: say("English", "anglais") };
+  const values = (format.values || []).map((v) => (format.field === "audio" && tongue[v]) || v).join(", ");
+  const rules = profile.rules || {};
+  const how = format.score < 0 ? say("avoids", "évite") : rules.required?.[format.field] ? say("requires", "exige") : say("prefers", "préfère");
+  return `${field} : ${how} ${values}`;
+}
+function arrProfileRow(profile) {
+  const details = element("details", undefined, "ai-profile"), summary = element("summary");
+  const dropped = profile.custom_formats?.dropped || [], translated = profile.custom_formats?.translated || [];
+  const name = element("span", undefined, "ai-profile-name");
+  name.append(element("b", profile.name), element("span", "→", "ai-arrow"), element("span", profile.release_score?.name || profile.name));
+  const tail = element("span", undefined, "ai-profile-tail");
+  if (dropped.length) tail.append(element("span", say(`${dropped.length} dropped`, `${dropped.length} abandonné${dropped.length > 1 ? "s" : ""}`), "ai-chip ai-chip-warn"));
+  summary.append(name, tail);
+  details.append(summary, element("p", arrRulesText(profile), "ai-rules"));
+  for (const note of profile.notes || []) details.append(element("p", note, "muted ai-rules"));
+  if (translated.length) {
+    const head = element("h5", say("Custom formats translated", "Formats personnalisés repris") + " · " + translated.length, "ai-sub");
+    const list = element("ul", undefined, "ai-formats");
+    for (const f of translated) {
+      const li = element("li");
+      li.append(element("span", f.name), element("span", "→", "ai-arrow"), element("span", arrFormatBecomes(profile, f), "muted"));
+      list.append(li);
+    }
+    details.append(head, list);
+  }
+  if (dropped.length) {
+    const head = element("h5", say("Dropped", "Abandonnés") + " · " + dropped.length, "ai-sub");
+    head.append(" ", arrInfo(say("ReleaseScore cannot test these. They are left out, so a release they used to forbid or favour is scored without them.", "ReleaseScore ne sait pas les tester. Ils sont laissés de côté : une release qu’ils interdisaient ou favorisaient est notée sans eux.")));
+    const list = element("ul", undefined, "ai-formats ai-dropped");
+    for (const f of dropped) {
+      const li = element("li");
+      li.append(element("span", f.name), element("span", f.reason, "muted"));
+      list.append(li);
+    }
+    details.append(head, list);
+  }
+  return details;
+}
+const arrProfilesTip = () => say("Each Radarr quality profile becomes a ReleaseScore profile: allowed qualities, cutoff and size limits are translated, and so are the custom formats that test resolution, source, language, release group or size.", "Chaque profil de qualité de Radarr devient un profil ReleaseScore : qualités autorisées, seuil et limites de taille sont traduits, tout comme les formats personnalisés qui testent la résolution, la source, la langue, le groupe de release ou la taille.");
+function arrProfiles(profiles) {
+  const list = element("div", undefined, "ai-profiles"), wrap = element("div");
+  for (const profile of profiles) list.append(arrProfileRow(profile));
+  wrap.append(arrHeading(say("Quality profiles", "Profils de qualité") + " · " + profiles.length, arrProfilesTip()), list);
+  return wrap;
+}
+
+// ---- #258: downloads adopted at import, and the rollback ---------------------------------------------------
+const ARR_ADOPTED_SHOWN = 6;
+const arrAdoptReasons = () => ({
+  usenet: say("Usenet: out of scope", "Usenet : hors du périmètre"),
+  torrent_missing: say("Torrent not found", "Torrent introuvable"),
+  no_follow: say("No follow", "Sans suivi"),
+});
+function arrAdopted(imp) {
+  if (!imp.adopted?.length) return null;
+  const details = element("details", undefined, "ai-bucket ai-b-adopted"), summary = element("summary");
+  const label = element("span", say("Downloads in progress adopted", "Téléchargements en cours adoptés"));
+  label.append(" ", arrInfo(say("Downloads still in Radarr’s queue at import. Each title got a follow, and once Radarr is taken over the torrent is ranged into its library when it completes.", "Téléchargements encore dans la file de Radarr à l’import. Chaque titre a reçu un suivi, et une fois Radarr remplacé, le torrent est rangé dans sa bibliothèque à la fin du téléchargement.")));
+  summary.append(label, element("strong", arrNumber(imp.adopted.length)));
+  details.append(summary);
+  for (const row of imp.adopted.slice(0, ARR_ADOPTED_SHOWN)) {
+    const line = element("div", undefined, "ai-adopt"), text = element("span", undefined, "ai-adopt-text");
+    text.append(element("span", row.title));
+    if (row.folder) text.append(element("code", row.folder));
+    const tags = element("span", undefined, "ai-adopt-tags");
+    if (arrAdoptReasons()[row.reason]) tags.append(element("span", arrAdoptReasons()[row.reason], "muted"));
+    if (row.follow) tags.append(element("span", say("Follow", "Suivi"), "ai-chip"));
+    if (row.range) tags.append(element("span", "Auto", "ai-chip"));
+    line.append(text, tags);
+    details.append(line);
+  }
+  const more = imp.adopted.length - ARR_ADOPTED_SHOWN;
+  if (more > 0) details.append(element("p", say(`and ${more} more`, `et ${more} autres`), "muted ai-more"));
+  return details;
+}
+const arrKeptReasons = () => ({
+  changed_since: say("Changed since the import", "Modifié depuis l’import"),
+  used_by_kept_follow: say("Used by a follow that was kept", "Utilisé par un suivi gardé"),
+});
+function arrKept(imp) {
+  const kept = imp.rollback.kept, wrap = element("div");
+  wrap.append(arrHeading(say("Kept because changed since", "Gardés car modifiés depuis") + " · " + kept.length,
+    say("You changed these after the import, so the rollback left them alone. Remove them by hand if you want them gone.", "Vous les avez modifiés après l’import : l’annulation n’y a pas touché. Retirez-les à la main si vous n’en voulez plus.")));
+  const list = element("ul", undefined, "ai-formats ai-kept");
+  for (const row of kept) {
+    const li = element("li");
+    li.append(element("span", row.title), element("span", arrKeptReasons()[row.reason] || row.reason, "muted"));
+    list.append(li);
+  }
+  wrap.append(list);
+  return wrap;
+}
+function arrRollbackBar(imp, onRollback) {
+  const bar = element("div", undefined, "ai-rollback");
+  const text = element("span", say("Not what you wanted?", "Ce n’est pas ce que vous attendiez ?"), "muted");
+  text.append(" ", arrInfo(say("Removes what the import created, keeps what you changed since. Writes nothing to Radarr.", "Retire ce que l’import a créé, garde ce que vous avez modifié depuis. N’écrit rien dans Radarr.")));
+  const go = element("button", say("Roll back the import", "Annuler l’import"), "ai-danger");
+  go.type = "button";
+  go.onclick = async () => { if (await arrConfirmRollback(imp)) await TLToast.busy(go, () => guard(() => onRollback(imp.run_id))); };
+  bar.append(text, go);
+  return bar;
+}
+function arrConfirmRollback(imp) {
+  return new Promise((resolve) => {
+    const dialog = element("dialog", undefined, "ai-confirm");
+    dialog.setAttribute("aria-labelledby", "ai-rollback-title");
+    const title = element("h3", say("Roll back the Radarr import?", "Annuler l’import de Radarr ?"));
+    title.id = "ai-rollback-title";
+    const strong = element("p", say("Records the import created and you did not touch are removed.", "Les enregistrements créés par l’import et que vous n’avez pas touchés sont retirés."), "ai-strong");
+    const list = element("ul", undefined, "ai-effects");
+    const rows = [
+      ["−", say("Follows, adopted downloads and library links from this import: removed if unchanged", "Suivis, téléchargements adoptés et liens de bibliothèque de cet import : retirés s’ils sont inchangés")],
+      ["=", say("Those you changed since: kept, and listed afterwards", "Ceux que vous avez modifiés depuis : gardés, puis listés")],
+      ["○", say("Settings ticked by the import: unticked", "Réglages cochés par l’import : décochés")],
+      ["✓", say("Nothing is written to Radarr. Files stay where Tâches put them", "Rien n’est écrit dans Radarr. Les fichiers restent où Tâches les a rangés")],
+    ];
+    for (const [mark, text] of rows) {
+      const li = element("li");
+      li.append(element("span", mark, "ai-mark"), element("span", text));
+      list.append(li);
+    }
+    const detail = element("p", undefined, "muted");
+    detail.append(say("Downloads adopted at import keep downloading. ", "Les téléchargements adoptés à l’import continuent. "), arrInfo(say("Only their follow is undone, so they are no longer ranged automatically when they complete.", "Seul leur suivi est défait : ils ne seront plus rangés automatiquement à la fin.")));
+    const actions = element("div", undefined, "settings-actions");
+    const no = element("button", say("Keep the import", "Garder l’import")), yes = element("button", say("Roll back the import", "Annuler l’import"), "ai-danger");
+    no.type = yes.type = "button";
+    let accepted = false;
+    no.onclick = () => dialog.close();
+    yes.onclick = () => { accepted = true; dialog.close(); };
+    dialog.onclose = () => { dialog.remove(); resolve(accepted); };
+    actions.append(no, yes);
+    dialog.append(title, strong, list, detail, actions);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
 
 // ---- The flow, appended under the dry run --------------------------------------------------------------
 function arrImportFlow() {
@@ -268,13 +439,17 @@ function arrImportFlow() {
   summary.hidden = true;
   flow.append(controls, summary, sheet);
   let timer = 0;
+  const rollback = async (runId) => {   // the rollback answers with its own result: the sheet shows the run's status
+    await request("arr", { action: "rollback", app: "radarr", value: { run_id: runId } });
+    render(await request("arr", { action: "import-status", app: "radarr" }));
+  };
   const render = (imp) => {
     summary.hidden = false;
-    content.replaceChildren(arrBody(imp));
+    content.replaceChildren(arrBody(imp, rollback));
     line.textContent = `${arrNumber(imp.counts.imported)} ` + say("imported", "importés") + " · " + arrStateLabel(imp);
     badge.className = "ai-badge ai-" + arrState(imp);
     badge.textContent = arrStateLabel(imp);
-    if (arrState(imp) === "done") { clearInterval(timer); timer = 0; }
+    if (["done", "rolled"].includes(arrState(imp))) { clearInterval(timer); timer = 0; }
   };
   const poll = () => {
     if (timer) return;
@@ -302,7 +477,23 @@ function arrImportFlow() {
   request("arr", { action: "import-status", app: "radarr" }).then((imp) => {
     if (!imp.status) return;
     render(imp);
-    if (arrState(imp) !== "done") poll();
+    if (!["done", "rolled"].includes(arrState(imp))) poll();
   }).catch(() => {});
-  return { node: flow, showControls: () => { controls.hidden = false; } };
+  // Before the import, the sheet opens on the quality profiles of the dry run.
+  const showControls = (report) => {
+    controls.hidden = false;
+    controls.querySelector(".ai-profiles-open")?.remove();
+    if (!report?.profiles?.length) return;
+    const open = element("button", say("Quality profiles", "Profils de qualité") + " · " + report.profiles.length, "ai-profiles-open");
+    open.type = "button";
+    open.onclick = () => {
+      const lead = element("p", undefined, "muted");
+      lead.append(say("What the import will do. Nothing is written yet.", "Ce que fera l’import. Rien n’est encore écrit."));
+      badge.className = "ai-badge"; badge.textContent = say("Dry run", "Simulation");
+      content.replaceChildren(lead, arrProfiles(report.profiles));
+      sheet.showModal();
+    };
+    controls.querySelector(".ai-go").append(open);
+  };
+  return { node: flow, showControls };
 }

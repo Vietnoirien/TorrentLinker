@@ -196,13 +196,15 @@ class SettingsBridge(ViewBridge):
                     app = body.get("app")
                     if app not in {"sonarr", "radarr"}:
                         raise ValueError("Unknown source application.")
-                    if operation in {"import", "import-status", "download-clients"}:
+                    if operation in {"import", "import-status", "download-clients", "rollback"}:
                         importer = view.arr_importer()
                         if operation == "import":
                             confirm = bool(body.get("value", {}).get("confirm_disable_clients"))
                             return importer.run(app, confirm_disable_clients=confirm)
                         if operation == "import-status":
                             return importer.status(app)
+                        if operation == "rollback":
+                            return importer.rollback(app, str(body["value"]["run_id"]))
                         return importer.download_clients(app)
                     if operation == "preview":
                         return connections.preview(app)

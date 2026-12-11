@@ -156,6 +156,7 @@ class ArrImport:
             "last_probe": journal.get("last_probe"),
             "deletable": journal.get("deletable", []) if journal.get("takeover") else [],
             "adopted": journal.get("adopted", []),
+            "profiles": journal.get("profiles", []),
             "rollback": journal.get("rollback"),
         }
 
@@ -343,6 +344,7 @@ class ArrImport:
         from torrentlinker.release_score.preferences import Preferences, Profile
 
         found = snapshot["preview"].get("profiles", [])
+        journal["profiles"] = found  # what the sheet lists (#257)
         if not found:
             return
         with self.setup.lock:

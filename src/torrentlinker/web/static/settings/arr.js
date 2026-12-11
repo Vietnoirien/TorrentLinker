@@ -32,7 +32,7 @@ async function arrConnections(root) {
     if (saved) actions.append(button(say("Preview import", "Simuler l’importation"), async () => {
       const report = await request("arr", {action: "preview", app: id});
       showImportPreview(preview, report);
-      flow?.showControls();
+      flow?.showControls(report);
     }));
     fields.append(actions, result, preview);
     if (flow) fields.append(flow.node);

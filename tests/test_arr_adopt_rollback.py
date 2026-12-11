@@ -223,3 +223,11 @@ def test_a_follow_the_owner_made_before_the_import_survives_the_rollback(radarr)
 def test_an_unknown_run_cannot_be_rolled_back(radarr):
     assert radarr.browser.post("/api/arr/radarr/import/nope/rollback").status_code == 400
     assert HASH and DUNE  # silence unused imports of shared constants
+
+
+def test_the_run_status_carries_the_translated_profiles(radarr):
+    result = run(radarr)
+    assert [p["name"] for p in result["profiles"]] == ["HD"]
+    assert result["profiles"][0]["release_score"]["name"] == "Radarr · HD"
+    status = radarr.browser.get(f"/api/arr/radarr/import/{result['run_id']}").json()
+    assert status["profiles"] == result["profiles"]

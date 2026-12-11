@@ -17,6 +17,7 @@ import pytest
 
 from tests.shell_support import shell_navigate, wait_for_server
 from tests.test_arr_import import HASH, KEY, SIZE, Radarr
+from tests.test_arr_profiles import format_, profile, spec
 from tests.test_follows import KEY as INDEXER_KEY
 from tests.test_follows import DownloadingClient, FakeTmdb, Indexers
 from tests.test_send import release
@@ -37,6 +38,7 @@ class GatedRadarr(Radarr):
     def __init__(self, root: str):
         super().__init__(root)
         self.gate: threading.Event | None = None
+        self.client: DownloadingClient | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if self.gate is not None and request.url.path.endswith("/exclusions"):
@@ -63,7 +65,7 @@ def served(tmp_path, monkeypatch):
     monkeypatch.setattr(
         net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(route))
     )
-    client = DownloadingClient()
+    client = fake.client = DownloadingClient()
     client.by_hash[HASH] = Torrent(
         HASH, "Dune", Path("/downloads"), files={"Dune (2024)/Dune.mkv": SIZE}
     )
@@ -267,4 +269,108 @@ def test_disabling_the_clients_lists_them_and_sends_exactly_the_confirmed_write(
         assert [m for m, _ in fake.requests if m != "GET"] == ["PUT"]
         assert json.loads(json.dumps(fake.writes[0][1]))["enable"] is False
         assert errors == []
+        browser.close()
+
+
+def pending_downloads(fake, usenet=7):
+    """Furiosa downloads in Radarr's category folder; `usenet` more rows are out of scope."""
+    pending = "d" * 40
+    fake.client.by_hash[pending] = Torrent(
+        pending, "Furiosa.2024.1080p.WEB-GRP", Path("/downloads/radarr"),
+        files={"Furiosa.2024.1080p.WEB-GRP.mkv": SIZE}, progress=0.5, state="downloading",
+        category="radarr",
+    )  # fmt: skip
+    fake.resources["queue"] = [
+        {"id": 7, "movieId": 2, "title": "Furiosa", "protocol": "torrent",
+         "downloadId": pending.upper(), "downloadClient": "qBittorrent"},
+        *(
+            {"id": 20 + n, "movieId": 1, "title": f"Usenet {n}", "protocol": "usenet",
+             "downloadId": f"NZB{n}"}
+            for n in range(usenet)
+        ),
+    ]  # fmt: skip
+    fake.resources["qualityprofile"] = [profile(id=1, name="HD", formatItems=[
+        {"format": 1, "score": 50}, {"format": 2, "score": 10}])]  # fmt: skip
+    fake.resources["customformat"] = [
+        format_(1, "Français", spec("LanguageSpecification", 2)),
+        format_(2, "Anime Dual Audio", spec("ReleaseTitleSpecification", "dual")),
+    ]
+
+
+def test_profiles_adopted_downloads_and_the_rollback(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, base, fake = served
+    pending_downloads(fake)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        panel = open_radarr(page, base)
+        radarr, importer = dry_run(panel)
+
+        # #257: the quality profiles open in the sheet, from the dry run.
+        sheet = panel.locator("dialog.ai-sheet")
+        radarr.get_by_role("button", name="Profils de qualité · 1").click()
+        expect(sheet.get_by_text("Ce que fera l’import. Rien n’est encore écrit.")).to_be_visible()
+        expect(sheet.locator(".ai-badge")).to_have_text("Simulation")
+        row = sheet.locator(".ai-profile")
+        expect(row).to_have_count(1)
+        expect(row.locator("summary")).to_contain_text("Radarr · HD")
+        expect(row.locator("summary .ai-chip-warn")).to_have_text("1 abandonné")
+        row.locator("summary").click()
+        expect(row.locator(".ai-rules")).to_contain_text("Exige 1080p ou 720p")
+        expect(row.locator(".ai-formats").first).to_contain_text("Français")
+        expect(row.locator(".ai-dropped")).to_contain_text("Anime Dual Audio")
+        shot(page, "257-B")
+        sheet.get_by_role("button", name="Fermer").click()
+
+        # #258: the import adopts Furiosa's download; 8 are pending, 6 are listed.
+        importer.click()
+        expect(sheet.get_by_text("En attente de l’arrêt de Radarr").first).to_be_visible(
+            timeout=15000
+        )
+        stop_radarr(app, fake)
+        expect(sheet.get_by_text("TorrentLinker a pris la main")).to_be_visible(timeout=15000)
+        expect(sheet.locator(".ai-profile")).to_have_count(1)
+        adopted = sheet.locator(".ai-b-adopted")
+        adopted.locator("summary").click()
+        expect(adopted.locator("summary strong")).to_have_text("8")
+        expect(adopted.locator(".ai-adopt")).to_have_count(6)
+        expect(adopted.locator(".ai-more")).to_have_text("et 2 autres")
+        furiosa = adopted.locator(".ai-adopt").filter(has_text="Furiosa")
+        expect(furiosa.get_by_text("Suivi", exact=True)).to_be_visible()
+        expect(furiosa.get_by_text("Auto", exact=True)).to_be_visible()
+        expect(adopted.locator(".ai-adopt").nth(1)).to_contain_text("Usenet : hors du périmètre")
+        adopted.scroll_into_view_if_needed()
+        shot(page, "258-adopted")
+
+        # The owner changes a setting after the import: the rollback keeps it.
+        app.state.agent_service.feed_control.follows.set_settings({"daily_gb": 5})
+        sheet.get_by_role("button", name="Annuler l’import").click()
+        dialog = panel.locator("dialog.ai-confirm")
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_role("heading", name="Annuler l’import de Radarr ?")).to_be_visible()
+        expect(dialog.locator(".ai-effects li")).to_have_count(4)
+        shot(page, "258-rollback-confirm")
+        dialog.get_by_role("button", name="Garder l’import").click()
+        expect(dialog).to_have_count(0)
+        assert app.state.arr_import.status("radarr")["status"] == "taken_over"
+
+        sheet.get_by_role("button", name="Annuler l’import").click()
+        panel.locator("dialog.ai-confirm").get_by_role("button", name="Annuler l’import").click()
+        expect(sheet.locator(".ai-badge")).to_have_text("Annulé", timeout=15000)
+        expect(sheet.get_by_text("Import annulé")).to_be_visible()
+        expect(sheet.get_by_text("suivis retirés")).to_be_visible()
+        expect(sheet.get_by_role("heading", name="Gardés car modifiés depuis")).to_be_visible()
+        expect(sheet.locator(".ai-kept")).to_contain_text("follows.daily_gb")
+        expect(sheet.locator(".ai-b-adopted")).to_have_count(0)
+        expect(sheet.get_by_role("button", name="Annuler l’import")).to_have_count(0)
+        status = app.state.arr_import.status("radarr")
+        assert status["status"] == "rolled_back" and status["rollback"]["taken_over"] is True
+        shot(page, "258-rollback-result")
+        sheet.get_by_role("button", name="Fermer").click()
+        expect(radarr.locator(".ai-summary")).to_contain_text("Annulé")
+        assert fake.writes == [] and errors == []
         browser.close()

@@ -71,3 +71,44 @@ fieldset.ai-takeover legend { float: none; padding: 0; text-transform: none; let
 .ai-hint code { font-size: .86rem; background: var(--panel); border: 1px solid var(--line); padding: 3px 8px; border-radius: 4px; }
 .ai-bar.ai-indet span { width: 40%; animation: ai-slide 1.4s ease-in-out infinite alternate; }
 @keyframes ai-slide { from { margin-left: 0; } to { margin-left: 60%; } }
+
+/* Profils de qualité (#257) */
+.ai-profiles { display: grid; gap: 6px; }
+.ai-profile { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.ai-profile summary { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; cursor: pointer; }
+.ai-profile-name { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ai-profile-tail { display: flex; align-items: center; gap: 10px; font-size: .86rem; white-space: nowrap; }
+.ai-arrow { color: var(--muted); }
+.ai-rules { margin: 0 12px 8px; font-size: .92rem; }
+.ai-profile > :not(summary) { margin-left: 12px; margin-right: 12px; }
+.ai-profile > :last-child { margin-bottom: 10px; }
+.ai-sub { margin: 10px 12px 4px; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.ai-formats { list-style: none; margin: 0 12px; padding: 0; display: grid; gap: 4px; font-size: .9rem; }
+.ai-formats li { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+.ai-dropped li > span:first-child { font-weight: 600; }
+.ai-dropped li > .muted { font-size: .84rem; }
+.ai-chip { font-size: .74rem; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--tint); color: var(--accent); }
+.ai-chip-warn { background: #fbf0dc; color: var(--warning); border-color: #e6c88f; }
+.ai-profiles-open { margin-left: 4px; }
+.ai-wide { grid-column: 1 / -1; }
+/* Téléchargements adoptés, annulation (#258) */
+.ai-adopt { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: .9rem; padding-top: 6px; }
+.ai-adopt-text { display: grid; min-width: 0; }
+.ai-adopt-text code { font-size: .76rem; color: var(--muted); overflow-wrap: anywhere; background: none; padding: 0; }
+.ai-adopt-tags { display: flex; gap: 6px; align-items: center; white-space: nowrap; font-size: .82rem; }
+.ai-more { margin: 6px 12px 0; font-size: .82rem; }
+.ai-rollback { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
+.ai-danger { color: var(--danger); border-color: var(--danger); background: transparent; }
+dialog.ai-confirm .ai-danger { background: var(--danger); color: #fff; }
+.ai-effects { list-style: none; margin: 8px 0 12px; padding: 0; display: grid; gap: 8px; font-size: .92rem; }
+.ai-effects li { display: flex; gap: 10px; align-items: baseline; }
+.ai-mark { width: 1.2em; text-align: center; font-weight: 700; color: var(--muted); }
+.ai-rolled.ai-stage { border-color: var(--line); background: var(--raised); }
+.ai-badge.ai-rolled { background: var(--raised); color: var(--muted); }
+.ai-kept li > .muted { font-size: .84rem; }
+.ai-b-adopted summary label, .ai-b-adopted summary span { display: inline; }
+.ai-formats li { display: block; }
+.ai-formats li > span + span { margin-left: 6px; }
+.ai-dropped li > span + span { display: block; margin-left: 0; }
+.ai-profile summary { flex-wrap: wrap; }
+.ai-rolled .ai-ok { color: var(--muted); }

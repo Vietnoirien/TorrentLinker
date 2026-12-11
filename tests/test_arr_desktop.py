@@ -67,6 +67,10 @@ def test_the_desktop_bridges_the_radarr_import(qtbot, tmp_path):
             calls.append(("status", app))
             return {"status": "waiting"}
 
+        def rollback(self, app, run_id):
+            calls.append(("rollback", app, run_id))
+            return {"run_id": run_id, "removed": [], "kept": [], "unticked": []}
+
         def download_clients(self, app):
             calls.append(("clients", app))
             return [{"id": 1, "name": "qBittorrent", "implementation": "", "enabled": True}]
@@ -81,15 +85,17 @@ def test_the_desktop_bridges_the_radarr_import(qtbot, tmp_path):
         ("import", {}),
         ("import-status", None),
         ("download-clients", None),
+        ("rollback", {"run_id": "r1"}),
     ]
     for number, (action, value) in enumerate(steps, 1):
         message = {"_client": client, "action": action, "app": "radarr"}
         if value is not None:
             message["value"] = value
         dialog.view.bridge.requestAsync(number, "arr", json.dumps(message))
-    qtbot.waitUntil(lambda: len(answers) == 4, timeout=10000)
+    qtbot.waitUntil(lambda: len(answers) == 5, timeout=10000)
     assert sorted(calls) == [
         ("clients", "radarr"),
+        ("rollback", "radarr", "r1"),
         ("run", "radarr", False),
         ("run", "radarr", True),
         ("status", "radarr"),
