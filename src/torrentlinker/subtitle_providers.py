@@ -3,8 +3,12 @@ need getting past bot protection is left out."""
 
 from __future__ import annotations
 
+import io
+import re
 import time
+import zipfile
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -20,13 +24,18 @@ from torrentlinker.subtitle_search import (
     moviehash,
 )
 
-ORDER = ["opensubtitles"]
+ORDER = ["opensubtitles", "podnapisi", "subdl", "gestdown"]
 OPENSUBTITLES = "https://api.opensubtitles.com/api/v1"
 USER_AGENT = "TorrentLinker v1"
 
 
 def build(search: SubtitleSearch) -> dict[str, Provider]:
-    return {"opensubtitles": OpenSubtitles(search)}
+    return {
+        "opensubtitles": OpenSubtitles(search),
+        "podnapisi": Podnapisi(search),
+        "subdl": Subdl(search),
+        "gestdown": Gestdown(search),
+    }
 
 
 class Http:
@@ -220,3 +229,243 @@ class OpenSubtitles(Provider):
             "quota_allowed": state.get("allowed"),
             "quota_reset": state.get("reset", ""),
         }
+
+
+PODNAPISI = "https://www.podnapisi.net"
+SUBDL = "https://api.subdl.com/api/v1"
+SUBDL_FILES = "https://dl.subdl.com"
+GESTDOWN = "https://api.gestdown.info"
+MAX_SRT = 2 * 1024 * 1024
+ENGLISH = {
+    "fr": "French", "en": "English", "es": "Spanish", "de": "German", "it": "Italian",
+    "pt": "Portuguese", "nl": "Dutch", "ru": "Russian", "ja": "Japanese", "ko": "Korean",
+    "zh": "Chinese", "ar": "Arabic", "hi": "Hindi",
+}  # fmt: skip
+
+
+def check(provider: Provider, label: str, response: httpx.Response) -> httpx.Response:
+    """A provider's answer, or the error that reports why it gave none."""
+    if response.status_code == 429:
+        raise RateLimited(
+            f"{label} asks to slow down.", float(response.headers.get("retry-after", 30) or 30)
+        )
+    if response.status_code in (401, 403):
+        raise ProviderError(f"{label} refused the request (key or access).")
+    if response.status_code >= 400:
+        raise ProviderError(f"{label} answered {response.status_code}.")
+    return response
+
+
+def json_of(label: str, response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        raise ProviderError(f"{label} sent an unreadable answer.") from None
+
+
+def srt_from_zip(data: bytes, want: Want | None = None) -> bytes:
+    """The .srt of an archive: the one of the episode when it holds several, else the first.
+    Entries are size-checked before they are read."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return data  # a provider that sent the .srt itself
+    entries = [i for i in archive.infolist() if i.filename.lower().endswith(".srt")]
+    entries = [i for i in entries if 0 < i.file_size <= MAX_SRT]
+    if not entries:
+        raise ProviderError("The archive holds no subtitle.")
+    if want is not None and want.is_episode and len(entries) > 1:
+        mark = re.compile(
+            rf"(?i)s0*{want.season}[ ._-]*e0*{want.episode}(?!\d)"
+            rf"|0*{want.season}x0*{want.episode}(?!\d)"
+        )
+        entries = [i for i in entries if mark.search(i.filename)] or entries
+    return archive.read(entries[0])
+
+
+class Podnapisi(Provider):
+    """Podnapisi's public JSON search, no key. Matches by title, year, season and episode."""
+
+    name = "podnapisi"
+    label = "Podnapisi"
+
+    def __init__(self, search: SubtitleSearch) -> None:
+        self.search, self.http = search, Http(pause=0.5)
+
+    @property
+    def base(self) -> str:
+        return self.search.config()["urls"].get(self.name, PODNAPISI).rstrip("/")
+
+    def configured(self) -> bool:
+        return True
+
+    def find(self, want: Want, language: str) -> list[Candidate]:
+        if not want.title:
+            return []
+        params = {"keywords": want.title, "language": language}
+        if want.is_episode:
+            params |= {
+                "movie_type": "tv-series",
+                "seasons": str(want.season),
+                "episodes": str(want.episode),
+            }
+        else:
+            params["movie_type"] = "movie"
+            if want.year:
+                params["year"] = want.year
+        reply = check(
+            self,
+            self.label,
+            self.http.call(
+                "GET",
+                self.base + "/subtitles/search/advanced",
+                params=params,
+                headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+            ),
+        )
+        found = []
+        for row in json_of(self.label, reply).get("data") or []:
+            if str(row.get("language", "")).lower()[:2] != language or not row.get("id"):
+                continue
+            found.append(
+                Candidate(
+                    self.name,
+                    str(row["id"]),
+                    language,
+                    downloads=int(row.get("downloads") or row.get("num_downloads") or 0),
+                )
+            )
+        return found
+
+    def fetch(self, candidate: Candidate) -> bytes:
+        reply = check(
+            self,
+            self.label,
+            self.http.call(
+                "GET",
+                f"{self.base}/subtitles/{quote(candidate.identifier)}/download",
+                headers={"User-Agent": USER_AGENT},
+            ),
+        )
+        return srt_from_zip(reply.content)
+
+
+class Subdl(Provider):
+    """Subdl's API with the Owner's own key; its results are archives."""
+
+    name = "subdl"
+    label = "Subdl"
+
+    def __init__(self, search: SubtitleSearch) -> None:
+        self.search, self.http = search, Http(pause=0.5)
+        self._wants: dict[str, Want] = {}
+
+    @property
+    def base(self) -> str:
+        return self.search.config()["urls"].get(self.name, SUBDL).rstrip("/")
+
+    def configured(self) -> bool:
+        return bool(self.search.secret("subdl-api-key"))
+
+    def find(self, want: Want, language: str) -> list[Candidate]:
+        params = {
+            "api_key": self.search.secret("subdl-api-key"),
+            "languages": language.upper(),
+            "type": "tv" if want.is_episode else "movie",
+            "subs_per_page": "10",
+        }
+        if want.tmdb_id:
+            params["tmdb_id"] = want.tmdb_id
+        elif want.title:
+            params["film_name"] = want.title
+        else:
+            return []
+        if want.is_episode:
+            params |= {"season_number": str(want.season), "episode_number": str(want.episode)}
+        reply = check(
+            self, self.label, self.http.call("GET", self.base + "/subtitles", params=params)
+        )
+        body = json_of(self.label, reply)
+        if body.get("status") is False:
+            raise ProviderError(f"Subdl: {str(body.get('error') or 'refused')[:80]}")
+        found = []
+        for row in body.get("subtitles") or []:
+            if str(row.get("language") or row.get("lang") or "").lower()[:2] != language:
+                continue
+            if row.get("url"):
+                found.append(Candidate(self.name, str(row["url"]), language))
+                self._wants[str(row["url"])] = want
+        return found
+
+    def status(self) -> dict[str, Any]:
+        from torrentlinker.subtitle_search import secret_hint
+
+        return {"key": secret_hint(self.search.secret("subdl-api-key"))}
+
+    def fetch(self, candidate: Candidate) -> bytes:
+        url = self.base.replace("/api/v1", "") if self.base != SUBDL else SUBDL_FILES
+        reply = check(self, self.label, self.http.call("GET", url + candidate.identifier))
+        return srt_from_zip(reply.content, self._wants.get(candidate.identifier))
+
+
+class Gestdown(Provider):
+    """Gestdown (an Addic7ed gateway), no key. Series episodes only."""
+
+    name = "gestdown"
+    label = "Gestdown"
+
+    def __init__(self, search: SubtitleSearch) -> None:
+        self.search, self.http = search, Http(pause=0.5)
+
+    @property
+    def base(self) -> str:
+        return self.search.config()["urls"].get(self.name, GESTDOWN).rstrip("/")
+
+    def configured(self) -> bool:
+        return True
+
+    def find(self, want: Want, language: str) -> list[Candidate]:
+        english = ENGLISH.get(language)
+        if not (want.is_episode and want.title and english):
+            return []
+        shows = (
+            json_of(
+                self.label,
+                check(
+                    self,
+                    self.label,
+                    self.http.call("GET", f"{self.base}/shows/search/{quote(want.title)}"),
+                ),
+            ).get("shows")
+            or []
+        )
+        show = next(
+            (s for s in shows if want.tmdb_id and str(s.get("tmdbId")) == want.tmdb_id), None
+        )
+        show = show or (shows[0] if shows else None)
+        if not show:
+            return []
+        reply = self.http.call(
+            "GET", f"{self.base}/subtitles/get/{show['id']}/{want.season}/{want.episode}/{english}"
+        )
+        if reply.status_code == 404:
+            return []
+        body = json_of(self.label, check(self, self.label, reply))
+        return [
+            Candidate(
+                self.name,
+                str(row["subtitleId"]),
+                language,
+                downloads=int(row.get("downloadCount") or 0),
+            )
+            for row in body.get("matchingSubtitles") or []
+            if row.get("completed") and row.get("subtitleId")
+        ]
+
+    def fetch(self, candidate: Candidate) -> bytes:
+        reply = check(
+            self,
+            self.label,
+            self.http.call("GET", f"{self.base}/subtitles/download/{quote(candidate.identifier)}"),
+        )
+        return reply.content

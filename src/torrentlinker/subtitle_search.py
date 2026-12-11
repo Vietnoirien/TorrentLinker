@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -338,6 +339,8 @@ class SubtitleSearch:
                 continue
             try:
                 written += len(self.search_item(client_id, identifier)["added"])
+            except sqlite3.ProgrammingError:
+                return written  # the library closed: the app is stopping
             except (ValueError, OSError):
                 continue
         return written
