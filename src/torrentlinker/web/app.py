@@ -890,6 +890,9 @@ def create_app(
     from torrentlinker.web.media import media_routes
 
     media_routes(app, agent_service, assistant)
+    from torrentlinker.web.subtitles import subtitle_routes
+
+    app.state.subtitles = subtitle_routes(app, agent_service.media)
 
     def signed_in(account: str) -> JSONResponse:
         response = JSONResponse({"ok": True})

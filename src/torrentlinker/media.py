@@ -362,6 +362,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.scanning: set[str] = set()
+        self.arrived: Callable[[str, list[str]], None] | None = None  # new videos: subtitles
         # Old releases a replaced film leaves while they finish seeding: not listed (#204).
         self.hidden_paths: Callable[[str], list[Path]] = lambda client_id: []
         # Requests for the new season packs of the series Members follow (#217).
@@ -1360,6 +1361,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             if folder is None:
                 continue
             titles = set()
+            videos = []
             for path in files:
                 extension = path.suffix.lower()
                 if extension not in VIDEO | AUDIO or path.is_symlink():
@@ -1376,8 +1378,12 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     )  # fmt: skip
                 if body.get("series"):
                     titles.add(body["series"])
+                if body.get("kind") == "video":
+                    videos.append(identity(str(path)))
                 added += 1
             self._resolve_series_folders(client_id, titles)
+            if videos and self.arrived is not None:
+                self.arrived(client_id, videos)  # a Ranger arrival: subtitles may be searched
         return added
 
     def scan(self, client_id, stop, progress):
@@ -1395,10 +1401,25 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 result["changed"] = (
                     self.revision(client_id) != before or self.tracker_saves() != saves
                 )
+                self._announce_recent(client_id)
             return result
         finally:
             with self.lock:
                 self.scanning.discard(client_id)
+
+    def _announce_recent(self, client_id) -> None:
+        """Tell the subtitle search of the videos added in the last two days (a download that
+        completed since the last refresh)."""
+        if self.arrived is None:
+            return
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id FROM media_items WHERE client=? AND added>? AND "
+                "json_extract(body,'$.kind')='video'",
+                (client_id, time.time() - 2 * 86400),
+            ).fetchall()
+        if rows:
+            self.arrived(client_id, [r["id"] for r in rows])
 
     def revision(self, client_id) -> str:
         """Changes whenever an item of the library, or what is known of it, changes."""
@@ -3229,19 +3250,32 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         video = self.checked_path(
             client_id, str(self.resolve(client_id, identifier)), row["folder"]
         )
-        written = self.write_subtitle(video, self._ffmpeg_srt(video, number), track["language"])
+        data = self._ffmpeg_srt(video, number)
+        written = self.add_subtitle(client_id, identifier, data, track["language"])
+        return {"path": written, "subtitles": self.record_subtitles(client_id, identifier)}
+
+    def add_subtitle(self, client_id, identifier, data: bytes, language: str) -> str:
+        """Save `data` as a sidecar .srt beside the item's video, never over a file there, and
+        read the item's sidecars again. Returns the new file's name."""
+        row = self.record(client_id, identifier)
+        video = self.checked_path(
+            client_id, str(self.resolve(client_id, identifier)), row["folder"]
+        )
+        written = self.write_subtitle(video, data, language)
+        self.record_subtitles(client_id, identifier)
+        return written.name
+
+    def record_subtitles(self, client_id, identifier) -> list[dict[str, Any]]:
+        """Read the item's sidecar subtitles again into its row."""
+        row = self.record(client_id, identifier)
         with self.lock, self.db:
-            fresh = self.db.execute(
-                "SELECT body FROM media_items WHERE client=? AND id=?", (client_id, identifier)
-            ).fetchone()
-            if fresh:
-                current = json.loads(fresh["body"])
-                current["subtitles"] = sidecar_subtitles(video)
-                self.db.execute(
-                    "UPDATE media_items SET body=? WHERE client=? AND id=?",
-                    (json.dumps(current), client_id, identifier),
-                )
-        return {"path": written.name, "subtitles": sidecar_subtitles(video)}
+            current = json.loads(row["body"])
+            current["subtitles"] = sidecar_subtitles(Path(row["path"]))
+            self.db.execute(
+                "UPDATE media_items SET body=? WHERE client=? AND id=?",
+                (json.dumps(current), client_id, identifier),
+            )
+        return current["subtitles"]
 
     @staticmethod
     def _ffmpeg_srt(video: Path, number: int) -> bytes:
