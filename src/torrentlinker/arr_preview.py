@@ -14,6 +14,8 @@ from torrentlinker.ranger import same_media
 from torrentlinker.tmdb import Tmdb
 
 BUCKETS = ("imported", "skipped", "conflicted", "unsupported")
+# What each app calls the import of a download: Sonarr and Radarr, then Lidarr.
+IMPORTED = ("downloadfolderimported", "downloadimported")
 
 
 def rows(source, resource, **params):
@@ -101,7 +103,7 @@ def proof(setup, item, root, local, events, found):
     matches = set()
     for event in events:
         data = event.get("data") or {}
-        if str(event.get("eventType", "")).lower() != "downloadfolderimported":
+        if str(event.get("eventType", "")).lower() not in IMPORTED:
             continue
         if data.get("importedPath") and data["importedPath"] != str(source):
             continue
@@ -186,6 +188,8 @@ def adoption(queue, parent_key, found, titles):
         )
         if parent_key == "seriesId":  # a series' download is one episode, or a pack of several
             entry.update(episode_id=row.get("episodeId"), season=row.get("seasonNumber"))
+        if parent_key == "artistId":  # an artist's download is one album
+            entry.update(album_id=row.get("albumId"))
         if str(row.get("protocol", "")).lower() == "usenet":
             entry["reason"] = "usenet"
         elif not found.get(download):
@@ -234,10 +238,11 @@ def series_identities(setup, titles):
 def preview(setup, source, app):
     status = source.status(app)
     series = app == "sonarr"
-    kind = "series" if series else "movie"
-    file_kind = "episodefile" if series else "moviefile"
-    parent_key = "seriesId" if series else "movieId"
-    exclusion_kind = "importlistexclusion" if series else "exclusions"
+    music = app == "lidarr"
+    kind = "series" if series else "artist" if music else "movie"
+    file_kind = "episodefile" if series else "trackfile" if music else "moviefile"
+    parent_key = "seriesId" if series else "artistId" if music else "movieId"
+    exclusion_kind = "importlistexclusion" if series or music else "exclusions"
     roots = sorted(
         (PurePosixPath(r["path"]) for r in rows(source, "rootfolder")),
         key=lambda r: (-len(r.parts), str(r)),
@@ -245,11 +250,18 @@ def preview(setup, source, app):
     candidates = [*setup.roots, *(folder.path for folder in setup.settings.library_folders)]
     mappings = {r: source_mapping(r, candidates) for r in roots}
     titles = rows(source, kind)
-    ids = series_identities(setup, titles) if series else {t["id"]: t.get("tmdbId") for t in titles}
+    if music:  # an artist is identified by its MusicBrainz id, never by its name
+        ids = {t["id"]: str(t.get("foreignArtistId") or "").lower() for t in titles}
+    elif series:
+        ids = series_identities(setup, titles)
+    else:
+        ids = {t["id"]: t.get("tmdbId") for t in titles}
     inventory = {
         key: rows(source, key) for key in ("downloadclient", "qualityprofile", exclusion_kind)
     }
-    translated = translate(inventory["qualityprofile"], rows(source, "customformat"), app)
+    translated = translate(
+        inventory["qualityprofile"], [] if music else rows(source, "customformat"), app
+    )
     queue = pages(source, "queue")
     history = pages(source, "history")
     events = defaultdict(list)
@@ -260,7 +272,7 @@ def preview(setup, source, app):
         {
             str(row["downloadId"]).casefold()
             for row in history
-            if row.get("downloadId") and row.get("eventType") == "downloadFolderImported"
+            if row.get("downloadId") and str(row.get("eventType", "")).lower() in IMPORTED
         }
         | {
             str(row["downloadId"]).casefold()
@@ -275,7 +287,7 @@ def preview(setup, source, app):
             dict(
                 kind=kind,
                 id=row["id"],
-                title=row.get("title") or row.get("name") or "",
+                title=row.get("title") or row.get("name") or row.get("artistName") or "",
                 reason=reason,
                 **details,
             )
@@ -283,9 +295,12 @@ def preview(setup, source, app):
 
     files = []
     episodes = {}
+    albums = {}
     file_episodes = defaultdict(set)
     for title in titles:
         params = {parent_key: title["id"]}
+        if music:
+            albums[title["id"]] = rows(source, "album", **params)
         if series:
             episodes[title["id"]] = rows(source, "episode", **params)
             for episode in episodes[title["id"]]:
@@ -313,6 +328,13 @@ def preview(setup, source, app):
                 if e.get("episodeId") in file_episodes[row["id"]]
                 or (e.get("data") or {}).get("importedPath") == row["path"]
             ]
+        if music:
+            history_rows = [
+                e
+                for e in history_rows
+                if e.get("albumId") == row.get("albumId")
+                or (e.get("data") or {}).get("importedPath") == row["path"]
+            ]
         evidence, reason = proof(setup, row, root, mappings[root], history_rows, found)
         attempted[row["id"]] = reason
         if evidence:
@@ -325,8 +347,12 @@ def preview(setup, source, app):
         }
         for r in roots
     ]
-    exclusion_key = "tvdbId" if series else "tmdbId"
-    excluded = {r[exclusion_key] for r in inventory[exclusion_kind] if r.get(exclusion_key)}
+    exclusion_key = "tvdbId" if series else "foreignId" if music else "tmdbId"
+    excluded = {
+        str(r[exclusion_key]).lower() if music else r[exclusion_key]
+        for r in inventory[exclusion_kind]
+        if r.get(exclusion_key)
+    }
     identities = Counter(ids.values())
     title_issues = {}
     for title in titles:
@@ -336,11 +362,15 @@ def preview(setup, source, app):
         elif not identity:
             title_issues[title["id"]] = (
                 "conflicted",
-                "untranslated_tvdb_id" if series else "missing_tmdb_id",
+                "untranslated_tvdb_id"
+                if series
+                else "missing_musicbrainz_id"
+                if music
+                else "missing_tmdb_id",
             )
         elif identities[identity] > 1:
             title_issues[title["id"]] = ("conflicted", "duplicate_tmdb_id")
-        elif title.get(exclusion_key) in excluded:
+        elif (identity if music else title.get(exclusion_key)) in excluded:
             title_issues[title["id"]] = ("skipped", "excluded")
     file_results = {}
     by_title = defaultdict(list)
@@ -373,6 +403,7 @@ def preview(setup, source, app):
             reason,
             local_path=str(local) if local else None,
             parent_id=title["id"],
+            **({"album_id": row.get("albumId")} if music else {}),
         )
         by_title[title["id"]].append((bucket, reason))
     for title in titles:
@@ -383,6 +414,8 @@ def preview(setup, source, app):
         extra = (
             dict(tvdb_id=title.get("tvdbId"), new_items=title.get("monitorNewItems"))
             if series
+            else dict(mbid=ids[parent], new_items=title.get("monitorNewItems"))
+            if music
             else {}
         )
         add(
@@ -398,6 +431,29 @@ def preview(setup, source, app):
             quality_profile_id=title.get("qualityProfileId"),
             **extra,
         )
+        if music:
+            for album in albums[parent]:
+                mine = [
+                    file_results[f["id"]] for t, f in files if t["id"] == parent
+                    and f.get("albumId") == album["id"]
+                ]  # fmt: skip
+                if parent in title_issues:
+                    place = title_issues[parent]
+                elif not mine:
+                    place = ("skipped", "no_file")
+                else:
+                    place = next(((b, r) for b, r, _ in mine if b != "imported"), mine[0][:2])
+                add(
+                    place[0],
+                    "album",
+                    album,
+                    place[1],
+                    artist_id=parent,
+                    mbid=str(album.get("foreignAlbumId") or "").lower(),
+                    monitored=bool(album.get("monitored")),
+                    year=str(album.get("releaseDate") or "")[:4],
+                    album_type=album.get("albumType") or "",
+                )
         if series:
             for season in sorted(title.get("seasons", []), key=lambda s: s["seasonNumber"]):
                 add(

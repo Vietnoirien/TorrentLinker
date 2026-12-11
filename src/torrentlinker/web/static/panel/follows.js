@@ -22,7 +22,7 @@
     sent: [say("Sent", "Envoyé"), "sent"],
     library: [say("In the library", "Dans la bibliothèque"), "lib"],
   });
-  // A film or series imported from Radarr or Sonarr stays inactive until it stops (#256, #259).
+  // A film, series or music title imported from Radarr, Sonarr or Lidarr stays inactive until it stops (#256, #259).
   const heldText = (f) => say(`Starts when ${titleCase(f.held_source)} stops`, `Démarre quand ${titleCase(f.held_source)} s’arrête`);
   const titleCase = (name) => name ? name[0].toUpperCase() + name.slice(1) : "";
   const badge = (f, cls = "") => {

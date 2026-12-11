@@ -250,7 +250,8 @@ class OwnerMusic:
         client = str(body.get("client_id") or self.f.service.setup.settings.default_client_id)
         self.f.service.setup.settings.profile(client)
         if group:
-            facts = self._ask("release_group", group)
+            given = bool(body.get("title") and body.get("artist"))
+            facts = {} if given else self._ask("release_group", group)
             ids = [str(i).lower() for i in facts.get("artist_ids") or []]
             artist = artist or (ids[0] if ids else "")
             title = facts.get("title") or str(body.get("title") or "").strip()
@@ -259,7 +260,7 @@ class OwnerMusic:
             if not title:
                 raise ValueError("MusicBrainz does not know this album: give its title.")
         else:
-            facts = self._ask("artist", artist)
+            facts = {} if body.get("artist") else self._ask("artist", artist)
             title, year = "", ""
             name = facts.get("name") or str(body.get("artist") or "").strip()
             if not name:

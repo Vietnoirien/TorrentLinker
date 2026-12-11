@@ -1,4 +1,4 @@
-"""Import a connected Radarr or Sonarr in one click (#256, #259, ADR-0036).
+"""Import a connected Radarr, Sonarr or Lidarr in one click (#256, #259, ADR-0036).
 
 The import reads the dry run (`arr_preview`) and writes TorrentLinker records only, keyed by
 (Source, its movie or series id) so a re-run updates them in place. It never writes to the
@@ -43,7 +43,7 @@ PROBE_EVERY = 300.0  # seconds between two probes of a Source waiting to be take
 STOPPED_AFTER = 3  # consecutive probes that find the Source gone
 FLUSH_EVERY = 25
 UNFINISHED = ("running", "interrupted")
-APPS: tuple[App, ...] = ("radarr", "sonarr")
+APPS: tuple[App, ...] = ("radarr", "sonarr", "lidarr")
 
 
 class ArrImport:
@@ -208,7 +208,10 @@ class ArrImport:
             steps["switches"] = "done"
             self._save(journal)
         self._profiles(snapshot, journal)
-        self._titles(app, snapshot, journal)
+        if app == "lidarr":
+            self._music(app, snapshot, journal)
+        else:
+            self._titles(app, snapshot, journal)
         self._adopt(app, snapshot, journal)
         self._exclusions(app, snapshot, journal)
         journal["deletable"] = self._deletable(app, snapshot)
@@ -255,7 +258,9 @@ class ArrImport:
                 {k: p.get(k) for k in ("id", "name", "upgradeAllowed", "cutoff")}
                 for p in rows(source, "qualityprofile")
             ],
-            "exclusions": rows(source, "importlistexclusion" if app == "sonarr" else "exclusions"),
+            "exclusions": rows(
+                source, "importlistexclusion" if app in ("sonarr", "lidarr") else "exclusions"
+            ),
             "download_clients": clients,
         }
         snapshot["status"] = snapshot["preview"]["source"]
@@ -284,7 +289,7 @@ class ArrImport:
             "daily_gb": NO_LIMIT_GB,
             "daily_torrents": NO_LIMIT_TORRENTS,
         }
-        if any(profiles.get(i, {}).get("upgradeAllowed") for i in used):
+        if app != "lidarr" and any(profiles.get(i, {}).get("upgradeAllowed") for i in used):
             changes["upgrade"] = True
         if app == "sonarr":
             changes["episodes"] = True  # Sonarr grabs each episode as it airs
@@ -306,7 +311,7 @@ class ArrImport:
             out["setting:link_into_library"] = ["imported", "hardlinks_on"]
         else:
             out["setting:link_into_library"] = ["skipped", "hardlinks_off"]
-        prefix = "naming:series:" if app == "sonarr" else "naming:"
+        prefix = {"sonarr": "naming:series:", "lidarr": "naming:music:"}.get(app, "naming:")
         templates = {
             f"{prefix}{lib}": self._switch_get(f"{prefix}{lib}")
             for lib in {lib["path"] for lib in self.follows.libraries()}
@@ -314,6 +319,8 @@ class ArrImport:
         out["setting:naming"] = (
             self._series_naming(snapshot, movies)
             if app == "sonarr"
+            else self._music_naming(snapshot, movies)
+            if app == "lidarr"
             else self._naming(snapshot, movies)
         )
         after = {key: self._switch_get(key) for key in (*wanted, *templates)}
@@ -336,10 +343,17 @@ class ArrImport:
             return self.storage.link_into_library()
         if key == "unpack_on_completion":
             return self.storage.unpack_on_completion()
-        folder, kind = key.removeprefix("naming:"), "film"
-        if folder.startswith("series:"):
-            folder, kind = folder.removeprefix("series:"), "series"
+        folder, kind = self._naming_key(key)
         return self.storage.templates().get(folder, {}).get(kind, "")
+
+    @staticmethod
+    def _naming_key(key: str) -> tuple[str, str]:
+        """The library and template kind a `naming:` switch names."""
+        folder = key.removeprefix("naming:")
+        for kind in ("series", "music"):
+            if folder.startswith(f"{kind}:"):
+                return folder.removeprefix(f"{kind}:"), kind
+        return folder, "film"
 
     def _switch_set(self, key: str, value: Any) -> None:
         if key.startswith("follows."):
@@ -362,17 +376,16 @@ class ArrImport:
         elif key == "unpack_on_completion":
             self.storage.set_unpack_on_completion(bool(value))
         else:
-            folder, kind = key.removeprefix("naming:"), "film"
-            if folder.startswith("series:"):
-                folder, kind = folder.removeprefix("series:"), "series"
+            folder, kind = self._naming_key(key)
             self.storage.set_template(folder, kind, str(value or ""))
 
     def _profiles(self, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
         """Each quality profile's ReleaseScore profile, written (or updated) by name (#257)."""
         from torrentlinker.release_score.preferences import Preferences, Profile
 
-        found = snapshot["preview"].get("profiles", [])
-        journal["profiles"] = found  # what the sheet lists (#257)
+        listed = snapshot["preview"].get("profiles", [])
+        journal["profiles"] = listed  # what the sheet lists (#257)
+        found = [e for e in listed if e["release_score"]["profile"] is not None]
         if not found:
             return
         with self.setup.lock:
@@ -440,14 +453,39 @@ class ArrImport:
             self.storage.set_template(library, "series", template)
         return ["imported", "naming_template"] if used else ["skipped", "no_library"]
 
+    def _music_naming(self, snapshot: dict[str, Any], artists: list[dict[str, Any]]) -> list[str]:
+        """Lidarr's artist folder and standard track format, as the library's music template;
+        a token TorrentLinker does not know leaves the library's own template. The multi-disc
+        format is not read: a multi-disc album gets TorrentLinker's disc level."""
+        naming = snapshot["naming"]
+        if naming.get("renameTracks") is not True:
+            return ["skipped", "no_rename"]
+        parts = [naming.get(k) for k in ("artistFolderFormat", "standardTrackFormat")]
+        if not all(parts):
+            return ["skipped", "no_naming"]
+        template = "/".join(str(p) for p in parts)
+        if why := template_error(template):
+            logger.info("Lidarr's naming is not imported: %s", why)
+            return ["unsupported", "naming_token"]
+        libraries = self._libraries("music")
+        used = {
+            str(path)
+            for a in artists
+            if (path := self._library(snapshot, a, libraries)) not in ("", "auto")
+        }
+        for library in sorted(used):
+            self.storage.set_template(library, "music", template)
+        return ["imported", "naming_template"] if used else ["skipped", "no_library"]
+
     @staticmethod
     def _kind(app: str) -> str:
-        return "series" if app == "sonarr" else "movie"
+        return {"sonarr": "series", "lidarr": "artist"}.get(app, "movie")
 
     def _libraries(self, kind: str) -> set[str]:
         """The organised libraries a title of this kind may live in: a films library never
         takes a series, and a library of another kind takes either."""
-        fits = ("series" if kind == "series" else "films", "other")
+        names = {"artist": "music", "music": "music", "series": "series"}
+        fits = (names.get(kind, "films"), "other")
         return {lib["path"] for lib in self.follows.libraries() if lib.get("kind", "other") in fits}
 
     def _titles(self, app: str, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
@@ -608,6 +646,175 @@ class ArrImport:
                 )  # fmt: skip
                 counts["updated"] += 1
 
+    def _music(self, app: str, snapshot: dict[str, Any], journal: dict[str, Any]) -> None:
+        """Lidarr's artists and albums as records: a monitored artist is followed (the albums
+        Lidarr already lists are not new), and so is each monitored album still without a
+        file. Held albums are records only: nothing is left to take."""
+        preview = snapshot["preview"]
+        files: dict[Any, list[dict[str, Any]]] = {}
+        for record in preview["records"]["imported"]:
+            if record["kind"] == "trackfile":
+                files.setdefault(record["parent_id"], []).append(record)
+        albums: dict[Any, list[tuple[str, dict[str, Any]]]] = {}
+        for b in BUCKETS:
+            for r in preview["records"][b]:
+                if r["kind"] == "album":
+                    albums.setdefault(r["artist_id"], []).append((b, r))
+        libraries = self._libraries("music")
+        out, done = journal["outcomes"], set(journal["done"])
+        artists = sorted(
+            ((b, r) for b in BUCKETS for r in preview["records"][b] if r["kind"] == "artist"),
+            key=lambda pair: pair[1]["id"],
+        )
+        for number, (bucket, artist) in enumerate(artists, 1):
+            key = f"artist:{artist['id']}"
+            if key in done:
+                continue
+            mine = sorted(albums.get(artist["id"], []), key=lambda pair: pair[1]["id"])
+            held = bucket == "imported" and artist["reason"] == "verified_path"
+            wanted = bucket == "skipped" and artist["reason"] == "no_file" and (
+                artist["monitored"] or any(r["monitored"] for _, r in mine)
+            )  # fmt: skip
+            if bucket == "skipped" and artist["reason"] == "no_file" and not wanted:
+                out[key] = ["skipped", "no_file_unmonitored"]
+            elif not (held or wanted) or not artist.get("mbid"):
+                out[key] = [bucket, artist["reason"]]
+            else:
+                library = self._library(snapshot, artist, libraries)
+                known = sorted({r["mbid"] for _, r in mine if r["mbid"]})
+                self._music_record(
+                    app, snapshot, journal, "artist", artist, library, held,
+                    files.get(artist["id"], []),
+                    follow={"artist_mbid": artist["mbid"], "artist": artist["title"],
+                            "baseline": known}
+                    if artist["monitored"] and artist.get("new_items") != "none" else None,
+                )  # fmt: skip
+                out[key] = ["imported", "verified_path" if held else "wanted_artist"]
+            for album_bucket, album in mine:
+                akey = f"album:{album['id']}"
+                if akey in done:
+                    continue
+                ours = key in out and out[key][0] == "imported"
+                has_file = album_bucket == "imported" and album["reason"] == "verified_path"
+                missing = album_bucket == "skipped" and album["reason"] == "no_file"
+                if missing and not album["monitored"]:
+                    out[akey] = ["skipped", "no_file_unmonitored"]
+                elif not ours or not album["mbid"] or not (has_file or missing):
+                    out[akey] = [album_bucket, album["reason"]]
+                else:
+                    library = self._library(snapshot, artist, libraries)
+                    inherited = {k: artist.get(k) for k in ("source_root", "quality_profile_id")}
+                    tracks = [
+                        f for f in files.get(artist["id"], []) if f["album_id"] == album["id"]
+                    ]
+                    wish = {
+                        "group_mbid": album["mbid"], "artist_mbid": artist["mbid"],
+                        "artist": artist["title"], "title": album["title"], "year": album["year"],
+                    }  # fmt: skip
+                    self._music_record(
+                        app,
+                        snapshot,
+                        journal,
+                        "album",
+                        {**album, **inherited},
+                        library,
+                        has_file,
+                        tracks,
+                        follow=wish if album["monitored"] and missing else None,
+                    )
+                    out[akey] = ["imported", "verified_path" if has_file else "wanted_album"]
+                journal["done"].append(akey)
+            journal["done"].append(key)
+            if number % FLUSH_EVERY == 0:
+                self._save(journal)
+        self._save(journal)
+
+    def _music_record(
+        self, app, snapshot, journal, kind, entry, library, held, files, follow
+    ) -> None:
+        """One record of an artist or an album, keyed by (Lidarr, its id), and its follow when
+        it has one: made once, never duplicated, updated only while still as imported."""
+        mbid = str(entry["mbid"])
+        root = next(
+            (r for r in snapshot["preview"]["roots"] if r["source"] == entry.get("source_root")),
+            None,
+        )
+        evidence = {
+            "root": entry.get("source_root"),
+            "proof": root["proof"] if root and held else None,
+            "files": [f["local_path"] for f in files],
+            "ids": {"musicbrainz": mbid},
+        }
+        translation = self._translation(snapshot, entry)
+        payload = {
+            "profile": translation, "title": entry["title"], "mbid": mbid, "library": library,
+            "evidence": evidence, "monitored": bool(entry.get("monitored")), "held": held,
+            "follow": follow,
+        }  # fmt: skip
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        api = self.follows.music
+        with self.lock:
+            old = self.db.execute(
+                "SELECT digest, follow, follow_made, follow_fp FROM arr_record "
+                "WHERE source=? AND kind=? AND source_id=?",
+                (app, kind, str(entry["id"])),
+            ).fetchone()
+        identifier = old["follow"] if old else ""
+        made, fingerprint = (old["follow_made"], old["follow_fp"]) if old else (0, "")
+        if follow and (not old or old["digest"] != digest or not identifier):
+            identifier, created = self._music_follow(
+                app, journal, follow, library, bool(old and old["follow"]), translation
+            )
+            if not (old and old["follow"] == identifier):
+                made = int(created)
+            fingerprint = json.dumps(api.facts(identifier), sort_keys=True)
+        counts = journal["records"]
+        with self.lock, self.db:
+            if old is None:
+                self.db.execute(
+                    "INSERT INTO arr_record (source, kind, source_id, tmdb, title, library, "
+                    "follow, evidence, digest, created_run, run, updated, follow_made, follow_fp) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (app, kind, str(entry["id"]), mbid, entry["title"], library, identifier,
+                     json.dumps(evidence), digest, journal["run_id"], journal["run_id"],
+                     self.clock(), made, fingerprint),
+                )  # fmt: skip
+                counts["created"] += 1
+            elif old["digest"] == digest and old["follow"] == identifier:
+                self.db.execute(
+                    "UPDATE arr_record SET run=? WHERE source=? AND kind=? AND source_id=?",
+                    (journal["run_id"], app, kind, str(entry["id"])),
+                )
+                counts["unchanged"] += 1
+            else:
+                self.db.execute(
+                    "UPDATE arr_record SET tmdb=?, title=?, library=?, follow=?, evidence=?, "
+                    "digest=?, run=?, updated=?, follow_made=?, follow_fp=? "
+                    "WHERE source=? AND kind=? AND source_id=?",
+                    (mbid, entry["title"], library, identifier, json.dumps(evidence), digest,
+                     journal["run_id"], self.clock(), made, fingerprint, app, kind,
+                     str(entry["id"])),
+                )  # fmt: skip
+                counts["updated"] += 1
+
+    def _music_follow(self, app, journal, body, library, ours, translation) -> tuple[str, bool]:
+        """The follow of an artist or an album and whether this call made it."""
+        api = self.follows.music
+        key = {"artist": body.get("artist_mbid", "")} if "group_mbid" not in body else {
+            "group": body["group_mbid"]
+        }  # fmt: skip
+        existing = api.by_mbid(**key)
+        if existing is None:
+            made = {**body, "library": library}
+            if not self._taken(app):  # Lidarr still manages it: inactive until takeover
+                made["held_by"] = f"{app}:{journal['run_id']}"
+            return str(api.create({**made, **translation})["id"]), True
+        if ours and (
+            existing["library"] != library or any(existing[k] != v for k, v in translation.items())
+        ):
+            api.update(existing["id"], {"library": library, **translation})
+        return str(existing["id"]), False
+
     @staticmethod
     def _translation(snapshot: dict[str, Any], movie: dict[str, Any]) -> dict[str, Any]:
         """What the title's quality profile gives its follow: the ReleaseScore profile, the rules
@@ -622,6 +829,8 @@ class ArrImport:
         )
         if entry is None:
             return {}
+        if entry["release_score"]["profile"] is None:  # Lidarr: rules only, music has no score
+            return {"rules": entry["rules"]}
         return {
             "profile": entry["release_score"]["name"],
             "rules": entry["rules"],
@@ -667,8 +876,14 @@ class ArrImport:
         """Downloads pending in the Source's queue: the title's follow counts the torrent as
         sent. No folder gets a role and Auto is not turned on: once the Source is taken over,
         `range_adopted` ranges these torrents, and only these, into their title's library."""
-        series = app == "sonarr"
+        series, music = app == "sonarr", app == "lidarr"
         kind = self._kind(app)
+        albums = {
+            r["id"]: r["mbid"]
+            for b in BUCKETS
+            for r in snapshot["preview"]["records"][b]
+            if r["kind"] == "album"
+        }
         episodes = {
             r["id"]: (r["season"], r["number"])
             for b in BUCKETS
@@ -683,6 +898,13 @@ class ArrImport:
                     "SELECT follow FROM arr_record WHERE source=? AND kind=? AND source_id=?",
                     (app, kind, str(entry["movie_id"])),
                 ).fetchone()
+                if music:  # the album's own follow, else the artist's
+                    own = self.db.execute(
+                        "SELECT follow FROM arr_record WHERE source=? AND kind='album'"
+                        " AND source_id=? AND follow<>''",
+                        (app, str(entry.get("album_id"))),
+                    ).fetchone()
+                    record = own or record
                 old = self.db.execute(
                     "SELECT marked FROM arr_adoption WHERE source=? AND download_id=?",
                     (app, download),
@@ -693,23 +915,29 @@ class ArrImport:
                 marked = (
                     self.follows.series.adopt(follow, download, entry["title"], covers)
                     if series
+                    else self.follows.music.adopt(
+                        follow, download, entry["title"], [albums.get(entry.get("album_id"), "")]
+                    )
+                    if music
                     else self.follows.adopt(follow, download, entry["title"])
                 )
-            ranges = bool(follow and entry["client_id"])
+            # Ranger does not range music yet: a Lidarr download is counted, never ranged.
+            ranges = bool(follow and entry["client_id"]) and not music
             if entry["client_id"] and not follow:
                 reason = "no_follow"
-            if download and ranges:
+            if download and (ranges or (music and follow)):
                 with self.lock, self.db:
                     self.db.execute(
                         "INSERT INTO arr_adoption (source, download_id, title, movie_id, follow, "
-                        "marked, folder, client, created_run, run, updated) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+                        "marked, folder, client, created_run, run, updated, ranged) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
                         "ON CONFLICT(source, download_id) DO UPDATE SET title=excluded.title, "
                         "follow=excluded.follow, marked=excluded.marked, folder=excluded.folder, "
                         "client=excluded.client, run=excluded.run, updated=excluded.updated",
                         (app, download, entry["title"], str(entry["movie_id"] or ""), follow,
                          int(marked), entry["folder"] or "", entry["client_id"],
-                         journal["run_id"], journal["run_id"], self.clock()),
+                         journal["run_id"], journal["run_id"], self.clock(),
+                         self.clock() if music else 0),
                     )  # fmt: skip
             adopted.append(
                 {
@@ -849,7 +1077,8 @@ class ArrImport:
             item = {"kind": row["kind"], "title": row["title"], "id": row["source_id"]}
             follow = row["follow"]
             series = row["kind"] == "series"
-            api = self.follows.series if series else self.follows
+            music = row["kind"] in ("artist", "album")
+            api = self.follows.series if series else self.follows.music if music else self.follows
             if follow and row["follow_made"]:
                 try:
                     current = api.follow(follow)
@@ -861,6 +1090,10 @@ class ArrImport:
                         again = (
                             self.follows.series.by_tmdb(row["tmdb"])
                             if series
+                            else self.follows.music.by_mbid(
+                                **{("group" if row["kind"] == "album" else "artist"): row["tmdb"]}
+                            )
+                            if music
                             else self.follows.follow_of(row["tmdb"])
                         )
                     if again is not None:  # deleted, then made again by the Owner
@@ -868,15 +1101,16 @@ class ArrImport:
                         kept_follows.add(again["profile"])
                         continue
                 else:
-                    changed = self._changed_facts(follow, row["follow_fp"], series)
+                    changed = self._changed_facts(follow, row["follow_fp"], api)
                     if taken and changed is not None:
                         kept.append({**item, "reason": "changed_since", "fields": changed})
                         kept_follows.add(current["profile"])
                         continue
                     api.remove(follow)
-                    self.follows.remember_library(
-                        "series" if series else "film", row["tmdb"], "auto"
-                    )
+                    if not music:
+                        self.follows.remember_library(
+                            "series" if series else "film", row["tmdb"], "auto"
+                        )
             with self.lock, self.db:
                 self.db.execute(
                     "DELETE FROM arr_record WHERE source=? AND kind=? AND source_id=?",
@@ -885,10 +1119,10 @@ class ArrImport:
             removed.append(item)
         return kept_follows
 
-    def _changed_facts(self, follow: str, stored: str, series: bool = False) -> list[str] | None:
+    def _changed_facts(self, follow: str, stored: str, api: Any = None) -> list[str] | None:
         """The names of the follow's facts that differ from the ones stored at import, [] when
         only an old hash was stored and it differs, None when nothing changed."""
-        now = (self.follows.series if series else self.follows).facts(follow)
+        now = (api or self.follows).facts(follow)
         if stored.startswith("{"):
             before = json.loads(stored)
             names = [k for k in now if now[k] != before.get(k)]
@@ -958,6 +1192,8 @@ class ArrImport:
         run = journal["run_id"]
         found = snapshot["exclusions"]
         ids: dict[Any, Any] = {r["id"]: r.get("tmdbId") for r in found}
+        if app == "lidarr":  # Lidarr names an artist by its MusicBrainz id
+            ids = {r["id"]: str(r.get("foreignId") or "").lower() for r in found}
         if (
             app == "sonarr"
         ):  # Sonarr names a series by TVDB: TMDb translates it, or it is conflicted
@@ -972,25 +1208,28 @@ class ArrImport:
             key = f"exclusion:{row['id']}"
             if not tmdb:
                 journal["outcomes"][key] = [
-                    "conflicted", "untranslated_tvdb_id" if app == "sonarr" else "missing_tmdb_id"
+                    "conflicted",
+                    {"sonarr": "untranslated_tvdb_id", "lidarr": "missing_musicbrainz_id"}.get(
+                        app, "missing_tmdb_id"
+                    ),
                 ]  # fmt: skip
                 continue
+            name = str(row.get("movieTitle") or row.get("title") or row.get("artistName") or "")
             with self.lock, self.db:
                 self.db.execute(
                     "INSERT INTO arr_never_propose VALUES (?,?,?,?,?,?) ON CONFLICT(source, tmdb) "
                     "DO UPDATE SET title=excluded.title, year=excluded.year, run=excluded.run",
-                    (app, str(tmdb), str(row.get("movieTitle") or row.get("title") or ""),
-                     str(row.get("movieYear") or ""), run, run),
+                    (app, str(tmdb), name, str(row.get("movieYear") or ""), run, run),
                 )  # fmt: skip
             journal["outcomes"][key] = ["imported", "never_propose"]
         self._save(journal)
 
-    def never_proposed(self, tmdb: str, *, series: bool = False) -> bool:
+    def never_proposed(self, tmdb: str, *, series: bool = False, music: bool = False) -> bool:
         with self.lock:
             return (
                 self.db.execute(
                     "SELECT 1 FROM arr_never_propose WHERE tmdb=? AND source=?",
-                    (str(tmdb), "sonarr" if series else "radarr"),
+                    (str(tmdb), "lidarr" if music else "sonarr" if series else "radarr"),
                 ).fetchone()
                 is not None
             )

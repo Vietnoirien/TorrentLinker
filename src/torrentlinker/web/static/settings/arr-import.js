@@ -4,10 +4,12 @@
 // that follows the run. The sheet is the same for both: ARR names the Source it is drawing, and the
 // texts written for Radarr say "Radarr" where Sonarr's say "Sonarr".
 const ARR = { app: "radarr", name: "Radarr" };
-const arrUse = (app) => { ARR.app = app; ARR.name = app === "sonarr" ? "Sonarr" : "Radarr"; };
+const arrUse = (app) => { ARR.app = app; ARR.name = { sonarr: "Sonarr", lidarr: "Lidarr" }[app] || "Radarr"; };
 const arrSeries = () => ARR.app === "sonarr";
+const arrMusic = () => ARR.app === "lidarr";
 const ARR_SERIES = [["Your films are imported", "Your series are imported"], ["Vos films sont importés", "Vos séries sont importées"]];
-const arrText = (text) => ARR_SERIES.reduce((t, [film, series]) => (arrSeries() ? t.replace(film, series) : t), text.replaceAll("Radarr", ARR.name));
+const ARR_MUSIC = [["Your films are imported", "Your artists are imported"], ["Vos films sont importés", "Vos artistes sont importés"], ["Reads films,", "Reads artists, albums,"], ["Lit les films,", "Lit les artistes, les albums,"]];
+const arrText = (text) => (arrMusic() ? ARR_MUSIC : arrSeries() ? ARR_SERIES : []).reduce((t, [film, other]) => t.replace(film, other), text.replaceAll("Radarr", ARR.name));
 const arrSay = (en, fr) => say(arrText(en), arrText(fr));
 const arrNumber = (n) => Number(n).toLocaleString(arrSay("en-GB", "fr-FR"));
 const arrReasons = () => ({
@@ -15,6 +17,9 @@ const arrReasons = () => ({
   read: arrSay("Read from Radarr", "Lu dans Radarr"),
   wanted_film: arrSay("Wanted film followed", "Film voulu suivi"),
   wanted_series: arrSay("Wanted series followed", "Série voulue suivie"),
+  wanted_artist: arrSay("Monitored artist followed", "Artiste surveillé suivi"),
+  wanted_album: arrSay("Wanted album followed", "Album voulu suivi"),
+  missing_musicbrainz_id: arrSay("No MusicBrainz id", "Sans identifiant MusicBrainz"),
   untranslated_tvdb_id: arrSay("TVDB id TMDb cannot match", "Identifiant TVDB sans équivalent TMDb"),
   daily_series: arrSay("Daily series: not supported yet", "Série quotidienne : pas encore prise en charge"),
   never_propose: arrSay("Excluded: never proposed", "Exclu : jamais proposé"),
@@ -248,7 +253,7 @@ function arrTicked(imp) {
   const wrap = element("div"), imported = imp.reasons.imported || {}, list = element("ul", undefined, "ai-ticked");
   const made = imp.records.created + imp.records.updated + imp.records.unchanged;
   const items = [];
-  if (made) items.push([arrSay("Follows", "Suivis"), arrSeries() ? arrSay(`${arrNumber(made)} series`, `${arrNumber(made)} séries`) : `${arrNumber(made)} films`]);
+  if (made) items.push([arrSay("Follows", "Suivis"), arrSeries() ? arrSay(`${arrNumber(made)} series`, `${arrNumber(made)} séries`) : arrMusic() ? arrSay(`${arrNumber(made)} artists and albums`, `${arrNumber(made)} artistes et albums`) : `${arrNumber(made)} films`]);
   if (imported.switches_ticked) items.push(
     [arrSay("Automatic download", "Télécharger automatiquement")], [arrSay("Each title keeps its library", "Chaque titre garde sa bibliothèque")],
     [arrSay("Try another release", "Essayer une autre release")], [arrSay("Daily limits lifted", "Limites journalières levées")]);

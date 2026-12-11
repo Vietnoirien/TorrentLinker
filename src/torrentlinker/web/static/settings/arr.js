@@ -3,10 +3,10 @@
 async function arrConnections(root) {
   const sources = await request("arr", { action: "state" });
   root.replaceChildren();
-  for (const app of ["Sonarr", "Radarr"]) {
+  for (const app of ["Sonarr", "Radarr", "Lidarr"]) {
     const id = app.toLowerCase(), saved = sources[id];
     const fields = box(root, app);
-    const url = inputOf("url", saved?.url || "", app === "Sonarr" ? "http://sonarr:8989" : "http://radarr:7878");
+    const url = inputOf("url", saved?.url || "", { Sonarr: "http://sonarr:8989", Radarr: "http://radarr:7878", Lidarr: "http://lidarr:8686" }[app]);
     const key = inputOf("password");
     const result = note(saved ? `${saved.instance_name} · ${app} ${saved.version}` : "");
     result.setAttribute("role", "status");

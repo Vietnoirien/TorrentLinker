@@ -258,11 +258,46 @@ def _one(profile: dict[str, Any], formats: dict[Any, dict[str, Any]]) -> dict[st
     }
 
 
+LOSSLESS_QUALITY = re.compile(r"^(FLAC|ALAC|WAV|APE|WavPack|WV|DSD)", re.IGNORECASE)
+FORMATS = {"lossless": ["FLAC", "ALAC", "WAV", "APE", "WV", "AIFF", "DSD"],
+           "lossy": ["MP3", "AAC", "OGG", "OPUS", "WMA", "M4A"]}  # fmt: skip
+
+
+def _music(profile: dict[str, Any]) -> dict[str, Any]:
+    """A Lidarr quality profile: lossless and lossy are the one grain a release name carries.
+    A profile that allows only one of them requires it; one that allows both prefers the
+    cutoff's. No ReleaseScore profile is made: music has no rating."""
+    name = str(profile.get("name") or profile.get("id"))
+    allowed, cutoff = _qualities(profile)
+    kinds = {"lossless" if LOSSLESS_QUALITY.match(str(q.get("name") or "")) else "lossy"
+             for q in allowed}  # fmt: skip
+    rules: dict[str, Any] = {}
+    if len(kinds) == 1:
+        rules["required"] = {"format": list(FORMATS[next(iter(kinds))])}
+        rules["preferred"] = {"format": list(FORMATS[next(iter(kinds))])}
+    elif cutoff:
+        first = "lossless" if LOSSLESS_QUALITY.match(str(cutoff[0].get("name") or "")) else "lossy"
+        rules["preferred"] = {"format": list(FORMATS[first])}
+    checked = Rules.model_validate(rules).model_dump(mode="json", exclude_defaults=True)
+    return {
+        "id": profile.get("id"),
+        "name": name,
+        "release_score": {"name": f"Lidarr · {name}", "profile": None},
+        "rules": checked,
+        "upgrade_allowed": False,
+        "upgrade_to": "",
+        "custom_formats": {"translated": [], "dropped": []},
+        "notes": [],
+    }
+
+
 def translate(
     profiles: list[dict[str, Any]], formats: list[dict[str, Any]], app: str = "radarr"
 ) -> list[dict[str, Any]]:
     """Every quality profile of the Source, translated: see the module docstring. A Sonarr
     profile is named after Sonarr, and so are the reasons its formats are dropped."""
+    if app == "lidarr":
+        return [_music(p) for p in profiles]
     by_id = {f.get("id"): f for f in formats}
     found = [_one(p, by_id) for p in profiles]
     if app != "radarr":

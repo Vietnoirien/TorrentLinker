@@ -24,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from torrentlinker.arr_preview import rows, source_mapping
-from torrentlinker.arr_sources import ArrConnections, ArrSource
+from torrentlinker.arr_sources import API, ArrConnections, ArrSource
 from torrentlinker.paths import PathMapper
 from torrentlinker.web.security import atomic_private
 
@@ -90,7 +90,7 @@ class ArrGuard:
                 key = self.setup.secrets.get(ArrConnections._credential(app, details["url"]))
                 if not key:
                     raise ValueError("no API key")
-                roots, categories = self._owned(details["url"], key, last["categories"])
+                roots, categories = self._owned(details["url"], key, last["categories"], app)
                 last = {"url": details["url"], "roots": roots, "categories": categories}
                 memory[app], changed = last, True
                 self._warned.discard(app)
@@ -107,8 +107,12 @@ class ArrGuard:
             self._cache = (stamp, self.clock(), found)
         return found
 
-    def _owned(self, url: str, key: str, last: dict) -> tuple[list[str], dict[str, list[str]]]:
+    def _owned(
+        self, url: str, key: str, last: dict, app: str = ""
+    ) -> tuple[list[str], dict[str, list[str]]]:
         source = self.make_source(url, key)
+        if app in API:
+            source.api = API[app]
         candidates = [*self.setup.roots, *(f.path for f in self.setup.settings.library_folders)]
         owned: set[Path] = set()
         for row in rows(source, "rootfolder"):
@@ -122,7 +126,7 @@ class ArrGuard:
                     continue
                 if name.endswith("category"):
                     categories.add(value)
-                elif name in {"tvdirectory", "moviedirectory"} and (
+                elif name in {"tvdirectory", "moviedirectory", "musicdirectory"} and (
                     found := source_mapping(PurePosixPath(value), candidates)
                 ):
                     owned.add(found)

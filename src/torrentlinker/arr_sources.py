@@ -1,4 +1,4 @@
-"""Owner-configured Sonarr and Radarr sources for read-only migration."""
+"""Owner-configured Sonarr, Radarr and Lidarr sources for read-only migration."""
 
 from __future__ import annotations
 
@@ -14,12 +14,14 @@ from pydantic import BaseModel, Field, SecretStr
 from torrentlinker import net
 from torrentlinker.web.security import atomic_private
 
-App = Literal["sonarr", "radarr"]
-SUPPORTED = {"sonarr": (4, 5), "radarr": (5, 6, 7)}
+App = Literal["sonarr", "radarr", "lidarr"]
+SUPPORTED = {"sonarr": (4, 5), "radarr": (5, 6, 7), "lidarr": (1, 2, 3)}
+API = {"lidarr": "v1"}  # Sonarr and Radarr answer under /api/v3, Lidarr under /api/v1
 RESOURCES = frozenset(
     "system/status rootfolder remotepathmapping downloadclient series movie episode episodefile "
     "moviefile qualityprofile customformat qualitydefinition tag importlistexclusion exclusions "
-    "importlist history queue blocklist config/mediamanagement config/naming indexer".split()
+    "importlist history queue blocklist config/mediamanagement config/naming indexer "
+    "artist album trackfile metadataprofile".split()
 )
 
 
@@ -52,8 +54,9 @@ def source_url(value: str) -> str:
 
 
 class ArrSource:
-    def __init__(self, base: str, key: str):
+    def __init__(self, base: str, key: str, api: str = "v3"):
         self.base = source_url(base)
+        self.api = api
         if not key or key in self.base:
             raise ValueError("Enter the API key separately from the instance address.")
         self._key = key
@@ -68,6 +71,8 @@ class ArrSource:
             "moviefile": {"movieId"},
             "episodefile": {"seriesId"},
             "episode": {"seriesId"},
+            "trackfile": {"artistId"},
+            "album": {"artistId"},
         }
         if any(
             name not in allowed.get(resource, ()) or type(value) is not int or value < 1
@@ -77,7 +82,7 @@ class ArrSource:
         try:
             with net.client(torrent_client=True, timeout=15, follow_redirects=False) as http:
                 response = http.get(
-                    f"{self.base}/api/v3/{resource}",
+                    f"{self.base}/api/{self.api}/{resource}",
                     headers={"X-Api-Key": self._key},
                     params=params,
                 )
@@ -94,7 +99,7 @@ class ArrSource:
         try:
             with net.client(torrent_client=True, timeout=10, follow_redirects=False) as http:
                 response = http.get(
-                    f"{self.base}/api/v3/system/status", headers={"X-Api-Key": self._key}
+                    f"{self.base}/api/{self.api}/system/status", headers={"X-Api-Key": self._key}
                 )
         except httpx.TransportError:
             return False
@@ -109,7 +114,7 @@ class ArrSource:
         try:
             with net.client(torrent_client=True, timeout=15, follow_redirects=False) as http:
                 response = http.put(
-                    f"{self.base}/api/v3/downloadclient/{identifier}",
+                    f"{self.base}/api/{self.api}/downloadclient/{identifier}",
                     headers={"X-Api-Key": self._key},
                     json={**row, "enable": False},
                 )
@@ -166,7 +171,7 @@ class ArrConnections:
             if not key:
                 raise ValueError(f"Enter the API key for this {app.title()} instance.")
             revision = self.revisions.get(app, 0)
-        details = ArrSource(url, key).status(app)
+        details = ArrSource(url, key, API.get(app, "v3")).status(app)
         if not save:
             return details
 
@@ -191,7 +196,7 @@ class ArrConnections:
             key = self.setup.secrets.get(self._credential(app, url)) if url else ""
             if not key:
                 raise ValueError(f"Connect {app.title()} before reading its inventory.")
-        return ArrSource(url, key)
+        return ArrSource(url, key, API.get(app, "v3"))
 
     def preview(self, app: App) -> dict:
         from torrentlinker.arr_preview import preview
