@@ -315,7 +315,7 @@ function arrProfileRow(profile) {
     const list = element("ul", undefined, "ai-formats ai-dropped");
     for (const f of dropped) {
       const li = element("li");
-      li.append(element("span", f.name), element("span", f.reason, "muted"));
+      li.append(element("span", f.name), element("span", say(f.reason, f.reason_fr || "Critère non pris en charge : non repris"), "muted"));
       list.append(li);
     }
     details.append(head, list);
@@ -346,9 +346,10 @@ function arrAdopted(imp) {
   details.append(summary);
   for (const row of imp.adopted.slice(0, ARR_ADOPTED_SHOWN)) {
     const line = element("div", undefined, "ai-adopt"), text = element("span", undefined, "ai-adopt-text");
-    text.append(element("span", row.title));
-    if (row.folder) text.append(element("code", row.folder));
+    text.append(element("span", row.film || row.title), element("code", row.release || row.title));
+    if (row.folder) line.title = row.folder;
     const tags = element("span", undefined, "ai-adopt-tags");
+    tags.append(element("span", `${row.progress ?? 0} %`, "muted"));
     if (arrAdoptReasons()[row.reason]) tags.append(element("span", arrAdoptReasons()[row.reason], "muted"));
     if (row.follow) tags.append(element("span", say("Follow", "Suivi"), "ai-chip"));
     if (row.range) tags.append(element("span", "Auto", "ai-chip"));
@@ -359,10 +360,29 @@ function arrAdopted(imp) {
   if (more > 0) details.append(element("p", say(`and ${more} more`, `et ${more} autres`), "muted ai-more"));
   return details;
 }
-const arrKeptReasons = () => ({
-  changed_since: say("Changed since the import", "Modifié depuis l’import"),
-  used_by_kept_follow: say("Used by a follow that was kept", "Utilisé par un suivi gardé"),
+const arrSwitchLabels = () => ({
+  "follows.auto": say("Automatic download", "Télécharger automatiquement"),
+  "follows.keep_library": say("Each title keeps its library", "Chaque titre garde sa bibliothèque"),
+  "follows.retry": say("Try another release", "Essayer une autre release"),
+  "follows.daily_gb": say("Daily limits lifted", "Limites journalières levées"),
+  "follows.daily_torrents": say("Daily limits lifted", "Limites journalières levées"),
+  "follows.upgrade": say("Automatic upgrades", "Mises à niveau automatiques"),
+  trust_names: say("Trust the names", "Faire confiance aux noms"),
+  link_into_library: say("Link into the library", "Lier dans la bibliothèque"),
 });
+function arrKeptTitle(row) {
+  if (row.kind !== "switch") return row.title;
+  return arrSwitchLabels()[row.id] || (row.id.startsWith("naming:") ? say("Naming template", "Modèle de nommage") : row.title);
+}
+function arrKeptReason(row) {
+  const fields = row.fields || [];
+  if (fields.includes("recreated")) return say("Follow deleted then recreated", "Suivi supprimé puis recréé");
+  if (fields.includes("profile")) return say("Quality profile changed", "Profil de qualité changé");
+  if (fields.includes("library") || fields.includes("keep_library")) return say("Library folder changed", "Dossier de bibliothèque changé");
+  if (fields.includes("auto")) return say("Follow paused", "Suivi mis en pause");
+  if (row.reason === "used_by_kept_follow") return say("Used by a follow that was kept", "Utilisé par un suivi gardé");
+  return say("Changed since the import", "Modifié depuis l’import");
+}
 function arrKept(imp) {
   const kept = imp.rollback.kept, wrap = element("div");
   wrap.append(arrHeading(say("Kept because changed since", "Gardés car modifiés depuis") + " · " + kept.length,
@@ -370,7 +390,7 @@ function arrKept(imp) {
   const list = element("ul", undefined, "ai-formats ai-kept");
   for (const row of kept) {
     const li = element("li");
-    li.append(element("span", row.title), element("span", arrKeptReasons()[row.reason] || row.reason, "muted"));
+    li.append(element("span", arrKeptTitle(row)), element("span", arrKeptReason(row), "muted"));
     list.append(li);
   }
   wrap.append(list);

@@ -281,7 +281,7 @@ def pending_downloads(fake, usenet=7):
         category="radarr",
     )  # fmt: skip
     fake.resources["queue"] = [
-        {"id": 7, "movieId": 2, "title": "Furiosa", "protocol": "torrent",
+        {"id": 7, "movieId": 2, "title": "Furiosa.2024.1080p.WEB-GRP", "protocol": "torrent",
          "downloadId": pending.upper(), "downloadClient": "qBittorrent"},
         *(
             {"id": 20 + n, "movieId": 1, "title": f"Usenet {n}", "protocol": "usenet",
@@ -323,6 +323,9 @@ def test_profiles_adopted_downloads_and_the_rollback(served):
         expect(row.locator(".ai-rules")).to_contain_text("Exige 1080p ou 720p")
         expect(row.locator(".ai-formats").first).to_contain_text("Français")
         expect(row.locator(".ai-dropped")).to_contain_text("Anime Dual Audio")
+        expect(row.locator(".ai-dropped")).to_contain_text(
+            "Expression régulière sur le titre : non reprise"
+        )
         shot(page, "257-B")
         sheet.get_by_role("button", name="Fermer").click()
 
@@ -340,6 +343,9 @@ def test_profiles_adopted_downloads_and_the_rollback(served):
         expect(adopted.locator(".ai-adopt")).to_have_count(6)
         expect(adopted.locator(".ai-more")).to_have_text("et 2 autres")
         furiosa = adopted.locator(".ai-adopt").filter(has_text="Furiosa")
+        expect(furiosa.locator(".ai-adopt-text span")).to_have_text("Furiosa")
+        expect(furiosa.locator("code")).to_have_text("Furiosa.2024.1080p.WEB-GRP")
+        expect(furiosa.get_by_text("50 %", exact=True)).to_be_visible()
         expect(furiosa.get_by_text("Suivi", exact=True)).to_be_visible()
         expect(furiosa.get_by_text("Auto", exact=True)).to_be_visible()
         expect(adopted.locator(".ai-adopt").nth(1)).to_contain_text("Usenet : hors du périmètre")
@@ -347,7 +353,10 @@ def test_profiles_adopted_downloads_and_the_rollback(served):
         shot(page, "258-adopted")
 
         # The owner changes a setting after the import: the rollback keeps it.
-        app.state.agent_service.feed_control.follows.set_settings({"daily_gb": 5})
+        follows = app.state.agent_service.feed_control.follows
+        follows.set_settings({"daily_gb": 5})
+        [furiosa_follow] = [f for f in follows.listing()["follows"] if f["tmdb"] == "786892"]
+        follows.update(furiosa_follow["id"], {"auto": False})
         sheet.get_by_role("button", name="Annuler l’import").click()
         dialog = panel.locator("dialog.ai-confirm")
         expect(dialog).to_be_visible()
@@ -364,7 +373,9 @@ def test_profiles_adopted_downloads_and_the_rollback(served):
         expect(sheet.get_by_text("Import annulé")).to_be_visible()
         expect(sheet.get_by_text("suivis retirés")).to_be_visible()
         expect(sheet.get_by_role("heading", name="Gardés car modifiés depuis")).to_be_visible()
-        expect(sheet.locator(".ai-kept")).to_contain_text("follows.daily_gb")
+        expect(sheet.locator(".ai-kept")).to_contain_text("Limites journalières levées")
+        expect(sheet.locator(".ai-kept")).to_contain_text("Suivi mis en pause")
+        expect(sheet.locator(".ai-kept")).not_to_contain_text("follows.")
         expect(sheet.locator(".ai-b-adopted")).to_have_count(0)
         expect(sheet.get_by_role("button", name="Annuler l’import")).to_have_count(0)
         status = app.state.arr_import.status("radarr")

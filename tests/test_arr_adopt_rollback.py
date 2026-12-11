@@ -231,3 +231,39 @@ def test_the_run_status_carries_the_translated_profiles(radarr):
     assert result["profiles"][0]["release_score"]["name"] == "Radarr · HD"
     status = radarr.browser.get(f"/api/arr/radarr/import/{result['run_id']}").json()
     assert status["profiles"] == result["profiles"]
+
+
+def test_adopted_entries_carry_the_film_the_release_and_the_progress(radarr):
+    queue(radarr)
+    radarr.radarr.resources["queue"][0]["title"] = "Furiosa.2024.1080p.WEB-GRP"
+    radarr.radarr.resources["queue"].append(
+        {"id": 9, "movieId": 1, "title": "Dune.2024.NZB", "protocol": "usenet",
+         "downloadId": "NZB9", "size": 200, "sizeleft": 50}
+    )  # fmt: skip
+    shown = {
+        a["release"]: a for a in radarr.browser.post("/api/arr/radarr/preview").json()["adoption"]
+    }
+    assert shown["Furiosa.2024.1080p.WEB-GRP"]["film"] == "Furiosa"
+    assert shown["Furiosa.2024.1080p.WEB-GRP"]["progress"] == 50
+    assert shown["Dune.2024.NZB"]["film"] == "Dune" and shown["Dune.2024.NZB"]["progress"] == 75
+    [entry] = [a for a in run(radarr)["adopted"] if a["film"] == "Furiosa"]
+    assert entry["release"] == "Furiosa.2024.1080p.WEB-GRP" and entry["progress"] == 50
+
+
+def test_a_kept_follow_names_the_facts_that_changed(radarr):
+    result = run(radarr)
+    take_over(radarr)
+    radarr.follows.update(follows(radarr)[FURIOSA]["id"], {"delay": 90})
+    gone = rollback(radarr, result["run_id"])
+    [kept] = [k for k in gone["kept"] if k["kind"] == "movie"]
+    assert kept["fields"] == ["delay"]
+
+
+def test_a_follow_deleted_then_made_again_is_kept_as_recreated(radarr):
+    result = run(radarr)
+    take_over(radarr)
+    radarr.follows.remove(follows(radarr)[FURIOSA]["id"])
+    radarr.browser.post("/api/follows", json={"tmdb": FURIOSA})
+    gone = rollback(radarr, result["run_id"])
+    [kept] = [k for k in gone["kept"] if k["kind"] == "movie"]
+    assert kept["title"] == "Furiosa" and kept["fields"] == ["recreated"]

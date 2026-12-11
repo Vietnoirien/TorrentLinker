@@ -168,8 +168,14 @@ def adoption(queue, parent_key, found, titles):
     for row in queue:
         download = str(row.get("downloadId") or "").casefold()
         title = titles.get(row.get(parent_key))
+        queued = row.get("title") or ""
+        size, left = row.get("size") or 0, row.get("sizeleft") or 0
+        done = round(100 * (size - left) / size) if size > 0 else 0
         entry = dict(
-            title=row.get("title") or "",
+            title=queued,
+            film=(title[1].get("title") if title else "") or queued,
+            release=queued,
+            progress=max(0, min(100, done)),
             movie_id=row.get(parent_key),
             download_id=download,
             follow=bool(title and follows_title(*title)),
@@ -184,6 +190,7 @@ def adoption(queue, parent_key, found, titles):
             entry["reason"] = "torrent_missing"
         else:
             profile, torrent, mapper, _ = found[download][0]
+            entry["progress"] = max(0, min(100, round(100 * float(torrent.progress or 0))))
             entry.update(
                 folder=str(Path(mapper.to_local(str(torrent.save_path)))), client_id=profile
             )

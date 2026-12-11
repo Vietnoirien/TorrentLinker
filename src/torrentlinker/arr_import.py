@@ -476,7 +476,7 @@ class ArrImport:
             )
             if not (old and old["follow"] == follow):
                 made = int(created)
-            fingerprint = self.follows.fingerprint(follow)
+            fingerprint = json.dumps(self.follows.facts(follow), sort_keys=True)
         counts = journal["records"]
         with self.lock, self.db:
             if old is None:
@@ -593,6 +593,9 @@ class ArrImport:
             adopted.append(
                 {
                     "title": entry["title"],
+                    "film": entry["film"],
+                    "release": entry["release"],
+                    "progress": entry["progress"],
                     "download_id": download,
                     "follow": bool(follow),
                     "range": ranges,
@@ -700,9 +703,16 @@ class ArrImport:
                     current = self.follows.follow(follow)
                 except ValueError:
                     current = None
-                if current is not None:
-                    if taken and self.follows.fingerprint(follow) != row["follow_fp"]:
-                        kept.append({**item, "reason": "changed_since"})
+                if current is None:
+                    again = self.follows.follow_of(row["tmdb"]) if taken and row["tmdb"] else None
+                    if again is not None:  # deleted, then made again by the Owner
+                        kept.append({**item, "reason": "changed_since", "fields": ["recreated"]})
+                        kept_follows.add(again["profile"])
+                        continue
+                else:
+                    changed = self._changed_facts(follow, row["follow_fp"])
+                    if taken and changed is not None:
+                        kept.append({**item, "reason": "changed_since", "fields": changed})
                         kept_follows.add(current["profile"])
                         continue
                     self.follows.remove(follow)
@@ -714,6 +724,16 @@ class ArrImport:
                 )
             removed.append(item)
         return kept_follows
+
+    def _changed_facts(self, follow: str, stored: str) -> list[str] | None:
+        """The names of the follow's facts that differ from the ones stored at import, [] when
+        only an old hash was stored and it differs, None when nothing changed."""
+        now = self.follows.facts(follow)
+        if stored.startswith("{"):
+            before = json.loads(stored)
+            names = [k for k in now if now[k] != before.get(k)]
+            return names or None
+        return [] if self.follows.fingerprint(follow) != stored else None
 
     def _rollback_adoptions(self, app, run_id, removed) -> None:
         """Adopted downloads stop being watched; the follow's "sent" mark is undone. A torrent

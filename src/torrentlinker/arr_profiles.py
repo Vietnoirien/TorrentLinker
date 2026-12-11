@@ -100,6 +100,38 @@ def _add(target: dict[str, list[str]], field: str, values: list[str]) -> None:
             target[field].append(value)
 
 
+FRENCH_KINDS = {
+    "ReleaseTitleSpecification": "Expression régulière sur le titre : non reprise",
+    "IndexerFlagSpecification": "Drapeau d’indexeur : non repris",
+    "EditionSpecification": "Édition : non reprise",
+    "YearSpecification": "Année : non reprise",
+    "QualityModifierSpecification": "Modificateur de qualité : non repris",
+}
+
+
+def _french(why: str, specs: list[dict[str, Any]], reads: list[Any]) -> str:
+    """The reason a format is dropped, as the Owner reads it (the English `why` stays for logs)."""
+    if why == "not found":
+        return "Format introuvable dans Radarr : non repris"
+    if why == "no condition":
+        return "Aucune condition : non repris"
+    bad = next((s for s, r in zip(specs, reads, strict=False) if r == why), None)
+    kind = str((bad or {}).get("implementation") or "")
+    if kind in FRENCH_KINDS and not (bad or {}).get("negate"):
+        return FRENCH_KINDS[kind]
+    if "negated" in why:
+        return "Condition négative : non reprise"
+    if "pattern" in why:
+        return "Expression régulière sur le groupe de release : non reprise"
+    if "size" in why or "limit" in why:
+        return "Plage de taille inutilisable comme limite : non reprise"
+    if "several criteria" in why or "mixes" in why:
+        return "Plusieurs critères combinés : non repris"
+    if "unreadable" in why or "unknown" in why or "unread" in why:
+        return "Valeur illisible dans un nom de release : non reprise"
+    return "Critère non pris en charge : non repris"
+
+
 def _formats(
     profile: dict[str, Any], formats: dict[Any, dict[str, Any]], rules: dict[str, Any]
 ) -> dict[str, list[dict[str, Any]]]:
@@ -114,7 +146,14 @@ def _formats(
         if score == 0:
             continue  # no points: the format changes nothing
         if found is None:
-            dropped.append({"id": entry.get("format"), "name": name, "reason": "not found"})
+            dropped.append(
+                {
+                    "id": entry.get("format"),
+                    "name": name,
+                    "reason": "not found",
+                    "reason_fr": _french("not found", [], []),
+                }
+            )
             continue
         reads = [_spec(s) for s in found.get("specifications") or []]
         why = next((r for r in reads if isinstance(r, str) and r != "size"), "")
@@ -128,12 +167,26 @@ def _formats(
         elif not why and len(tests) > 1:
             why = "it combines several criteria"
         if why:
-            dropped.append({"id": found.get("id"), "name": name, "reason": why})
+            dropped.append(
+                {
+                    "id": found.get("id"),
+                    "name": name,
+                    "reason": why,
+                    "reason_fr": _french(why, specs, reads),
+                }
+            )
             continue
         if sizes:
             limit = _size(sizes[0], score)
             if isinstance(limit, str):
-                dropped.append({"id": found.get("id"), "name": name, "reason": limit})
+                dropped.append(
+                    {
+                        "id": found.get("id"),
+                        "name": name,
+                        "reason": limit,
+                        "reason_fr": _french(limit, specs, reads),
+                    }
+                )
                 continue
             key, value = limit
             current = rules.get(key)

@@ -633,10 +633,19 @@ class Follows:
         "keep_library", "rules", "upgrade_to",
     )  # fmt: skip
 
-    def fingerprint(self, identifier: str) -> str:
+    def facts(self, identifier: str) -> dict[str, Any]:
+        """The Owner-set fields of a follow, to tell later which one changed."""
         row = self._row(identifier)
-        facts = {k: row[k] for k in self.FINGERPRINT}
-        return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+        return {k: row[k] for k in self.FINGERPRINT}
+
+    def fingerprint(self, identifier: str) -> str:
+        return hashlib.sha256(
+            json.dumps(self.facts(identifier), sort_keys=True).encode()
+        ).hexdigest()
+
+    def follow_of(self, tmdb: str) -> dict[str, Any] | None:
+        """The follow made for a TMDb id, if there is one."""
+        return next((r for r in self._rows() if str(r["tmdb"]) == str(tmdb)), None)
 
     def release_holds(self, source: str) -> int:
         """Takeover of a Source (#256): its imported follows start on the next tick."""

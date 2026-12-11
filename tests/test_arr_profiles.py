@@ -226,3 +226,25 @@ def test_an_unknown_cutoff_leaves_no_upgrade_target(cutoff):
     found = translated([profile(cutoff=cutoff)])
     assert found["upgrade_to"] == ""
     assert found["rules"]["required"] == {"quality": ["1080p", "720p"]}
+
+
+def test_a_dropped_format_has_its_reason_in_french():
+    found = translated(
+        [
+            profile(
+                formatItems=[
+                    {"format": 1, "score": 10},
+                    {"format": 2, "score": 10},
+                    {"format": 9, "score": 10},
+                ]
+            )
+        ],
+        [
+            format_(1, "Dual", spec("ReleaseTitleSpecification", "dual")),
+            format_(2, "Freeleech", spec("IndexerFlagSpecification", 1)),
+        ],
+    )
+    reasons = {d["name"]: d["reason_fr"] for d in found["custom_formats"]["dropped"]}
+    assert reasons["Dual"] == "Expression régulière sur le titre : non reprise"
+    assert reasons["Freeleech"] == "Drapeau d’indexeur : non repris"
+    assert "introuvable" in reasons["9"]
