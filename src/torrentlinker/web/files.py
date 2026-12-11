@@ -248,8 +248,7 @@ def file_routes(
             raise StorageError("Aucun client ne dit quels fichiers il utilise.")
         return orphans(folders()[1], used_files())
 
-    @app.get("/api/files/orphans")
-    @needs(Permission.MANAGE_FILES)
+    @app.get("/api/files/orphans")  # no declaration: the Owner's alone
     def orphan_listing(request: Request) -> dict:
         if not request.state.actor.owner:
             raise HTTPException(403, "Only the Owner may review orphaned files.")
@@ -259,8 +258,7 @@ def file_routes(
             raise refuse(error) from error
         return {"orphans": rows, "count": len(rows), "size": sum(r["size"] for r in rows)}
 
-    @app.post("/api/files/orphans/trash", status_code=202)
-    @needs(Permission.MANAGE_FILES)
+    @app.post("/api/files/orphans/trash", status_code=202)  # no declaration: the Owner's alone
     def orphan_trash(body: OrphanPaths, request: Request) -> dict:
         """Send orphans to the Corbeille as a Tâche; a path that is no orphan now is refused."""
         if not request.state.actor.owner:
