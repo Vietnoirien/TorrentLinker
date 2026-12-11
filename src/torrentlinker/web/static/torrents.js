@@ -51,6 +51,9 @@ window.addEventListener("message", async (e) => {
       torrentsCommand = {id:++torrentsSequence, tracker:String(m.body.tracker || ""), hash:""};
       torrentsEnvironment();
       value = null;
+    } else if (m.path === "unregistered") {
+      // Read live from the clients when the filter is chosen, kept 5 minutes by the server.
+      value = await api(`torrents/unregistered?client_id=${encodeURIComponent(state.clientId)}${m.body.refresh ? "&refresh=true" : ""}`);
     } else if (m.path === "preferences") {
       if (m.body.columns)
         localStorage.setItem(

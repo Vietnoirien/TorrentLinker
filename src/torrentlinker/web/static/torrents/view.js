@@ -171,9 +171,43 @@ function paint() {
             .join("")}</tbody></table></div>`
         : `<div class="empty">${{ empty: t("Aucun torrent pour ces filtres.", "No torrents match these filters."), loading: t("Chargement des torrents…", "Loading torrents…"), error: escape(TLToast.translate(lastError)) }[scenario]}${scenario === "error" ? `<p><button id="retry">${t("Réessayer", "Retry")}</button></p>` : ""}</div>`
     }<div class="status"><small>${data.length < snapshot.total ? t(`${count(data.length)} sur ${count(snapshot.total)} torrents affichés · la suite se charge au défilement`, `${count(data.length)} of ${count(snapshot.total)} torrents shown · more load as you scroll`) : t(`${count(snapshot.total)} torrents, tous affichés`, `All ${count(snapshot.total)} torrents shown`)}</small></div></section><section class="panel inspector" id="inspector"></section></div>`;
+  unregistered_inject();
   bind();
   inspect();
 }
+// The « Non enregistrés » filter. It reads GET /api/torrents/unregistered when chosen (not with
+// every refresh); nothing is removed here: « Ouvrir dans la liste » hands the torrents to the usual actions.
+const unreg = { on: false, data: null, loading: false };
+async function unregistered_load(refresh = false) {
+  unreg.loading = true; render();
+  try { unreg.data = await request("unregistered", { refresh }); } finally { unreg.loading = false; render(); }
+}
+function unregistered_inject() {
+  const filtersBox = document.querySelector(".filters");
+  if (!filtersBox) return;
+  const chip = document.createElement("button");
+  chip.type = "button"; chip.id = "unreg-chip"; chip.className = "unreg-chip"; chip.setAttribute("aria-pressed", String(unreg.on));
+  chip.innerHTML = `${t("Non enregistrés", "Unregistered")}${unreg.data ? ` <span class="unreg-count">${unreg.data.count}</span>` : ""}`;
+  chip.onclick = () => guard(async () => { unreg.on = !unreg.on; if (unreg.on) await unregistered_load(); else render(); });
+  filtersBox.append(chip);
+  if (!unreg.on) return;
+  const holder = document.querySelector(".table-scroll") || document.querySelector(".panel > .empty");
+  document.querySelectorAll(".panel > .status").forEach((n, i, all) => { if (i === all.length - 1) n.hidden = true; });
+  const d = unreg.data, box = document.createElement("div");
+  box.className = "unreg-panel";
+  const rows = d?.torrents || [];
+  box.innerHTML = `<div class="unreg-head"><b>${t("Non enregistrés", "Unregistered")}</b><span class="unreg-count">${rows.length}</span>
+      <span class="info-slot">${TLInfoTorrents(t("Torrents dont le tracker répond qu’ils ne sont plus enregistrés (supprimés ou remplacés sur le tracker). Rien n’est retiré automatiquement : sur c411 et tr4ker, retirer un seed coûte des Zen ou des Crédits. Le résultat est gardé 5 minutes.", "Torrents whose tracker answers that they are no longer registered (deleted or replaced on the tracker). Nothing is removed automatically: on c411 and tr4ker, removing a seed costs Zen or Credits. The result is kept 5 minutes."))}</span>
+      <button type="button" class="link" id="unreg-refresh">${t("Actualiser", "Refresh")}</button><span class="grow"></span>
+      <button type="button" id="unreg-open" ${rows.length ? "" : "disabled"}>${t("Ouvrir dans la liste", "Open in the list")}</button></div>
+    ${unreg.loading && !d ? `<div class="empty">${t("Lecture des trackers…", "Reading the trackers…")}</div>` : rows.length ? `<table class="torrent-list unreg-table"><thead><tr><th>${t("Torrent", "Torrent")}</th><th>${t("Client", "Client")}</th><th>${t("Message du tracker", "Tracker message")}</th></tr></thead><tbody>${rows.map((r) => `<tr><td class="name">${escape(r.name)}</td><td>${escape(r.client)}</td><td><code>${escape(r.message)}</code></td></tr>`).join("")}</tbody></table>` : `<div class="empty">${t("Aucun torrent non enregistré.", "No unregistered torrent.")}</div>`}
+    ${(d?.unsupported || []).map((u) => `<p class="unreg-note">${escape(u.name)} ${t("ne communique pas les messages des trackers (rTorrent, uTorrent)", "does not report tracker messages (rTorrent, uTorrent)")}</p>`).join("")}
+    ${(d?.errors || []).map((u) => `<p class="unreg-note bad">${escape(u.name)} ${t("ne répond pas", "does not answer")}</p>`).join("")}`;
+  holder?.replaceWith(box);
+  box.querySelector("#unreg-refresh").onclick = () => guard(() => unregistered_load(true));
+  box.querySelector("#unreg-open").onclick = () => guard(async () => { hashes = rows.map((r) => r.hash); unreg.on = false; shown = STEP; await load(); });
+}
+const TLInfoTorrents = (text) => TLInfo.html(text, t("Aide sur les torrents non enregistrés", "Help on unregistered torrents"));
 function inspect() {
   const r = rowCache.get(focus);
   if (!r) {

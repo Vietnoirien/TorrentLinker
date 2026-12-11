@@ -640,3 +640,17 @@ dialog[data-tracker-dialog] {
   overflow-wrap: anywhere;
 }
 .ending-badge { display: inline-block; margin-left: 6px; padding: 2px 7px; border-radius: 6px; background: #edbf7333; color: #edbf73; font-size: 11px; font-weight: 600; }
+
+/* The « Non enregistrés » filter and its list. */
+.unreg-chip { border-radius: 999px; padding: 6px 12px; }
+.unreg-chip[aria-pressed="true"] { background: var(--accent, #80bdb6); color: var(--accent-text, #102a2b); border-color: transparent; font-weight: 650; }
+.unreg-count { display: inline-block; min-width: 22px; text-align: center; border-radius: 999px; padding: 0 6px; background: #edbf7333; color: var(--warning, #b7791f); font-size: 12px; font-weight: 600; }
+.unreg-chip[aria-pressed="true"] .unreg-count { background: #ffffff55; color: inherit; }
+.unreg-panel { padding: 4px 0; }
+.unreg-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 10px; }
+.unreg-table code { font-size: 12.5px; }
+.unreg-note { margin: 10px 2px 0; color: var(--muted, #98aab7); font-size: 13px; }
+.unreg-note.bad { color: var(--danger, #c0392b); }
+.unreg-head .grow { flex: 1; }
+.filters #query { min-width: 90px; }
+.unreg-chip { flex: none; white-space: nowrap; }
