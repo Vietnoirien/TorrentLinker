@@ -43,6 +43,35 @@ def follow_routes(app: FastAPI, service):
             raise HTTPException(404, "Poster unavailable.")
         return FileResponse(found, headers={"Cache-Control": "private, max-age=86400"})
 
+    @app.get("/api/follows/series")
+    def series_listing():
+        return follows.series.listing()
+
+    @app.post("/api/follows/series")
+    def series_create(body: dict):
+        return follows.series.create(body)
+
+    @app.patch("/api/follows/series/{identifier}")
+    def series_update(identifier: str, body: dict):
+        return follows.series.update(identifier, body)
+
+    @app.delete("/api/follows/series/{identifier}")
+    def series_delete(identifier: str):
+        follows.series.remove(identifier)
+        return {"deleted": identifier}
+
+    @app.post("/api/follows/series/{identifier}/validate")
+    def series_validate(identifier: str, body: dict):
+        return follows.series.validate(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/series/{identifier}/ignore")
+    def series_ignore(identifier: str, body: dict):
+        return follows.series.ignore(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/series/{identifier}/search")
+    def series_search(identifier: str):
+        return follows.series.search_now(identifier)
+
     @app.patch("/api/follows/{identifier}")
     def update(identifier: str, body: dict):
         return follows.update(identifier, body)

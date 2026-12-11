@@ -96,12 +96,13 @@ class Indexers:
         self.items: dict[str, list[str]] = {"c411.org": [], "nebula.example": []}
         self.movie_ids: dict[str, bool] = {"c411.org": False, "nebula.example": True}
         self.requests: list[httpx.Request] = []
+        self.files: dict[str, bytes] = {}  # other torrent files, by `?h=<infohash>`
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         host, params = request.url.host, request.url.params
         if request.url.path == "/file":
-            return httpx.Response(200, content=self.data)
+            return httpx.Response(200, content=self.files.get(params.get("h", ""), self.data))
         if host not in self.items:
             return httpx.Response(200, text="<caps><categories/></caps>")
         if params.get("t") == "caps":

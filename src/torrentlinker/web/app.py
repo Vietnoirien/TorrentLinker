@@ -806,6 +806,7 @@ def create_app(
         )
 
     agent_service.feed_control.follows.upgrader = upgrade_film
+    agent_service.feed_control.follows.series.replacements = replacements
     # Médias lists neither the old releases a replacement leaves seeding nor what the trash
     # holds where it lay on a full disk.
     agent_service.media.hidden_paths = lambda client_id: [

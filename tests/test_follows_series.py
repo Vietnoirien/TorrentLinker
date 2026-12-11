@@ -1,0 +1,285 @@
+"""Owner follows of series (#253, #254, #255; ADR-0034), at the web API seam. The Tracker Series
+index is seeded by hand, TMDb is a fake, qBittorrent is the fake client and the clock is ours.
+Nothing reaches a real Indexer, client or TMDb."""
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from tests.test_follows import DUNE, GB, FakeTmdb, limits, until, world  # noqa: F401
+from tests.test_send import release
+from torrentlinker.tmdb import TmdbInfo
+from torrentlinker.torrent_meta import read_torrent
+
+SHOW = "95396"
+TKEY = '["severance", "2022"]'
+TVDB = "371980"
+
+
+class SeriesTmdb(FakeTmdb):
+    """TMDb knows Severance, with its season list and its TVDB number."""
+
+    def details(self, tmdb_id, media_type):
+        if media_type != "tv":
+            return super().details(tmdb_id, media_type)
+        if str(tmdb_id) != SHOW:
+            raise KeyError(tmdb_id)
+        raw = {
+            "status": "Returning Series", "poster_path": "/severance1abcd.jpg",
+            "seasons": [{"season_number": n} for n in (0, 1, 2)], "episode_run_time": [50],
+            "external_ids": {"tvdb_id": int(TVDB)},
+        }  # fmt: skip
+        return TmdbInfo(SHOW, "tv", "Severance", "Severance", "2022", "Une série.", raw)
+
+    def series_from_tvdb(self, tvdb_id):
+        return int(SHOW) if str(tvdb_id) == TVDB else None
+
+
+class Catalogue:
+    """The Tracker Series index of the world, with a real torrent behind each release."""
+
+    def __init__(self, world):
+        self.world, self.names = world, {}
+        media = world.service.media
+        with media.lock, media.db:
+            media.db.execute(
+                "INSERT OR REPLACE INTO series_title VALUES (?, ?, 0, ?)", (TKEY, SHOW, time.time())
+            )
+            media.db.execute(
+                "INSERT OR REPLACE INTO series_meta (tmdb, title, original_title, year, overview,"
+                " genres, status, rating, poster, fetched) VALUES (?, 'Severance', 'Severance',"
+                " '2022', 'x', '[\"Drame\"]', 'Returning Series', '12', '', 0)",
+                (SHOW,),
+            )
+            for n in (1, 2):
+                media.db.execute(
+                    "INSERT OR REPLACE INTO series_season VALUES (?, ?, ?, 4)", (SHOW, n, f"S{n}")
+                )
+        media._series_stamp("series-sync:default")
+
+    def add(self, name, pack, seasons, season=0, episode=0, size=6 * GB, seeders=20):
+        """Make a release: a real torrent the Indexer serves, and its row in the index."""
+        data = release(self.world.tmp, name)
+        infohash = read_torrent(data).infohash
+        self.world.indexers.files[infohash] = data
+        media = self.world.service.media
+        with media.lock, media.db:
+            media.db.execute(
+                "INSERT OR REPLACE INTO series_release (tracker, infohash, name, size, seeders,"
+                " category, kind, position, tkey, title, year, pack, seasons, season, episode,"
+                " download_url) VALUES ('c411', ?, ?, ?, ?, 5000, 'series', 0, ?, 'Severance',"
+                " '2022', ?, ?, ?, ?, ?)",
+                (infohash, name, size, seeders, TKEY, pack, json.dumps(seasons), season, episode,
+                 f"https://c411.org/file?h={infohash}"),
+            )  # fmt: skip
+            for n in seasons:  # TMDb lists the seasons the releases name, four episodes each
+                media.db.execute(
+                    "INSERT OR IGNORE INTO series_season VALUES (?, ?, ?, 4)", (SHOW, n, f"S{n}")
+                )
+        media._series_changed()
+        self.names[name] = infohash
+        return infohash
+
+    def season(self, n, quality="1080p", **kw):
+        return self.add(f"Severance.S{n:02}.MULTi.{quality}.WEB-DL.H265-GRP", "season", [n], **kw)
+
+    def episode(self, n, e, quality="1080p", **kw):
+        name = f"Severance.S{n:02}E{e:02}.MULTi.{quality}.WEB-DL.H265-GRP"
+        return self.add(name, "episode", [n], n, e, **{"size": int(1.5 * GB), **kw})
+
+
+def hold(world, season, episodes, name="Severance.S{s:02}E{e:02}.720p.WEB.H264-GRP.mkv"):
+    """The Library holds these episodes of a season."""
+    media = world.service.media
+    folder = world.films / "Severance"
+    folder.mkdir(exist_ok=True)
+    ids = []
+    for e in episodes:
+        path = folder / name.format(s=season, e=e)
+        path.write_bytes(b"x" * 100)
+        item = f"lib-{season}-{e}"
+        body = {"kind": "video", "series": "Severance", "season": season, "episode": e,
+                "episode_numbers": [e], "year": "2022", "tmdb_id": SHOW}  # fmt: skip
+        with media.lock, media.db:
+            media.db.execute(
+                "INSERT INTO media_items VALUES (?,?,?,?,?,?,?,?)",
+                (item, "default", str(path), str(folder), 1 * GB, 0, 0, json.dumps(body)),
+            )
+        ids.append(item)
+    return ids
+
+
+@pytest.fixture
+def shows(world):  # noqa: F811
+    world.service.media.tmdb_client = lambda key: SeriesTmdb()
+    world.catalogue = Catalogue(world)
+    return world
+
+
+def follow_series(world, tmdb=SHOW, **body):
+    made = world.browser.post("/api/follows/series", json={"tmdb": tmdb, **body})
+    assert made.status_code == 200, made.text
+    return made.json()
+
+
+def listed(world, tmdb=SHOW):
+    rows = world.browser.get("/api/follows/series").json()["follows"]
+    return next(r for r in rows if r["tmdb"] == tmdb)
+
+
+def targets(world):
+    return {t["target"]: t for t in listed(world)["targets"]}
+
+
+def test_a_series_follow_holds_its_seasons_and_the_two_flags(shows):
+    made = follow_series(shows)
+    assert made["title"] == "Severance" and made["tvdb"] == TVDB and made["status"]
+    assert made["seasons"] == [1, 2] and made["baseline"] == 2
+    assert made["new_seasons"] is True and made["specials"] is False
+    assert follow_series(shows)["id"] == made["id"]  # a series is followed once
+    assert len(shows.browser.get("/api/follows/series").json()["follows"]) == 1
+    only = shows.browser.patch(
+        f"/api/follows/series/{made['id']}",
+        json={"seasons": [2], "new_seasons": False, "specials": True},
+    ).json()
+    assert only["seasons"] == [2] and only["new_seasons"] is False and only["specials"] is True
+    bad = shows.browser.patch(f"/api/follows/series/{made['id']}", json={"seasons": [0]})
+    assert bad.status_code in (400, 422)  # the specials have their own flag
+
+
+def test_a_series_known_by_tvdb_only_is_translated_and_an_unknown_one_refused(shows):
+    made = follow_series(shows, tmdb="", tvdb=TVDB)
+    assert made["tmdb"] == SHOW and made["tvdb"] == TVDB
+    refused = shows.browser.post("/api/follows/series", json={"tvdb": "1"})
+    assert refused.status_code in (400, 422)
+
+
+def test_a_film_and_a_series_may_share_a_tmdb_number(shows):
+    follow_series(shows)
+    assert shows.browser.post("/api/follows", json={"tmdb": DUNE}).status_code == 200
+    assert len(shows.browser.get("/api/follows/series").json()["follows"]) == 1
+
+
+def test_a_followed_airing_series_finds_the_pack_of_a_new_season(shows):
+    shows.catalogue.season(1)
+    shows.catalogue.season(2)
+    hold(shows, 1, [1, 2, 3, 4])
+    hold(shows, 2, [1, 2, 3, 4])
+    follow_series(shows)
+    shows.follows.tick()
+    assert targets(shows) == {}  # nothing new: both seasons are in the Library
+    pack = shows.catalogue.season(3)
+    shows.follows.tick()
+    found = targets(shows)["s3"]
+    assert found["state"] == "found" and found["kind"] == "season"
+    assert found["release"]["hash"] == pack and found["release"]["verified"] is True
+    assert shows.client.downloads == []  # Valider has not been pressed
+
+
+def test_a_new_season_is_sent_when_the_follow_downloads_automatically(shows):
+    limits(shows, auto=True)
+    follow_series(shows)
+    pack = shows.catalogue.season(3)
+    shows.follows.tick()
+    until(lambda: shows.client.downloads == [pack])
+    row = listed(shows)
+    assert row["targets"] == [] and [s["hash"] for s in row["sent"]] == [pack]
+    assert next(s for s in row["season_states"] if s["season"] == 3)["state"] == "sent"
+    shows.follows.tick()
+    shows.clock.advance(7 * 3600)
+    shows.follows.tick()
+    assert shows.client.downloads == [pack]  # never twice
+
+
+def test_valider_sends_the_pack_of_a_target(shows):
+    follow_series(shows)
+    pack = shows.catalogue.season(3)
+    shows.follows.tick()
+    sent = shows.browser.post(
+        f"/api/follows/series/{listed(shows)['id']}/validate", json={"target": "s3"}
+    )
+    assert sent.status_code == 200, sent.text
+    until(lambda: shows.client.downloads == [pack])
+    assert listed(shows)["targets"] == []
+
+
+def test_an_unfollowed_season_and_unchosen_specials_are_ignored(shows):
+    follow_series(shows, seasons=[2], new_seasons=False)
+    shows.catalogue.season(1)
+    two = shows.catalogue.season(2)
+    shows.catalogue.season(3)
+    shows.catalogue.add("Severance.S00.Specials.MULTi.1080p.WEB-GRP", "season", [0])
+    shows.follows.tick()
+    assert list(targets(shows)) == ["s2"] and targets(shows)["s2"]["release"]["hash"] == two
+    shows.browser.patch(
+        f"/api/follows/series/{listed(shows)['id']}", json={"specials": True, "new_seasons": True}
+    )
+    shows.follows.tick()
+    assert sorted(targets(shows)) == ["s0", "s2", "s3"]  # specials chosen, season 3 is new
+
+
+def test_a_season_already_in_the_library_is_not_taken_again(shows):
+    follow_series(shows)
+    shows.catalogue.season(1)
+    two = shows.catalogue.season(2)
+    hold(shows, 1, [1])
+    shows.follows.tick()
+    assert list(targets(shows)) == ["s2"] and targets(shows)["s2"]["release"]["hash"] == two
+    states = {s["season"]: s for s in listed(shows)["season_states"]}
+    assert states[1]["state"] == "library" and states[1]["held_episodes"] == [1]
+
+
+def test_an_integrale_covers_the_seasons_the_follow_wants(shows):
+    follow_series(shows, seasons=[1, 2], new_seasons=False)
+    integrale = shows.catalogue.add(
+        "Severance.INTEGRALE.S01-S02.MULTi.1080p.WEB-GRP", "complete", [1, 2]
+    )
+    shows.follows.tick()
+    [found] = listed(shows)["targets"]
+    assert found["kind"] == "integrale" and found["release"]["hash"] == integrale
+    assert found["release"]["covers"] == [[1, 0], [2, 0]]
+
+
+def test_the_delay_holds_a_target_until_it_has_passed(shows):
+    follow_series(shows, delay=360)
+    shows.catalogue.season(3)
+    shows.follows.tick()
+    assert targets(shows)["s3"]["state"] == "waiting"
+    shows.clock.advance(7 * 3600)
+    shows.follows.tick()
+    assert targets(shows)["s3"]["state"] == "found"
+
+
+def test_ignorer_never_proposes_a_pack_again(shows):
+    made = follow_series(shows)
+    shows.catalogue.season(3)
+    shows.follows.tick()
+    shows.browser.post(f"/api/follows/series/{made['id']}/ignore", json={"target": "s3"})
+    shows.follows.tick()
+    assert listed(shows)["targets"] == []
+
+
+def test_a_series_with_no_tmdb_identity_is_never_followed_by_title(shows):
+    follow_series(shows)
+    media = shows.service.media
+    with media.lock, media.db:
+        media.db.execute(
+            "INSERT INTO series_release (tracker, infohash, name, size, seeders, category, kind,"
+            " position, tkey, title, year, pack, seasons, season, episode) VALUES ('c411', ?,"
+            " 'Severance.S03.MULTi.1080p', 1, 9, 5000, 'series', 0, '[\"severance\", \"2022\"]',"
+            " 'Severance', '2022', 'season', '[3]', 0, 0)",
+            ("e" * 40,),
+        )
+        media.db.execute("DELETE FROM series_title")  # nothing identifies the series now
+    media._series_changed()
+    shows.follows.tick()
+    assert listed(shows)["targets"] == []
+
+
+def test_the_series_follows_belong_to_the_owner_alone(shows):
+    shows.browser.cookies.clear()
+    assert shows.browser.get("/api/follows/series").status_code in (401, 403)

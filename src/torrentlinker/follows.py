@@ -39,7 +39,7 @@ LIBRARY_HELD = 60.0  # seconds the library's film keys are kept
 MAX_CANDIDATES = 40
 DEFAULTS = {
     "auto": False, "daily_gb": 50, "daily_torrents": 10, "reserve_gb": 10, "keep_library": False,
-    "retry": False, "upgrade": False, "upgrade_cutoff": 90,
+    "retry": False, "upgrade": False, "upgrade_cutoff": 90, "episodes": False,
 }  # fmt: skip
 STALL_HOURS = 72  # a sent release whose progress has not moved this long has failed (#251)
 # The client's error and missingFiles states come from its disk (unmounted, full, no right):
@@ -117,6 +117,9 @@ class Follows:
                         ).fetchone()
                         if saved and json.loads(saved["value"]):
                             self.db.execute("UPDATE follow SET keep_library=1")
+        from torrentlinker.owner_series import OwnerSeries
+
+        self.series = OwnerSeries(self)  # the Owner's follows of series (#253)
 
     # -- Settings ---------------------------------------------------------------------------
 
@@ -136,7 +139,7 @@ class Follows:
 
     def set_settings(self, body: dict[str, Any]) -> dict[str, Any]:
         wanted = {k: body[k] for k in DEFAULTS if k in body}
-        for key in ("auto", "keep_library", "retry", "upgrade"):
+        for key in ("auto", "keep_library", "retry", "upgrade", "episodes"):
             if key in wanted:
                 wanted[key] = bool(wanted[key])
         if "upgrade_cutoff" in wanted:
@@ -187,6 +190,15 @@ class Follows:
                     break
             except (ValueError, AttributeError):
                 continue
+        if title is None:
+            with self.lock:
+                owned = self.db.execute(
+                    "SELECT o.tmdb, o.keep_library FROM owner_series_sent s"
+                    " JOIN owner_series o ON o.id=s.follow WHERE s.hash=?",
+                    (key,),
+                ).fetchone()
+            if owned is not None:
+                title, keeps = ("series", owned["tmdb"]), bool(owned["keep_library"])
         if title is None:
             kind = {"movie": "film", "tv": "series"}.get(str(media.get("tmdbType") or ""))
             tmdb = str(media.get("tmdbId") or "")
@@ -1147,6 +1159,7 @@ class Follows:
                 break
             self.refresh(row["id"], live=True, background=True)
             searched += 1
+        self.series.tick()
         return searched
 
     # -- Upgrade automatically (#250) -------------------------------------------------------
@@ -1257,6 +1270,8 @@ class Follows:
 
     def request(self, parts: list[str], body: dict[str, Any], method: str, query: dict[str, str]):
         """The follows' operations by path, for the web routes and both hosts' workspaces."""
+        if parts and parts[0] == "series":
+            return self.series.request(parts[1:], body, method)
         if not parts:
             if method == "GET":
                 return self.listing()
