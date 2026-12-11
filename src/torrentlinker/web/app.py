@@ -295,10 +295,17 @@ def create_app(
     verification_cursor = 0
     cross_seeds: dict[str, tuple[Any, CrossSeed]] = {}
 
+    from torrentlinker.webhooks import Webhooks
+
+    webhooks = Webhooks(directory, service.secrets)
+
     def owner_notice(event: str, title: str, state: str, note: str, dedup: str) -> None:
-        """A Cross-seed event as the Owner's notice (there are none without Members)."""
+        """A Cross-seed event as the Owner's notice; without Members it goes to the webhooks
+        alone, with them `Notifications.emit` hands it on."""
         if notices := getattr(app.state, "notifications", None):
             notices.emit(OWNER, event, title, state, note=note, dedup=dedup)
+        else:
+            webhooks.notice(event, title, state, note)
 
     def cross_seed(identifier: str = "") -> CrossSeed:
         """The Cross-seed engine of a Torrent Client profile, rebuilt with its Operations."""
@@ -533,6 +540,7 @@ def create_app(
             backfill.start()
         if members_enabled:
             app.state.notifications.start()
+        webhooks.start()
         assistant.start_scheduler()
         agent_service.feed_control.start()
         from torrentlinker.achievement_sync import achievement_sync
@@ -553,6 +561,7 @@ def create_app(
             achievement_worker.close()
             if members_enabled:
                 app.state.notifications.close()
+            webhooks.close()
             assistant.close()
             jobs.close()
             for worker in storage_workers:
@@ -569,6 +578,9 @@ def create_app(
             accounts.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    from torrentlinker.web.webhooks import webhook_routes
+
+    webhook_routes(app, webhooks)
     from torrentlinker.file_storage import FileStorage
     from torrentlinker.web.files import file_routes
 
@@ -821,6 +833,11 @@ def create_app(
         owner_of=lambda path: file_storage.owner_of(path),
         kept_library=agent_service.feed_control.follows.kept_library,
         unpack_on_completion=file_storage.unpack_on_completion,
+        completed=lambda name, state, detail: webhooks.notify(
+            "failures" if state == "failed" else "downloads",
+            f"{'Échec du rangement' if state == 'failed' else 'Téléchargement terminé'} : {name}",
+            detail,
+        ),
     )
     organisation_routes(app, file_storage, board, ranger)
     ranger.resume()
@@ -910,6 +927,7 @@ def create_app(
         from torrentlinker.web.member_notifications import notification_routes
 
         notification_routes(app, accounts, service.secrets, requests, app.state.request_approval)
+        app.state.notifications.owner_hook = webhooks.notice
         household_routes(
             app,
             accounts,

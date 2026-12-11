@@ -8,6 +8,7 @@ import smtplib
 import ssl
 import threading
 import time
+from collections.abc import Callable
 from email.message import EmailMessage
 from urllib.parse import urlsplit
 
@@ -138,6 +139,9 @@ class Notifications:
         self.stop = threading.Event()
         self.worker: threading.Thread | None = None
         self.margin_at = 0.0
+        # What the Owner receives also goes to the Owner's webhooks (#265): `(event, title,
+        # state, note)`. Members' notices keep their own channels.
+        self.owner_hook: Callable[[str, str, str, str], None] | None = None
         with self.lock, self.db:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS notice_options (key TEXT PRIMARY KEY, value TEXT);
@@ -247,6 +251,11 @@ class Notifications:
                         "INSERT INTO notice_outbox (notice,channel) VALUES (?,?)",
                         (cursor.lastrowid, channel),
                     )
+        if account == OWNER and self.owner_hook is not None:
+            try:
+                self.owner_hook(event, title[:200], state[:100], note[:500])
+            except Exception:  # noqa: BLE001 - a webhook never undoes a recorded notice
+                pass
 
     def owner(self, event: str, title: str, state: str) -> None:
         self.emit(OWNER, event, title, state)

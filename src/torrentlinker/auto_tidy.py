@@ -40,6 +40,7 @@ class AutoTidy:
         kept_library: Callable[[str, dict], str] | None = None,
         unpack_on_completion: Callable[[], bool] = lambda: False,
         background: bool = True,
+        completed: Callable[[str, str, str], Any] | None = None,
     ):
         """`enqueue(label, actor, rows)` queues a batch of {top, prov, kind, title}."""
         self.enqueue = enqueue
@@ -51,6 +52,9 @@ class AutoTidy:
         # An unpack can take minutes: one worker does them one at a time, off the completion
         # loop (`background=False` runs it inline, for tests that read the result at once).
         self.background = background
+        # `completed(name, state, detail)`: what became of a finished download, for the
+        # Owner's webhooks (#265).
+        self.completed = completed
         self._jobs: queue.Queue[tuple[str, Any, Path] | None] = queue.Queue()
         self._pending: set[tuple[str, str]] = set()
         self._worker: threading.Thread | None = None
@@ -197,6 +201,7 @@ class AutoTidy:
                 "INSERT OR REPLACE INTO tidied VALUES (?,?,?,?,?)",
                 (client_id, torrent.hash.lower(), time.time(), state, detail),
             )
+        self._announce(torrent, state, detail)
         return state
 
     # Unpack on completion (#261) ---------------------------------------------------------
@@ -290,12 +295,21 @@ class AutoTidy:
             return self._record(client_id, torrent, "failed", str(error))
         return self._record(client_id, torrent, "queued", f"Dépaqueté dans {folder}")
 
+    def _announce(self, torrent, state: str, detail: str) -> None:
+        if self.completed is None:
+            return
+        try:
+            self.completed(torrent.name, state, detail)
+        except Exception:  # noqa: BLE001 - a notice never undoes the ranging
+            logger.warning("A completion could not be announced.", exc_info=True)
+
     def _record(self, client_id: str, torrent, state: str, detail: str) -> str:
         with self._lock, self._db:
             self._db.execute(
                 "INSERT OR REPLACE INTO tidied VALUES (?,?,?,?,?)",
                 (client_id, torrent.hash.lower(), time.time(), state, detail),
             )
+        self._announce(torrent, state, detail)
         return state
 
 

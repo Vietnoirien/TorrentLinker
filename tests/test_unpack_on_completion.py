@@ -171,3 +171,19 @@ def test_the_loop_returns_at_once_while_an_unpack_runs_then_the_copy_is_ranged(w
     assert len(queued) == 1 and queued[0][0]["top"].endswith(RELEASE + "/" + RELEASE)
     assert _results(world, tidy)[0]["state"] == "queued"
     tidy.close()
+
+
+def test_a_finished_download_is_announced_for_the_webhooks(world):
+    _, torrent = _downloads(world)
+    told: list[tuple] = []
+    tidy = AutoTidy(
+        world.data,
+        lambda *a: None,
+        unpack_on_completion=lambda: True,
+        background=False,
+        completed=lambda name, state, detail: told.append((name, state)),
+    )
+    roots = world.board.auto_roots()
+    tidy.tick("c", [torrent], roots)
+    tidy.tick("c", [replace(torrent, progress=1.0, state="uploading")], roots)
+    assert told == [(RELEASE, "queued")]
