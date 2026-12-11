@@ -29,3 +29,20 @@
 .usenet-result:empty { display: none; }
 .usenet-folders { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
 .usenet-row p { margin: 2px 0 0; }
+.sub-title { margin-top: 14px; }
+.sub-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sub-chip { display: inline-flex; gap: 4px; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 2px 4px 2px 10px; background: var(--tint); }
+.sub-chip button { padding: 0 6px; border: 0; background: none; cursor: pointer; color: var(--muted); }
+.sub-add { width: 140px !important; }
+.sub-providers { display: grid; gap: 8px; }
+.sub-provider { display: grid; grid-template-columns: auto auto 1fr auto; gap: 8px 12px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.sub-provider.off { opacity: .6; }
+.sub-grip { cursor: grab; color: var(--muted); letter-spacing: -2px; }
+.sub-arrows { display: inline-flex; gap: 2px; }
+.sub-arrows button { padding: 0 6px; min-height: 0; }
+.sub-name small { margin-left: 8px; }
+.sub-extra { grid-column: 1 / -1; }
+.sub-quota { margin: 4px 0 0; }
+.sub-key input { max-width: 260px; }
+.sub-advanced { margin: 10px 0; }
+.sub-top { display: grid; gap: 12px; }

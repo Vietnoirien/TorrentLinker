@@ -343,11 +343,13 @@ const connectionTabs = () => [
   ["services", "Services"],
   // One tab per newer connection category.
   ["usenet", "Usenet"],
+  // Subtitles, like Media servers, belong to the Web UI and Docker server: Médias runs there.
+  ...(environment.mode === "web" ? [["subtitles", say("Subtitles", "Sous-titres")]] : []),
 ];
 let connectionTab = "c411";
 // An older link or saved location to Clients, Indexers or Companion lands on that tab.
 const connectionTabOf = (value) =>
-  ["clients", "indexers", "companion", "usenet"].includes(value) ? value : null;
+  ["clients", "indexers", "companion", "usenet", "subtitles"].includes(value) ? value : null;
 const hasSecret = (data, key, saved) => Boolean(data[key]) || (saved && data[key] !== "");
 // The tabs stay on one row that scrolls sideways; the selected tab is brought into view, and the
 // arrow keys, Home and End move between tabs (Enter or Space opens the focused one).
@@ -423,7 +425,7 @@ function connections(form) {
     queueMicrotask(() => guard(() => loadSettingsCompanion(root)));
     return;
   }
-  const own = { usenet: settingsUsenetClients };
+  const own = { usenet: settingsUsenetClients, subtitles: settingsSubtitles };
   if (own[connectionTab]) {
     const root = element("div");
     form.append(root);
@@ -1464,7 +1466,7 @@ function render() {
   if (!snapshot) return;
   const form = element(
     ["agents", "assistant", "users", "account", "notifications", "community_site"].includes(section) ||
-      (section === "connections" && ["indexers", "companion", "arr", "usenet"].includes(connectionTab))
+      (section === "connections" && ["indexers", "companion", "arr", "usenet", "subtitles"].includes(connectionTab))
       ? "section"
       : "form",
     undefined,

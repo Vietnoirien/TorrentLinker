@@ -350,3 +350,41 @@ def test_the_connection_tabs_stay_on_one_row_that_scrolls_and_follows_the_keyboa
         page.keyboard.press("Enter")
         expect(tabs.first).to_have_attribute("aria-selected", "true", timeout=5000)
         assert not errors
+
+
+def test_the_subtitles_tab_saves_languages_provider_order_keys_and_the_automatic_search(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, base, api = served
+    with sync_playwright() as pw:
+        page, panel, errors = open_settings(pw, base)
+        connection_tab(panel, "Sous-titres")
+        card = panel.locator(".connection-card", has_text="Fournisseurs")
+        providers = card.locator(".sub-provider")
+        expect(providers).to_have_count(4, timeout=5000)
+        expect(providers.nth(0)).to_contain_text("OpenSubtitles")
+        shot(page, "9-sous-titres")
+
+        add = card.get_by_placeholder("Ajouter : en, es…")
+        add.fill("es")
+        add.press("Enter")
+        card.locator(".sub-chip", has_text="es").get_by_role("button").click()  # removed again
+        add.fill("es")
+        add.press("Enter")
+        providers.nth(0).get_by_role("button", name="Descendre").click()
+        expect(providers.nth(0)).to_contain_text("Podnapisi")
+        providers.nth(0).get_by_label("Activé").uncheck()
+        card.get_by_label("Clé API Subdl").fill("subdl-secret-key-9999")
+        card.get_by_label("Recherche automatique des nouveaux téléchargements").uncheck()
+        card.get_by_role("button", name="Enregistrer les sous-titres").click()
+        expect(panel.locator(".tl-toasts")).to_contain_text("Sous-titres enregistrés", timeout=5000)
+
+        saved = api.get("/api/subtitles/settings").json()
+        assert saved["languages"][-1] == "es" and saved["automatic"] is False
+        assert saved["providers"][:2] == ["podnapisi", "opensubtitles"]
+        assert saved["disabled"] == ["podnapisi"]
+        assert app.state.agent_service.setup.secrets.get("subdl-api-key") == "subdl-secret-key-9999"
+        # The key is never read back whole: the field shows its last four characters.
+        assert "subdl-secret-key-9999" not in page.content() + panel.locator("body").inner_html()
+        expect(card.get_by_label("Clé API Subdl")).to_have_attribute("placeholder", "…9999")
+        assert not errors
