@@ -452,21 +452,24 @@ def test_preview_and_download_same_inventory(tmp_path, monkeypatch):
                 shell_navigate(page, "setup")
                 panel = page.frame_locator("#settings-frame")
                 panel.get_by_role("tab", name="Sonarr / Radarr", exact=True).click()
-                panel.get_by_placeholder("http://radarr:7878").fill("http://radarr.example")
-                panel.get_by_label("API key", exact=True).last.fill("synthetic-key")
-                panel.get_by_role("button", name="Save connection").last.click()
-                panel.get_by_role("button", name="Preview import").click()
-                bucket = panel.locator("details").filter(
-                    has=panel.locator("summary", has_text="Unsupported")
+                radarr = panel.locator("section.settings-card").filter(
+                    has=panel.get_by_role("heading", name="Radarr")
                 )
-                expect(bucket.locator("summary")).to_have_text("Unsupported · 25")
+                radarr.get_by_placeholder("http://radarr:7878").fill("http://radarr.example")
+                radarr.get_by_label("API key", exact=True).fill("synthetic-key")
+                radarr.get_by_role("button", name="Save connection").click()
+                radarr.get_by_role("button", name="Preview import").click()
+                bucket = panel.locator("details").filter(
+                    has=panel.locator("summary", has_text="Ready to import")
+                )
+                expect(bucket.locator("summary")).to_have_text("Ready to import · 25")
                 bucket.locator("summary").click()
                 expect(bucket.locator("p")).to_have_count(20)
                 with page.expect_download() as downloaded:
                     panel.get_by_role("button", name="Download full report").click()
                 report = json.loads(downloaded.value.path().read_bytes())
-                assert report["counts"]["unsupported"] == 25
-                assert report["records"]["unsupported"][-1]["title"] == "Queued 25"
+                assert report["counts"]["imported"] == 25
+                assert report["records"]["imported"][-1]["title"] == "Queued 25"
                 browser.close()
         finally:
             server.should_exit = True

@@ -114,14 +114,16 @@ window.addEventListener("message", async (event) => {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         value = null;
       } else if (body.action === "state") value = await api("arr");
-      else if (body.action === "import-status" && body.app === "radarr")
-        value = await api("arr/radarr/import");
-      else if (body.action === "download-clients" && body.app === "radarr")
-        value = await api("arr/radarr/download-clients");
-      else if (body.action === "rollback" && body.app === "radarr" && /^[a-zA-Z0-9_-]+$/.test(body.value?.run_id || ""))
-        value = await api(`arr/radarr/import/${body.value.run_id}/rollback`, {});
+      else if (!["sonarr", "radarr", "lidarr", "whisparr"].includes(body.app))
+        throw Error("Unknown source operation.");
+      else if (body.action === "import-status")
+        value = await api(`arr/${body.app}/import`);
+      else if (body.action === "download-clients")
+        value = await api(`arr/${body.app}/download-clients`);
+      else if (body.action === "rollback" && /^[a-zA-Z0-9_-]+$/.test(body.value?.run_id || ""))
+        value = await api(`arr/${body.app}/import/${body.value.run_id}/rollback`, {});
       else {
-        if (!["sonarr", "radarr"].includes(body.app) ||
+        if (
             !["test", "connect", "disconnect", "preview", "import"].includes(body.action))
           throw Error("Unknown source operation.");
         value = await api(`arr/${body.app}/${body.action}`, body.value || {});
