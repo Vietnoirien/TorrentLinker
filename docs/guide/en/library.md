@@ -102,6 +102,13 @@ To prioritise a newly finished download, enable **Cross-seed when the download e
 
 **Cross-seed tab.** In **Library → Reseed**, the **Cross-seed** tab lists what was found. Filter by To review, Added, Waiting, Failed or Data gone. A Partial Match under the threshold, or one inside an archive, waits for you: add it without the missing files, unpack and reseed, or dismiss it. A failed Verification can be retried. If a Cross-seed's data disappears, it is flagged as orphaned; **Remove from client (keep data)** removes it. Notifications report added, waiting and failed Cross-seeds.
 
+## Name music and audiobook files
+
+In **Files → Organisation → Choose folders**, mark the destination as **Organised** and choose **Music** or **Audiobooks**. Open **Tidy settings** (⚙) and find that folder’s name beside its template. Click a token to insert it at the cursor. The example changes as you type. Leave the field to save, or click **Restore default** to reset that folder.
+
+- **Music** reads the artist, album and track tags. The default `{artiste}/{album} ({année})/{piste} - {titre}` produces `Daft Punk/Discovery (2001)/01 - One More Time.flac`. Multi-disc albums get a `Disc N` folder unless the template already names the disc. Lidarr tokens such as `{Artist Name}`, `{Track Title}` and `{track:00}` also work.
+- **Audiobooks** takes the author from the artist tag, the book title from the album tag and the chapter name from the track title. The default `{auteur}/{titre} ({année})/{piste} - {chapitre}` produces `Antoine de Saint-Exupéry/Le Petit Prince (1943)/01 - Chapitre 1.mp3`.
+
 ## Organise finished archives and review unused files
 
 In **Files → Organisation**, enable **Auto** on the source folder and **Unpack when finished** in the header. On completion, TorrentLinker unpacks a ZIP, RAR or 7z archive into a new folder beside it. The client keeps seeding the archive and Auto organises the extracted copy. **Auto results** shows what happened. If the destination already exists, the worker leaves it in place and reports the reason. RAR and 7z archives need 7-Zip, or unrar for RAR.

@@ -21,6 +21,23 @@ TOKENS = (
     "{saison}", "{épisode}", "{groupe}", "{artiste}", "{album}", "{disque}", "{piste}",
     "{auteur}", "{chapitre}",
 )  # fmt: skip
+AUDIO_TEMPLATE_TOKENS = {
+    "music": (
+        "{artiste}",
+        "{album}",
+        "{année}",
+        "{disque}",
+        "{piste}",
+        "{titre}",
+        "{Artist Name}",
+        "{Album Title}",
+        "{Release Year}",
+        "{Track Title}",
+        "{track:00}",
+        "{medium:00}",
+    ),
+    "audiobook": ("{auteur}", "{titre}", "{année}", "{disque}", "{piste}", "{chapitre}"),
+}
 DEFAULTS = {
     "film": "{titre} ({année}) [tmdbid-{tmdbid}]/{titre} ({année}) [tmdbid-{tmdbid}]",
     "series": "{titre} ({année})/Saison {saison}/{titre} S{saison}E{épisode}",
@@ -45,6 +62,13 @@ SAMPLE = {
     "audiobook": {"titre": "Le Petit Prince", "année": "1943", "auteur": "Antoine de Saint-Exupéry",
                   "chapitre": "Chapitre 1", "piste": "01", "disque": "1", "extension": ".mp3"},
 }  # fmt: skip
+
+
+def template_tokens(kind: str) -> tuple[str, ...]:
+    """Token buttons for a naming template; imported templates may use further aliases."""
+    if kind in AUDIO_TEMPLATE_TOKENS:
+        return AUDIO_TEMPLATE_TOKENS[kind]
+    return tuple(token for token in TOKENS if token[1:-1] in SAMPLE[kind])
 
 
 def _clean_title(title: str) -> str:
@@ -126,9 +150,11 @@ def resolve(token: str, facts: dict[str, str]) -> str | None:
     return None
 
 
-def template_error(template: str) -> str:
+def template_error(template: str, kind: str = "") -> str:
     tokens = re.findall(r"\{[^}]*\}", template)
     unknown = [t for t in tokens if resolve(t, {}) is None]
+    if kind in AUDIO_TEMPLATE_TOKENS:
+        unknown = [t for t in tokens if not resolve(t, SAMPLE[kind])]
     if unknown:
         return f"Unknown token: {', '.join(unknown)}"
     if "{titre}" not in tokens and not any(_name(t) in _TITLE_NAMES for t in tokens):

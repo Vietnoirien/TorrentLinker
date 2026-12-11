@@ -102,6 +102,13 @@ Pour traiter en priorité un torrent qui vient de se terminer, activez **Cross-s
 
 **Onglet Cross-seed.** Dans **Bibliothèque → Remise en seed**, l’onglet **Cross-seed** liste ce qui a été trouvé. Filtrez par À vérifier, Ajoutés, En attente, Échecs ou Données disparues. Une correspondance partielle sous le seuil, ou dans une archive, attend votre décision : ajouter sans les fichiers manquants, décompresser et remettre en seed, ou écarter. Après un échec de vérification, **Réessayer** est possible. Si les données d’un cross-seed disparaissent, il est signalé comme orphelin ; **Retirer du client (garder les données)** le retire. Les notifications signalent les cross-seeds ajoutés, en attente et en échec.
 
+## Nommer les fichiers de musique et de livres audio
+
+Dans **Fichiers → Organisation → Choisir les dossiers**, marquez le dossier de destination comme **Organisée**, puis choisissez **Musique** ou **Livres audio**. Ouvrez les **Réglages du rangement** (⚙) et repérez le nom du dossier à côté de son modèle. Cliquez sur un jeton pour l’insérer au curseur. L’exemple suit votre saisie. Quittez le champ pour enregistrer ou cliquez sur **Rétablir le modèle par défaut** pour ce dossier.
+
+- **Musique** utilise les tags de l’artiste, de l’album et de la piste. Le modèle par défaut `{artiste}/{album} ({année})/{piste} - {titre}` donne `Daft Punk/Discovery (2001)/01 - One More Time.flac`. Pour un album sur plusieurs disques, le rangement ajoute un dossier `Disc N` si le modèle ne précise pas déjà le disque. Les jetons Lidarr comme `{Artist Name}`, `{Track Title}` et `{track:00}` sont aussi acceptés.
+- **Livres audio** utilise le tag artiste pour l’auteur, le tag album pour le titre du livre et le titre de la piste pour le chapitre. Le modèle par défaut `{auteur}/{titre} ({année})/{piste} - {chapitre}` donne `Antoine de Saint-Exupéry/Le Petit Prince (1943)/01 - Chapitre 1.mp3`.
+
 ## Ranger les archives terminées et examiner les fichiers inutilisés
 
 Dans **Fichiers → Organisation**, activez **Auto** sur le dossier source et **Décompresser à la fin** dans l’en-tête. Une fois le téléchargement terminé, TorrentLinker décompresse l’archive ZIP, RAR ou 7z dans un nouveau dossier à côté d’elle. Le client continue de partager l’archive et Auto range la copie décompressée. Consultez **Résultats d’Auto** pour connaître le résultat. Si le dossier de destination existe déjà, il est conservé et le motif apparaît dans la liste. Les archives RAR et 7z nécessitent 7-Zip, ou unrar pour les RAR.

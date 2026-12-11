@@ -9,20 +9,21 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from torrentlinker.file_storage import FileStorage, StorageError
-from torrentlinker.organisation import template_error
+from torrentlinker.organisation import DEFAULTS, example, template_error
 from torrentlinker.ranger import Board, RangerQueue
 
 
 class Template(BaseModel):
     folder: str = Field(max_length=4096)
-    kind: str = Field(pattern="^(film|series|music)$")
+    kind: str = Field(pattern="^(film|series|music|audiobook)$")
     template: str = Field(default="", max_length=300)
+    preview: bool = False
 
 
 class Role(BaseModel):
     path: str = Field(max_length=4096)
     role: str = Field(pattern="^(lib|prov|none)$")
-    kind: str = Field(default="", pattern="^(films|series|other|)$")
+    kind: str = Field(default="", pattern="^(films|series|music|audiobook|other|)$")
 
 
 class Link(BaseModel):
@@ -118,12 +119,19 @@ def organisation_routes(
 
     @app.post("/api/files/organisation/template")
     def save_template(body: Template) -> dict[str, Any]:
-        if body.template and (why := template_error(body.template)):
-            raise HTTPException(400, why)
         if body.folder not in {lib["path"] for lib in board.libraries()}:
             raise HTTPException(404, "This is not an organised library.")
-        storage.set_template(body.folder, body.kind, body.template)
-        return {"ok": True}
+        value = body.template or DEFAULTS[body.kind]
+        error = template_error(value, body.kind)
+        if error and not body.preview:
+            raise HTTPException(400, error)
+        if not body.preview:
+            storage.set_template(body.folder, body.kind, body.template)
+        return {
+            "ok": not error,
+            "error": error,
+            "example": "" if error else example(value, body.kind),
+        }
 
     @app.get("/api/files/organisation/suggest")
     def suggest(q: str = Query("", max_length=200)) -> dict[str, Any]:

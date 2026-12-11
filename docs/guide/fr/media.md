@@ -91,3 +91,11 @@ Le lecteur vérifie les pièces disponibles avant de lire. Sur le bureau, il att
 ## Pré-rolls et Studio
 
 En tant que propriétaire, ouvrez **Médias → Options → Pré-rolls** pour importer des clips MP4 (H.264, jusqu’à 1080p et dix minutes), fixer la classification d’âge de chaque clip et composer des séquences de clips fixes, tirages aléatoires, bandes-annonces et pauses. Les pré-rolls passent avant un nouveau film ou épisode, jamais à la reprise. **Studio** crée de nouveaux clips à partir de pistes de texte, d’image, de vidéo et d’audio, avec des images clés, et exporte en MP4. Il nécessite `ffmpeg` et `ffprobe` (l’image Docker les inclut). Les clips et projets exportés peuvent être partagés par le menu Communauté une fois l’application liée dans **Paramètres → Rejoindre la communauté**.
+
+## Salon de lecture
+
+Chaque propriétaire peut ouvrir le **Salon de lecture** depuis la barre latérale, même avant de connecter un client torrent. Dans les paramètres, ajoutez un dossier de bibliothèque pour vos livres et BD, puis choisissez le type de contenu dédié aux livres. Ouvrez **Livres** pour les EPUB et PDF, ou **BD et comics** pour les CBZ et CBR. Choisissez un titre pour le lire. Quand vous le rouvrez dans la même application de bureau ou le même navigateur, vous retrouvez votre page.
+
+Pour un fichier M4B ou un livre découpé en chapitres MP3, ajoutez un dossier de bibliothèque de type **Livres audio**. Ouvrez **Salon de lecture → Livres audio**, puis **Analyser la bibliothèque** sur le web ou **Actualiser la bibliothèque** sur le bureau. L’onglet **Auteurs** permet de parcourir les livres d’un auteur. Pour retrouver un livre en cours, ouvrez **Reprendre** et choisissez son titre. La lecture reprend au chapitre et à la position enregistrés.
+
+![Étagère des livres audio avec le temps de reprise et le chapitre de Voyage](../images/reading-room-audio.png)

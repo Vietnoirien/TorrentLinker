@@ -122,3 +122,11 @@ Open **Music → Tracks** to choose individual tracks. **Add to queue** builds t
 ## Pre-rolls and Studio
 
 As the Owner, open **Media → Options → Pre-rolls** to import MP4 clips (H.264, up to 1080p and ten minutes), set each clip's age rating, and build sequences of fixed clips, random picks, trailers and pauses. Pre-rolls play before a new film or episode, never when you resume. **Studio** makes new clips from text, image, video and audio tracks, with keyframes, and exports MP4. It needs `ffmpeg` and `ffprobe` (the Docker image includes them). Exported clips and projects can be shared through the Community menu once the app is linked in **Settings → Join the community**.
+
+## Reading room
+
+Every Owner can open **Reading room** from the sidebar, even before connecting a Torrent Client. In Settings, add a Library Folder for your ebooks and comics and choose the book content type. Open **Books** for EPUB and PDF, or **Comics** for CBZ and CBR. Choose a title to read it. When you reopen it on the same desktop or in the same browser, the reader remembers your page.
+
+For M4B files or a book split into MP3 chapters, add a Library Folder of type **Audiobooks**. Open **Reading room → Audiobooks** and choose **Scan library** on the web or **Refresh library** on desktop. Use **Authors** to browse by author. When you return to a book you’ve started, open **Resume** on the web or **Continue** on desktop. Select the book to continue from its saved chapter and time.
+
+![Audiobooks shelf showing the saved time and chapter for Voyage](../images/en/reading-room-audio.png)

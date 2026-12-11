@@ -56,6 +56,7 @@ from torrentlinker.organisation import (
     facts_of,
     fill,
     template_error,
+    template_tokens,
 )
 from torrentlinker.reconcile import _hardlink
 from torrentlinker.reseed_links import plain_path, relative_path, source_identity
@@ -1029,7 +1030,8 @@ class Board:
             template = self.organisation.template(Path(lib["path"]), kind)
             found.append({
                 "kind": kind, "template": template, "default": DEFAULTS[kind],
-                "error": template_error(template), "example": example(template, kind),
+                "error": template_error(template, kind), "example": example(template, kind),
+                "tokens": template_tokens(kind),
             })  # fmt: skip
         return found
 

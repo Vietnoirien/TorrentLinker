@@ -3,9 +3,24 @@
 // linked by connectors. Loaded before view.js, which owns S, say, esc, size, tip and render().
 const O = { linking: null, reviewOpen: true, fn: null, folders: null, summary: null, paths: [] };
 const COLORS = { films: "#80bdb6", series: "#edbf73", other: "#b9a3f5" };
-const KIND = { films: ["Films", "Films"], series: ["Series", "Séries"] };
+const KIND = {
+  films: ["Films", "Films"], series: ["Series", "Séries"], music: ["Music", "Musique"],
+  audiobook: ["Audiobooks", "Livres audio"], other: ["Both", "Les deux"],
+};
+const audioHelp = {
+  music: ["Folder and track names come from audio tags. A multi-disc album gets a Disc N folder unless the template already names the disc.",
+    "Le nom des dossiers et des pistes vient des tags audio. Pour un album de plusieurs disques, le rangement ajoute un dossier Disc N si le modèle ne contient pas déjà le disque."],
+  audiobook: ["The artist tag gives the author, the album tag gives the book title, and the track title names the chapter.",
+    "Le tag artiste donne l’auteur, le tag album donne le titre du livre et le titre de la piste nomme le chapitre."],
+};
+function itemWords(kind) {
+  if (kind === "music") return ["album", "albums"];
+  if (kind === "audiobook") return [say("audiobook", "livre audio"), say("audiobooks", "livres audio")];
+  if (kind === "series") return [say("series", "série"), say("series", "séries")];
+  return [say("film", "film"), say("films", "films")];
+}
 const oplural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
-const oname = (l) => (KIND[l.kind] ? say(...KIND[l.kind]) : oshort(l));
+const oname = (l) => (l.kind !== "other" && KIND[l.kind] ? say(...KIND[l.kind]) : oshort(l));
 const olib = (path) => S.org?.libraries.find((l) => l.path === path);
 const oshort = (f) => (f.disk && f.path.startsWith(`${f.disk}/`) ? f.path.slice(f.disk.length + 1) : f.name || f.path);
 const ocol = (l) => COLORS[l.kind] || COLORS.other;
@@ -58,7 +73,7 @@ function provCard(p) {
       <button type="button" class="small primary" data-o="ranger" data-p="${esc(p.path)}" ${p.ready ? "" : "disabled"}>${say("Tidy", "Ranger")}</button></div></article>`;
 }
 function libCard(l) {
-  const word = l.kind === "series" ? [say("series", "série"), say("series", "séries")] : [say("film", "film"), say("films", "films")];
+  const word = itemWords(l.kind);
   return `<article class="og-card og-lib ${O.linking ? "target" : ""}" style="--c:${ocol(l)}" data-lib="${esc(l.path)}" ${O.linking ? `data-o="pick" data-l="${esc(l.path)}" tabindex="0" role="button"` : ""}>
     <div class="og-top"><div class="og-title"><b>${esc(oname(l))}</b><small class="muted">${esc(l.path)}</small></div><span class="badge">${say("Destination library", "Bibliothèque cible")}</span></div>
     <div class="og-meta">${l.state === "error" ? esc(l.disk) : odisk(l.disk)}</div>
@@ -123,7 +138,7 @@ const owait = (s) => (s < 1 ? say("instant", "instantané") : s < 90 ? say("unde
 function summarySheet() {
   const s = O.summary, line = (k, label, text, t) => `<div class="og-stat"><span class="k">${k}</span><span class="v"><b>${label}</b>${text ? ` <span class="muted">${text}</span>` : ""}</span>${t ? TLInfo.html(t) : ""}</div>`;
   const to = [...new Set(s.dests.map((d) => d.lib))].map(esc).join(say(" and ", " et "));
-  const word = (d) => (d.kind === "series" ? [say("series", "série"), say("series", "séries")] : [say("film", "film"), say("films", "films")]);
+  const word = (d) => itemWords(d.kind);
   const sp = (p) => oshort(S.org.provenances.find((x) => x.path === p) || { path: p, name: p });
   return `${sheetHead(esc(O.paths.length === 1 ? `${say("Tidy", "Ranger")} ${sp(O.paths[0])}` : say("Tidy everything", "Tout ranger")), { en: "A summary of what will happen. Nothing moves before “Start”.", fr: "Un résumé de ce qui va se passer. Rien ne bouge avant « Lancer »." })}
     <div class="og-big"><span class="n">${oplural(s.n, say("item", "élément"), say("items", "éléments"))}</span><span class="arrow">→</span><span class="to">${to || "—"}</span>${TLInfo.html(AUTO_WHY(), say("Why this library", "Pourquoi cette bibliothèque"))}</div>
@@ -152,21 +167,29 @@ function foldersSheet() {
       const deep = !!x.parent;
       rows.push(`<div class="og-frow ${deep ? "deep" : ""}"><div class="nm"><b>${esc(x.path.slice(d.name.length + 1))}</b><small class="muted">${esc(x.path)}${x.videos ? ` · ${oplural(x.videos, say("video", "vidéo"), say("videos", "vidéos"))}` : ""}</small></div>
         <div class="og-seg" role="group" aria-label="${say("Role of", "Rôle de")} ${esc(x.path)}">${[["lib", say("Organised", "Organisée")], ["prov", "Provenance"], ["none", say("Ignored", "Ignorée")]].map(([r, t]) => `<button type="button" aria-pressed="${x.role === r}" data-o="role" data-f="${esc(x.path)}" data-r="${r}">${t}</button>`).join("")}</div>
-        ${x.role === "lib" ? `<select data-o="kind" data-f="${esc(x.path)}" aria-label="Type"><option value="films" ${x.kind === "films" ? "selected" : ""}>Films</option><option value="series" ${x.kind === "series" ? "selected" : ""}>${say("Series", "Séries")}</option><option value="other" ${x.kind === "other" ? "selected" : ""}>${say("Both", "Les deux")}</option></select>` : ""}</div>`);
+        ${x.role === "lib" ? `<select data-o="kind" data-f="${esc(x.path)}" aria-label="Type">${Object.entries(KIND).map(([kind, label]) => `<option value="${kind}" ${x.kind === kind ? "selected" : ""}>${say(...label)}</option>`).join("")}</select>` : ""}</div>`);
     }
   }
   return `${sheetHead(say("Choose folders", "Choisir les dossiers"), { en: "Organised: the app names and sorts everything in it. Provenance: a folder films and series come from, to tidy. Ignored: left alone. You can change your mind at any time.", fr: "Organisée : l'application nomme et classe tout ce qu'il y a dedans. Provenance : un dossier d'où viennent des films et séries à ranger. Ignorée : on n'y touche pas. Vous pourrez changer d'avis à tout moment." })}
     <p class="muted">${say("Your Library and Download Folders (Paramètres). None is set until you choose.", "Vos dossiers de bibliothèque et de téléchargement (Paramètres). Aucun n'est réglé tant que vous ne choisissez pas.")}</p><div class="og-flist">${rows.join("")}</div><div class="dialog-foot"><button type="button" class="primary" data-o="close">${say("Done", "Terminé")}</button></div>`;
 }
-const SAMPLE_T = { film: { titre: "Dune", année: "2021", tmdbid: "438631" }, series: { titre: "Severance", année: "2022", saison: "01", épisode: "03" } };
-const oexample = (tpl, kind) => `${tpl.replace(/\{([^}]*)\}/g, (_, t) => SAMPLE_T[kind][t] ?? "").split("/").join(" / ")}.mkv`;
+function templateOutput(error, example) {
+  if (!error) return `<div class="example"><small>${say("Example", "Exemple")}</small>${esc(example)}</div>`;
+  const errors = {
+    "The template must contain {titre}.": "Le modèle doit contenir {titre}.",
+    "Three levels at most.": "Trois niveaux au maximum.",
+    "Invalid path: no “..”, and no slash at the start or the end.": "Chemin invalide : pas de « .. » ni de barre oblique au début ou à la fin.",
+  };
+  const fr = errors[error] || error.replace(/^Unknown token: /, "Jeton inconnu : ");
+  return `<div class="err">${esc(say(error, fr))}</div>`;
+}
 function settingsSheet() {
-  const sets = S.org.libraries.flatMap((l) => l.templates.map((t) => `<div class="og-set"><div class="row"><b>${esc(t.kind === "film" ? "Films" : say("Series", "Séries"))}</b><span class="badge">${esc(oname(l))}</span></div>
-    <input data-o="tpl" data-f="${esc(l.path)}" data-kind="${t.kind}" value="${esc(t.template)}" spellcheck="false" aria-label="${say("Template", "Modèle")} ${esc(oname(l))}">
-    <div class="tokens">${S.org.tokens.map((x) => `<button type="button" data-o="token" data-f="${esc(l.path)}" data-kind="${t.kind}" data-t="${esc(x)}">${esc(x)}</button>`).join("")}</div>
-    <div class="tplout" data-f="${esc(l.path)}" data-kind="${t.kind}">${t.error ? `<div class="err">${esc(t.error)}</div>` : `<div class="example"><small>${say("Example", "Exemple")}</small>${esc(t.example)}</div>`}</div>
-    <div class="row"><button type="button" class="small" data-o="tplreset" data-f="${esc(l.path)}" data-kind="${t.kind}" ${t.template === t.default ? "disabled" : ""}>${say("Restore the Jellyfin template", "Rétablir le modèle Jellyfin")}</button></div></div>`));
-  return `${sheetHead(say("Tidy settings", "Réglages du rangement"), { en: "A “/” separates one folder from the next; the last level is the file name. The default template follows the Jellyfin layout.", fr: "Un « / » sépare un dossier du suivant ; le dernier niveau est le nom du fichier. Le modèle par défaut suit le format Jellyfin." })}
+  const sets = S.org.libraries.flatMap((l) => l.templates.map((t) => `<div class="og-set"><div class="row"><b>${esc(say(...KIND[t.kind === "film" ? "films" : t.kind]))}</b><span class="badge" title="${esc(l.path)}">${esc(oshort(l))}</span>${audioHelp[t.kind] ? tip(...audioHelp[t.kind]) : ""}</div>
+    <input data-o="tpl" data-f="${esc(l.path)}" data-kind="${t.kind}" value="${esc(t.template)}" spellcheck="false" maxlength="300" aria-label="${say("Template", "Modèle")} ${esc(oshort(l))}">
+    <div class="tokens">${t.tokens.map((x) => `<button type="button" data-o="token" data-f="${esc(l.path)}" data-kind="${t.kind}" data-t="${esc(x)}">${esc(x)}</button>`).join("")}</div>
+    <div class="tplout" data-f="${esc(l.path)}" data-kind="${t.kind}">${templateOutput(t.error, t.example)}</div>
+    <div class="row"><button type="button" class="small" data-o="tplreset" data-f="${esc(l.path)}" data-kind="${t.kind}" ${t.template === t.default ? "disabled" : ""}>${audioHelp[t.kind] ? say("Restore default", "Rétablir le modèle par défaut") : say("Restore the Jellyfin template", "Rétablir le modèle Jellyfin")}</button></div></div>`));
+  return `${sheetHead(say("Tidy settings", "Réglages du rangement"), { en: "A “/” separates one folder from the next; the last level is the file name. Each folder has its own template.", fr: "Un « / » sépare un dossier du suivant ; le dernier niveau est le nom du fichier. Chaque dossier possède son propre modèle." })}
     ${sets.join("") || `<p class="muted">${say("Choose an organised library first.", "Choisissez d'abord une bibliothèque organisée.")}</p>`}
     <div class="og-set"><div class="row"><b>${say("Link Folder", "Dossier des liens")}</b>${tip("Used only when a client cannot follow the new name: it then reads the file through a link. It is set per client in Settings.", "Utilisé seulement quand un client ne peut pas suivre le nouveau nom : il lit alors le fichier par un lien. Il se règle par client dans Paramètres.")}</div><input value="${esc(S.org.link_root || say("Not set", "Non défini"))}" readonly aria-label="${say("Link Folder", "Dossier des liens")}"></div>
     <div class="dialog-foot"><button type="button" class="primary" data-o="close">${say("Close", "Fermer")}</button></div>`;
@@ -220,13 +243,16 @@ document.addEventListener("click", async (e) => {
     const input = document.querySelector(`input[data-o="tpl"][data-f="${CSS.escape(el.dataset.f)}"][data-kind="${el.dataset.kind}"]`), a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
     input.value = input.value.slice(0, a) + el.dataset.t + input.value.slice(b);
     input.focus(); input.dispatchEvent(new Event("input", { bubbles: true }));
-  } else if (k === "tplreset") { try { await api("organisation/template", { folder: el.dataset.f, kind: el.dataset.kind, template: "" }); } catch (x) { ofail(x); } reload(); }
+  } else if (k === "tplreset") {
+    const input = el.closest(".og-set").querySelector("input");
+    input.value = "";
+    saveTemplate(input);
+  }
 });
 document.addEventListener("change", async (e) => {
   const el = e.target, k = el.dataset?.o;
   if (k === "dest") link(el.dataset.p, el.value);
   else if (k === "kind") { try { await api("organisation/role", { path: el.dataset.f, role: "lib", kind: el.value }); } catch (x) { ofail(x); } await Promise.all([loadFolders(), reload()]); }
-  else if (k === "tpl") { try { await api("organisation/template", { folder: el.dataset.f, kind: el.dataset.kind, template: el.value }); TLToast.show(say("Template saved.", "Modèle enregistré.")); } catch (x) { ofail(x); } reload(); }
 });
 // What is typed asks the indexes again; the picks under the field follow it.
 let titleAsk = 0;
@@ -242,11 +268,57 @@ document.addEventListener("input", (e) => {
     if (asked === titleAsk) box.innerHTML = picks(found, field.dataset.i) || `<span class="muted">${say("No title found: write it and Fix.", "Aucun titre trouvé : écrivez-le puis Corriger.")}</span>`;
   }, 200);
 });
-document.addEventListener("input", (e) => {
-  if (e.target.dataset?.o !== "tpl") return;
-  const out = document.querySelector(`.tplout[data-f="${CSS.escape(e.target.dataset.f)}"][data-kind="${e.target.dataset.kind}"]`);
-  const bad = (e.target.value.match(/\{[^}]*\}/g) || []).filter((x) => !S.org.tokens.includes(x));
-  out.innerHTML = bad.length ? `<div class="err">${say("Unknown token", "Jeton inconnu")} : ${esc(bad.join(", "))}</div>` : !e.target.value.includes("{titre}") ? `<div class="err">${say("The template must contain {titre}.", "Le modèle doit contenir {titre}.")}</div>` : `<div class="example"><small>${say("Example", "Exemple")}</small>${esc(oexample(e.target.value, e.target.dataset.kind))}</div>`;
+// Keep focus and the insertion point when a token button is clicked.
+document.addEventListener("mousedown", (e) => {
+  if (e.target.closest?.('[data-o="token"]')) e.preventDefault();
+});
+const templateWrites = new Map();
+function saveTemplate(input) {
+  const {f: folder, kind} = input.dataset;
+  const key = JSON.stringify([folder, kind]);
+  const value = input.value;
+  const box = input.closest(".og-set");
+  const save = async () => {
+    const template = olib(folder)?.templates.find(t => t.kind === kind);
+    if (!template) return;
+    try {
+      const result = await api("organisation/template", {folder, kind, template: value});
+      template.template = value || template.default;
+      template.example = result.example;
+      template.error = "";
+      input.defaultValue = template.template;
+      if (input.value === value) {
+        input.value = template.template;
+        box.querySelector(".tplout").innerHTML = templateOutput("", result.example);
+      }
+      box.querySelector('[data-o="tplreset"]').disabled = template.template === template.default;
+      TLToast.show(say("Template saved.", "Modèle enregistré."));
+    } catch (error) {
+      if (input.value === value) box.querySelector(".tplout").innerHTML = templateOutput(error.message, "");
+    }
+  };
+  const write = (templateWrites.get(key) || Promise.resolve()).then(save);
+  templateWrites.set(key, write);
+  write.finally(() => { if (templateWrites.get(key) === write) templateWrites.delete(key); });
+}
+document.addEventListener("focusout", (event) => {
+  const input = event.target;
+  if (input.dataset?.o === "tpl" && input.value !== input.defaultValue) saveTemplate(input);
+});
+document.addEventListener("input", (event) => {
+  const input = event.target;
+  if (input.dataset?.o !== "tpl") return;
+  const {f: folder, kind} = input.dataset, value = input.value;
+  const out = input.closest(".og-set").querySelector(".tplout");
+  clearTimeout(input.previewTimer);
+  input.previewTimer = setTimeout(async () => {
+    try {
+      const result = await api("organisation/template", {folder, kind, template: value, preview: true});
+      if (input.value === value) out.innerHTML = templateOutput(result.error, result.example);
+    } catch (error) {
+      if (input.value === value) out.innerHTML = templateOutput(error.message, "");
+    }
+  }, 120);
 });
 document.addEventListener("keydown", (e) => {
   const sw = e.target.closest?.('[data-o="pick"]');
