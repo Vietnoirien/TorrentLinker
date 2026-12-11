@@ -357,6 +357,7 @@ function rulesCard(root) {
   for (const [key, caption] of [
     ["enabled", say("Enable Cross-seed", "Activer le cross-seed")],
     ["include_library", say("Include Library items", "Inclure les éléments de la bibliothèque")],
+    ["on_completion", say("Cross-seed when the download ends", "Cross-seed à la fin du téléchargement")],
   ]) {
     const option = element("label", undefined, "settings-check");
     const input = element("input");
@@ -367,6 +368,11 @@ function rulesCard(root) {
       await reloadIndexers(root);
     });
     option.append(input, caption);
+    if (key === "on_completion") {
+      const tip = element("span");
+      tip.innerHTML = TLInfo.html(say("A finished download is searched on the other Indexers right away, ahead of the usual queue, at the same pace per Indexer and with the same verification and review rules. Requires Cross-seed to be enabled.", "Un téléchargement terminé est cherché sur les autres Indexers tout de suite, avant la file d’attente habituelle, avec le même rythme par Indexer et les mêmes règles de vérification et de revue. Nécessite que le Cross-seed soit activé."), say("Help on Cross-seed on completion", "Aide sur le cross-seed à la fin"));
+      option.append(" ", tip);
+    }
     card.append(option);
   }
   const auto = element("label", undefined, "settings-check");
