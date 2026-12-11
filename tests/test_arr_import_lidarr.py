@@ -297,13 +297,37 @@ def test_a_pending_album_is_adopted_and_not_taken_again(lidarr):
     name = queue_album(lidarr)
     [adopted] = run(lidarr)["adopted"]
     assert adopted["release"] == name and adopted["follow"] is True
-    assert adopted["range"] is False  # Ranger does not range music yet
+    assert adopted["range"] is True
     follow = music_follows(lidarr)[("album", NEW_GROUP)]
     assert [(s["hash"], s["adopted"]) for s in follow["sent"]] == [(PENDING, True)]
     stop(lidarr)
     lidarr.music.add(name, group=NEW_GROUP, album="Random Access Memories")
     lidarr.follows.music.tick()
     assert music_follows(lidarr)[("album", NEW_GROUP)]["targets"] == []  # it is on its way
+
+
+def test_an_adopted_album_is_ranged_once_after_takeover_into_the_albums_library(lidarr):
+    name = queue_album(lidarr)
+    run(lidarr)
+    ranged: list[list[dict]] = []
+    lidarr.app.state.auto_tidy.enqueue = lambda label, actor, rows: ranged.append(rows)
+    done = Torrent(
+        PENDING, name, Path("/downloads/lidarr"), files={f"{name}/01.flac": SIZE},
+        progress=1.0, state="uploading", category="lidarr",
+    )  # fmt: skip
+    lidarr.client.by_hash[PENDING] = done  # it completes before the takeover
+    lidarr.clock_now[0] += 120
+    lidarr.importer.watch()
+    assert ranged == []  # Lidarr still owns it
+    stop(lidarr)
+    lidarr.clock_now[0] += 120
+    lidarr.importer.watch()
+    [[row]] = ranged
+    assert row["kind"] == "music" and row["top"] == str(lidarr.films / "lidarr" / name)
+    assert row["keep"] == library(lidarr)  # the album's library, as Lidarr would have chosen
+    lidarr.clock_now[0] += 120
+    lidarr.importer.watch()
+    assert len(ranged) == 1  # once per torrent
 
 
 def rollback(w, run_id):

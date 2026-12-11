@@ -228,6 +228,19 @@ class Follows:
                 ).fetchone()
             if owned is not None:
                 title, keeps = ("series", owned["tmdb"]), bool(owned["keep_library"])
+        if title is None:  # a music follow keeps its own library
+            with self.lock:
+                album = self.db.execute(
+                    "SELECT o.library, o.keep_library FROM owner_music_sent s"
+                    " JOIN owner_music o ON o.id=s.follow WHERE s.hash=?",
+                    (key,),
+                ).fetchone()
+            if album is not None:
+                return (
+                    str(album["library"])
+                    if album["keep_library"] and album["library"] != "auto"
+                    else ""
+                )
         if title is None:
             kind = {"movie": "film", "tv": "series"}.get(str(media.get("tmdbType") or ""))
             tmdb = str(media.get("tmdbId") or "")

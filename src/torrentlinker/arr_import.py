@@ -921,11 +921,10 @@ class ArrImport:
                     if music
                     else self.follows.adopt(follow, download, entry["title"])
                 )
-            # Ranger does not range music yet: a Lidarr download is counted, never ranged.
-            ranges = bool(follow and entry["client_id"]) and not music
+            ranges = bool(follow and entry["client_id"])
             if entry["client_id"] and not follow:
                 reason = "no_follow"
-            if download and (ranges or (music and follow)):
+            if download and ranges:
                 with self.lock, self.db:
                     self.db.execute(
                         "INSERT INTO arr_adoption (source, download_id, title, movie_id, follow, "
@@ -936,8 +935,7 @@ class ArrImport:
                         "client=excluded.client, run=excluded.run, updated=excluded.updated",
                         (app, download, entry["title"], str(entry["movie_id"] or ""), follow,
                          int(marked), entry["folder"] or "", entry["client_id"],
-                         journal["run_id"], journal["run_id"], self.clock(),
-                         self.clock() if music else 0),
+                         journal["run_id"], journal["run_id"], self.clock(), 0),
                     )  # fmt: skip
             adopted.append(
                 {
