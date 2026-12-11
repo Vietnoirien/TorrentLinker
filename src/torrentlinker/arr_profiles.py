@@ -263,6 +263,26 @@ FORMATS = {"lossless": ["FLAC", "ALAC", "WAV", "APE", "WV", "AIFF", "DSD"],
            "lossy": ["MP3", "AAC", "OGG", "OPUS", "WMA", "M4A"]}  # fmt: skip
 
 
+METADATA_TYPES = {
+    "album": "album", "ep": "ep", "single": "single", "broadcast": "other", "other": "other",
+    "live": "live", "compilation": "compilation",
+}  # fmt: skip
+
+
+def metadata_types(profile: dict[str, Any]) -> list[str]:
+    """The release types a music follow takes for a Lidarr metadata profile: its allowed primary
+    types (Album, EP, Single, ...) and its allowed secondary Live and Compilation. A profile
+    that allows nothing we know falls back to albums."""
+    found: set[str] = set()
+    for group in ("primaryAlbumTypes", "secondaryAlbumTypes"):
+        for entry in profile.get(group) or []:
+            name = str((entry.get("albumType") or {}).get("name") or "").casefold()
+            if entry.get("allowed") and name in METADATA_TYPES:
+                found.add(METADATA_TYPES[name])
+    order = ("album", "ep", "single", "live", "compilation", "other")
+    return [t for t in order if t in found] or ["album"]
+
+
 def _music(profile: dict[str, Any]) -> dict[str, Any]:
     """A Lidarr quality profile: lossless and lossy are the one grain a release name carries.
     A profile that allows only one of them requires it; one that allows both prefers the

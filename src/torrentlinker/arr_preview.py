@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 import httpx
 
 from torrentlinker import net
-from torrentlinker.arr_profiles import translate
+from torrentlinker.arr_profiles import metadata_types, translate
 from torrentlinker.paths import PathMapper
 from torrentlinker.ranger import same_media
 from torrentlinker.tmdb import Tmdb
@@ -429,6 +429,7 @@ def preview(setup, source, app):
             imdb_id=title.get("imdbId"),
             source_root=str(rooted(title.get("path"), roots) or ""),
             quality_profile_id=title.get("qualityProfileId"),
+            **({"metadata_profile_id": title.get("metadataProfileId")} if music else {}),
             **extra,
         )
         if music:
@@ -504,5 +505,9 @@ def preview(setup, source, app):
         "counts": {k: len(v) for k, v in records.items()},
         "records": records,
         "profiles": translated,
+        "metadata_profiles": [
+            {"id": p["id"], "name": p.get("name") or "", "types": metadata_types(p)}
+            for p in (rows(source, "metadataprofile") if music else [])
+        ],
         "adoption": adoption(queue, parent_key, found, by_parent),
     }

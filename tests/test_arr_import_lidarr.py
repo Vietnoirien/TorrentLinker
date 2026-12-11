@@ -51,7 +51,8 @@ class Lidarr:
              "implementation": "QBittorrent",
              "fields": [{"name": "musicCategory", "value": "lidarr"}]},
         ]  # fmt: skip
-        artist = {"monitored": True, "qualityProfileId": 1, "monitorNewItems": "all"}
+        artist = {"monitored": True, "qualityProfileId": 1, "monitorNewItems": "all",
+                  "metadataProfileId": 1}  # fmt: skip
         self.resources: dict = {
             "system/status": {
                 "appName": "Lidarr", "version": "2.5.3.4341", "instanceName": "Lidarr",
@@ -90,6 +91,17 @@ class Lidarr:
                  ]},
             ],
             "importlistexclusion": [{"id": 1, "foreignId": JUSTICE, "artistName": "Justice"}],
+            "metadataprofile": [
+                {"id": 1, "name": "Standard",
+                 "primaryAlbumTypes": [
+                     {"albumType": {"id": 2, "name": "Album"}, "allowed": True},
+                     {"albumType": {"id": 1, "name": "EP"}, "allowed": True},
+                     {"albumType": {"id": 0, "name": "Single"}, "allowed": False}],
+                 "secondaryAlbumTypes": [
+                     {"albumType": {"id": 0, "name": "Studio"}, "allowed": True},
+                     {"albumType": {"id": 6, "name": "Live"}, "allowed": False},
+                     {"albumType": {"id": 1, "name": "Compilation"}, "allowed": False}]},
+            ],
             "config/mediamanagement": {"copyUsingHardlinks": True},
             "config/naming": {
                 "renameTracks": True, "artistFolderFormat": "{Artist Name}",
@@ -216,6 +228,8 @@ def test_monitored_artists_and_albums_become_follows_with_their_musicbrainz_ids(
     assert artist["baseline"] == 2  # the albums Lidarr already lists are not new
     assert album["title"] == "Random Access Memories" and album["artist_mbid"] == ARTIST
     assert artist["quality"] == "lossless" and album["quality"] == "lossless"
+    # Lidarr's metadata profile allows albums and EPs, not singles, live or compilations.
+    assert artist["types"] == ["album", "ep"]
     assert artist["rules"]["required"] == {"format": artist["rules"]["preferred"]["format"]}
     assert all(f["held_until_takeover"] and f["held_source"] == "lidarr" for f in follows.values())
     assert lidarr.mb.asked == []  # Lidarr brought the names: MusicBrainz was not asked

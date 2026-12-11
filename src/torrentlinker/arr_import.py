@@ -703,7 +703,10 @@ class ArrImport:
                     out[akey] = [album_bucket, album["reason"]]
                 else:
                     library = self._library(snapshot, artist, libraries)
-                    inherited = {k: artist.get(k) for k in ("source_root", "quality_profile_id")}
+                    inherited = {
+                        k: artist.get(k)
+                        for k in ("source_root", "quality_profile_id", "metadata_profile_id")
+                    }
                     tracks = [
                         f for f in files.get(artist["id"], []) if f["album_id"] == album["id"]
                     ]
@@ -830,7 +833,15 @@ class ArrImport:
         if entry is None:
             return {}
         if entry["release_score"]["profile"] is None:  # Lidarr: rules only, music has no score
-            return {"rules": entry["rules"]}
+            types = next(
+                (
+                    p["types"]
+                    for p in snapshot["preview"].get("metadata_profiles", [])
+                    if p["id"] == movie.get("metadata_profile_id")
+                ),
+                None,
+            )
+            return {"rules": entry["rules"], **({"types": types} if types else {})}
         return {
             "profile": entry["release_score"]["name"],
             "rules": entry["rules"],

@@ -37,8 +37,11 @@ LOSSLESS = ["FLAC", "ALAC", "WAV", "APE", "WV", "AIFF", "DSD"]
 LOSSY = ["MP3", "AAC", "OGG", "OPUS", "WMA", "M4A"]
 FIELDS = (
     "client", "library", "delay", "profile", "auto", "retry", "upgrade", "cutoff", "keep_library",
-    "rules", "upgrade_to",
+    "rules", "upgrade_to", "types",
 )  # fmt: skip
+# What an artist follow takes by default, as Lidarr's default metadata profile does: studio
+# albums. EP and single are opt-in, and so are live and compilation albums.
+TYPES = ("album", "ep", "single", "live", "compilation", "other")
 _FORMAT = re.compile(
     r"(?<![a-z0-9])(" + "|".join(LOSSLESS + LOSSY) + r")(?![a-z0-9])", re.IGNORECASE
 )
@@ -48,6 +51,20 @@ def format_of(name: str) -> str:
     """The audio format a release name states (FLAC, MP3, ...), or ""."""
     found = _FORMAT.search(name)
     return found[1].upper() if found else ""
+
+
+def type_of(music: dict[str, Any], matched: dict[str, Any]) -> str:
+    """The release type of a listing: album, ep, single, live, compilation or other. The
+    listing's own type first, else MusicBrainz's (a live or compilation secondary type wins);
+    a listing that says nothing is an album."""
+    stated = str(music.get("type") or "").casefold()
+    if not stated:
+        secondary = {str(t).casefold() for t in matched.get("secondary_types") or []}
+        stated = next(
+            (t for t in ("live", "compilation") if t in secondary),
+            str(matched.get("type") or "").casefold() or "album",
+        )
+    return stated if stated in TYPES else "other"
 
 
 def _facts(meta: dict[str, Any]) -> dict[str, Any]:
@@ -62,7 +79,7 @@ def _facts(meta: dict[str, Any]) -> dict[str, Any]:
         artists.add(known)
     return {
         "group": group if MBID.fullmatch(group) else "", "artists": artists,
-        "artist": str(music.get("artist") or ""),
+        "artist": str(music.get("artist") or ""), "type": type_of(music, matched),
         "title": str(music.get("title") or matched.get("title") or ""),
     }  # fmt: skip
 
@@ -85,10 +102,13 @@ class OwnerMusic:
                     retry INTEGER DEFAULT 0, upgrade INTEGER DEFAULT 0, cutoff INTEGER DEFAULT 90,
                     upgrade_to TEXT DEFAULT '', rules TEXT DEFAULT '', keep_library INTEGER
                     DEFAULT 0, baseline TEXT DEFAULT '[]', created REAL,
+                    types TEXT DEFAULT '["album"]',
                     held_by TEXT DEFAULT '', note TEXT DEFAULT '', detail TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS owner_music_target (
                     follow TEXT, target TEXT, first REAL, release TEXT,
                     PRIMARY KEY(follow, target));
+                CREATE TABLE IF NOT EXISTS owner_music_watch (
+                    follow TEXT, hash TEXT, watch TEXT, PRIMARY KEY(follow, hash));
                 CREATE TABLE IF NOT EXISTS owner_music_sent (
                     follow TEXT, hash TEXT, target TEXT, name TEXT, size INTEGER, at REAL,
                     auto INTEGER, adopted INTEGER DEFAULT 0, PRIMARY KEY(follow, hash));
@@ -103,6 +123,7 @@ class OwnerMusic:
         for key in ("auto", "retry", "upgrade", "keep_library"):
             found[key] = bool(found[key])
         found["baseline"] = json.loads(found["baseline"] or "[]")
+        found["types"] = json.loads(found["types"] or '["album"]')
         found["rules"] = json.loads(found["rules"]) if found.get("rules") else {}
         return found
 
@@ -162,7 +183,8 @@ class OwnerMusic:
             "library": row["library"], "delay": row["delay"], "profile": row["profile"],
             "auto": row["auto"], "retry": row["retry"], "upgrade": row["upgrade"],
             "cutoff": row["cutoff"], "upgrade_to": row["upgrade_to"], "rules": row["rules"],
-            "quality": self.quality_of(row["rules"]), "keep_library": row["keep_library"],
+            "quality": self.quality_of(row["rules"]), "types": row["types"],
+            "keep_library": row["keep_library"],
             "baseline": len(row["baseline"]), "held_until_takeover": bool(row["held_by"]),
             "held_source": row["held_by"].partition(":")[0],
             "targets": [
@@ -217,6 +239,11 @@ class OwnerMusic:
 
     def _checked(self, body: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
         out = self.f._checked(body, base)
+        if "types" in body:
+            types = body["types"]
+            if not isinstance(types, list) or not types or any(t not in TYPES for t in types):
+                raise ValueError(f"Choose at least one of: {', '.join(TYPES)}.")
+            out["types"] = json.dumps([t for t in TYPES if t in types])
         if "quality" in body:
             quality = str(body["quality"] or "")
             if quality not in ("", "lossless", "lossy"):
@@ -303,7 +330,7 @@ class OwnerMusic:
         self._row(identifier)
         with self.lock, self.db:
             self.db.execute("DELETE FROM owner_music WHERE id=?", (identifier,))
-            for table in ("owner_music_target", "owner_music_sent"):
+            for table in ("owner_music_target", "owner_music_sent", "owner_music_watch"):
                 self.db.execute(f"DELETE FROM {table} WHERE follow=?", (identifier,))
             self.db.execute("DELETE FROM follow_rejected WHERE follow=?", (identifier,))
 
@@ -433,7 +460,9 @@ class OwnerMusic:
         for r in releases:
             wanted = (
                 r["group"] == row["group_mbid"] if row["kind"] == "album"
-                else row["artist_mbid"] in r["artists"] and r["group"] not in row["baseline"]
+                else row["artist_mbid"] in r["artists"]
+                and r["group"] not in row["baseline"]
+                and r["type"] in row["types"]
             )  # fmt: skip
             if (
                 not wanted or r["hash"] in rejected or r["group"] in covered
@@ -579,12 +608,59 @@ class OwnerMusic:
 
     # -- Running -----------------------------------------------------------------------------
 
+    def _review_sent(self, row: dict[str, Any], queue: dict[str, tuple[str, str]]) -> None:
+        """Each release sent that has cleanly failed (refused, stalled, or holding a file that
+        can run) is blocked and the next best is chosen, when the follow's switch is on; off,
+        the failure waits for the Owner. `Follows.judge` decides, as for films and series."""
+        for sent in self._sent(row["id"]):
+            if sent["adopted"]:  # another app's download: its own failure is not ours
+                continue
+            with self._busy:
+                if not any(s["hash"] == sent["hash"] for s in self._sent(row["id"])):
+                    continue
+                with self.lock:
+                    found = self.db.execute(
+                        "SELECT watch FROM owner_music_watch WHERE follow=? AND hash=?",
+                        (row["id"], sent["hash"]),
+                    ).fetchone()
+                watch = json.loads(found["watch"]) if found else {}
+                if watch.get("done"):
+                    continue
+                reason, update = self.f.judge(row["client"], sent["hash"], watch, queue)
+                if update is not None:
+                    with self.lock, self.db:
+                        self.db.execute(
+                            "INSERT OR REPLACE INTO owner_music_watch VALUES (?,?,?)",
+                            (row["id"], sent["hash"], json.dumps(update)),
+                        )
+                if not reason:
+                    continue
+                if not row["retry"]:
+                    if row["note"] != "failed":
+                        self._note(row["id"], "failed", reason)
+                    continue
+                with self.lock, self.db:
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO follow_rejected VALUES (?,?)",
+                        (row["id"], sent["hash"]),
+                    )
+                    self.f.block_dangerous(sent["hash"], reason)
+                    for table in ("owner_music_sent", "owner_music_watch"):
+                        self.db.execute(
+                            f"DELETE FROM {table} WHERE follow=? AND hash=?",
+                            (row["id"], sent["hash"]),
+                        )
+                self.f._withdraw(row, sent["hash"])
+                self.refresh(row["id"])
+
     def tick(self) -> int:
         """Every music follow reads the Catalogues and RSS. Returns how many were read."""
         read = 0
+        queue = self.f._queue_status()
         for row in self._rows():
             if row["held_by"]:  # a Source still manages this artist
                 continue
+            self._review_sent(row, queue)
             self.refresh(row["id"])
             read += 1
         return read

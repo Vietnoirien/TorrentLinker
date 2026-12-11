@@ -237,3 +237,57 @@ def test_a_follow_is_removed_with_its_targets(songs):
     songs.follows.tick()
     assert songs.browser.delete(f"/api/follows/music/{made['id']}").status_code == 200
     assert songs.browser.get("/api/follows/music").json()["follows"] == []
+
+
+def kinds(songs):
+    """One release of each type, all of the artist's, none known when the follow is made."""
+    return {
+        kind: songs.music.add(
+            f"Daft.Punk.{kind}.FLAC-GRP", group=f"bbbb0000-0000-0000-0000-00000000{n:04}",
+            album=kind.title(), type=kind,
+        )
+        for n, kind in enumerate(("album", "ep", "single", "live", "compilation"), 100)
+    }  # fmt: skip
+
+
+def test_an_artist_follow_takes_albums_only_by_default(songs):
+    made = follow_music(songs, artist_mbid=ARTIST)
+    assert made["types"] == ["album"]
+    found = kinds(songs)
+    songs.follows.tick()
+    assert [t["release"]["hash"] for t in listed(songs)["targets"]] == [found["album"]]
+
+
+def test_ep_and_single_are_opt_in_and_so_are_live_and_compilation(songs):
+    made = follow_music(songs, artist_mbid=ARTIST, types=["album", "ep"])
+    found = kinds(songs)
+    songs.follows.tick()
+    assert sorted(t["release"]["hash"] for t in listed(songs)["targets"]) == sorted(
+        [found["album"], found["ep"]]
+    )
+    wider = songs.browser.patch(
+        f"/api/follows/music/{made['id']}", json={"types": ["album", "single", "live"]}
+    )
+    assert wider.json()["types"] == ["album", "single", "live"]
+    assert sorted(t["release"]["hash"] for t in listed(songs)["targets"]) == sorted(
+        [found["album"], found["single"], found["live"]]
+    )
+    for bad in ([], ["podcast"], "album"):
+        refused = songs.browser.patch(f"/api/follows/music/{made['id']}", json={"types": bad})
+        assert refused.status_code in (400, 422)
+
+
+def test_a_followed_album_is_taken_whatever_its_type(songs):
+    follow_music(songs, group_mbid=GROUP)
+    ep = songs.music.add("Daft.Punk.Discovery.EP.FLAC-GRP", type="ep")
+    songs.follows.tick()
+    assert [t["release"]["hash"] for t in listed(songs)["targets"]] == [ep]
+
+
+def test_a_listing_without_a_type_takes_musicbrainzs_and_a_live_album_is_live(songs):
+    from torrentlinker.owner_music import type_of
+
+    assert type_of({}, {}) == "album"
+    assert type_of({}, {"type": "EP"}) == "ep"
+    assert type_of({}, {"type": "Album", "secondary_types": ["Live"]}) == "live"
+    assert type_of({"type": "soundtrack"}, {}) == "other"
