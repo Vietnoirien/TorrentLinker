@@ -1919,6 +1919,11 @@ Passer en mode Exécuter dans les limites ? Cette question ne sera plus posée.<
         <translation>Livres numériques</translation>
     </message>
     <message>
+        <location filename="../gui/settings_common.py" line="34"/>
+        <source>Audiobooks</source>
+        <translation>Livres audio</translation>
+    </message>
+    <message>
         <location filename="../gui/settings_dialog.py" line="91"/>
         <source>Games</source>
         <translation>Jeux</translation>

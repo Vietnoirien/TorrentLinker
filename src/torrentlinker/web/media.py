@@ -8,6 +8,7 @@ reads the client that holds the item. Progress, playlists and sessions are the a
 from __future__ import annotations
 
 import hashlib
+import mimetypes
 from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException, Query, Request, Response
@@ -18,6 +19,8 @@ from torrentlinker.accounts import OWNER_ACTOR, WATCH, Actor, Permission
 from torrentlinker.media import VIDEO
 from torrentlinker.media_browser import films_revision, start_films_index, start_series_index
 from torrentlinker.web.permissions import needs
+
+mimetypes.add_type("audio/mp4", ".m4b")  # an audiobook plays in the audio player (#271)
 
 NOT_FOUND = "Media item not found."
 

@@ -24,6 +24,7 @@ from torrentlinker.organisation import clean, fill
 AUDIO = frozenset(
     ".flac .mp3 .m4a .aac .ogg .opus .wav .wv .ape .aiff .aif .wma .alac".split()
 )  # fmt: skip
+AUDIOBOOK = AUDIO | {".m4b"}
 DISC_FOLDER = re.compile(r"(?i)(?:cd|dis[ck]|disque)[ ._-]*(\d{1,2})")
 
 
@@ -37,6 +38,21 @@ def music_facts(tags: AudioTags, extension: str = "") -> dict[str, str]:
         "artiste": _flat(tags.artist),
         "album": _flat(tags.album),
         "titre": _flat(tags.title),
+        "année": tags.year,
+        "disque": str(tags.disc),
+        "piste": f"{tags.track:02d}" if tags.track else "",
+        "extension": extension,
+    }
+
+
+def audiobook_facts(tags: AudioTags, extension: str = "") -> dict[str, str]:
+    """What the tokens say about one audiobook file (#271): the artist tag is the author, the
+    album tag the book and the title tag the chapter. A single m4b is the book itself: it has no
+    track number, and its title tag (or, failing that, the book's title) names the file."""
+    return {
+        "auteur": _flat(tags.artist),
+        "titre": _flat(tags.album),
+        "chapitre": _flat(tags.title or tags.album),
         "année": tags.year,
         "disque": str(tags.disc),
         "piste": f"{tags.track:02d}" if tags.track else "",
@@ -61,12 +77,20 @@ def album_id(folder: Path, tags: AudioTags) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
-def plan_music(files: Iterable[tuple[Path, AudioTags]], template: str) -> list[dict[str, Any]]:
+def plan_music(
+    files: Iterable[tuple[Path, AudioTags]],
+    template: str,
+    facts: Callable[[AudioTags, str], dict[str, str]] = music_facts,
+    discs: bool = True,
+) -> list[dict[str, Any]]:
     """The editions found in these tagged files, each with where its tracks go: the template's
-    segments, the filename last. Disc level and distinct editions as the module says."""
+    segments, the filename last. Disc level and distinct editions as the module says; an
+    audiobook (`discs` False) numbers its chapters across its discs and has no disc level."""
     editions: dict[tuple[str, str, str], list[tuple[Path, AudioTags]]] = {}
     for path, tags in files:
-        if (number := disc_folder(path)) is not None and tags.disc == 1:
+        if not discs:
+            tags = replace(tags, disc=1, discs=1)
+        elif (number := disc_folder(path)) is not None and tags.disc == 1:
             tags = replace(tags, disc=number)  # a disc the folder names and the tags do not
         editions.setdefault((str(album_folder(path)), tags.artist, tags.album), []).append(
             (path, tags)
@@ -79,7 +103,7 @@ def plan_music(files: Iterable[tuple[Path, AudioTags]], template: str) -> list[d
         multi = max(t.discs for _, t in tracks) > 1 or len({t.disc for _, t in tracks}) > 1
         moves: list[dict[str, Any]] = []
         for path, tags in tracks:
-            segments = fill(template, music_facts(tags, path.suffix.lower()))
+            segments = fill(template, facts(tags, path.suffix.lower()))
             segments[-1] = clean(segments[-1] + path.suffix.lower())
             if multi and not named:
                 segments.insert(-1, f"Disc {tags.disc}")
@@ -99,7 +123,12 @@ def plan_music(files: Iterable[tuple[Path, AudioTags]], template: str) -> list[d
     return plan
 
 
-def discover_music(folder: Path, read: Callable[[Path], AudioTags | None]) -> list[Item]:
+def discover_music(
+    folder: Path,
+    read: Callable[[Path], AudioTags | None],
+    kind: str = "music",
+    suffixes: frozenset[str] | set[str] = AUDIO,
+) -> list[Item]:
     """The music items of a folder: a loose audio file, or a folder holding audio and no video
     (its disc folders are part of it). It is recognised when its first track names an artist
     and an album."""
@@ -115,7 +144,7 @@ def discover_music(folder: Path, read: Callable[[Path], AudioTags | None]) -> li
             continue
         audio: list[tuple[str, int]] = []
         if entry.is_file(follow_symlinks=False):
-            if Path(entry.name).suffix.lower() in AUDIO:
+            if Path(entry.name).suffix.lower() in suffixes:
                 audio = [(entry.path, entry.stat(follow_symlinks=False).st_size)]
         elif entry.is_dir(follow_symlinks=False):
             video = False
@@ -123,7 +152,7 @@ def discover_music(folder: Path, read: Callable[[Path], AudioTags | None]) -> li
                 for name in sorted(names):
                     suffix = Path(name).suffix.lower()
                     video = video or suffix in VIDEO
-                    if suffix in AUDIO:
+                    if suffix in suffixes:
                         audio.append(
                             (os.path.join(where, name), os.path.getsize(os.path.join(where, name)))
                         )
@@ -137,7 +166,7 @@ def discover_music(folder: Path, read: Callable[[Path], AudioTags | None]) -> li
             Item(
                 path=entry.path,
                 name=entry.name,
-                kind="music",
+                kind=kind,
                 size=sum(s for _, s in audio),
                 videos=audio,
                 title=f"{tags.artist} - {tags.album}" if recognised and tags else "",

@@ -34,7 +34,13 @@ from torrentlinker.tracker_series import TrackerSeries
 
 log = logging.getLogger(__name__)
 VIDEO = {".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".mpeg", ".mpg", ".ts", ".wmv"}
-AUDIO = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".aiff", ".wma", ".wv"}
+AUDIO = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".aiff", ".wma", ".wv", ".m4b"}
+# What makes an audio file a book read aloud (#271): an m4b, a genre tag, a folder named for it,
+# or a Library Folder of the Audiobooks kind. Chapters of a book share a `book_id`.
+AUDIOBOOK_GENRES = {"audiobook", "audio book", "audiobooks", "livre audio", "livres audio"}
+AUDIOBOOK_GENRES |= {"spoken & audio", "spoken word", "speech", "hörbuch", "audiolibro"}
+AUDIOBOOK_FOLDERS = {"audiobook", "audiobooks", "audio books", "livre audio", "livres audio"}
+AUDIOBOOK_FOLDERS |= {"livres audios", "hörbücher", "audiolibros"}
 POSTER_BUDGET = 90.0  # seconds a scan may spend downloading posters; the rest wait for the next one
 # How long one listing's rows stand for the next. A Media page asks for a dozen listings
 # of the same library within a second, and the player writes a position every second, so
@@ -651,7 +657,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             ):
                 return False
             body = json.loads(record["body"])
-            if body.get("kind") == "music":
+            if body.get("kind") in ("music", "audiobook"):
                 return actor.holds(Permission.MUSIC)
             kind = (
                 Permission.ANIME
@@ -2160,8 +2166,39 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             raise ValueError("Local metadata file is too large.")
         return checked.read_bytes()
 
+    def _is_audiobook(self, path, client_id, folder, genre) -> bool:
+        """An audio file that is a chapter of a book: its genre tag says audiobook, a folder
+        between it and its Library Folder is named for audiobooks, or its Library Folder is of
+        the Audiobooks kind."""
+        if genre.casefold() in AUDIOBOOK_GENRES:
+            return True
+        try:
+            relative = Path(path).relative_to(folder)
+        except ValueError:
+            relative = Path(path)
+        names = {Path(folder).name.casefold(), *(p.casefold() for p in relative.parts[:-1])}
+        if names & AUDIOBOOK_FOLDERS:
+            return True
+        return any(
+            f.kind is ContentKind.AUDIOBOOK and str(f.path.absolute()) == str(folder)
+            for f in self.setup(client_id).settings.library_folders
+        )
+
+    @staticmethod
+    def _as_audiobook(body, path) -> None:
+        """The author and the book, from the artist and album tags: they never fill the artist
+        and album of a music item, so no music view groups an audiobook. The chapters of a
+        book (one folder, one author, one title) share a `book_id`."""
+        author, book = body.get("artist", ""), body.get("album", "")
+        body.update(author=author, book=book, artist="", album="", album_id="")
+        body["book_id"] = (
+            identity(str(Path(path).parent) + "|" + author + "|" + book) if author and book else ""
+        )
+
     def inspect(self, path, extension, client_id, folder):
         kind = "video" if extension in VIDEO else "music"
+        if extension == ".m4b":
+            kind = "audiobook"
         body: dict[str, Any] = {
             "kind": kind,
             "title": path.stem,
@@ -2184,7 +2221,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         }
         if kind == "video":
             body["certification"] = ""  # read: an NFO's Age Rating, when it has one
-        if kind == "music":
+        if kind in ("music", "audiobook"):
             from torrentlinker.audio_tags import read_tags
 
             tags = read_tags(path)
@@ -2211,6 +2248,10 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                 body["genre"] = str(genre[0]) if genre else ""
             except Exception:
                 pass
+            if kind == "music" and self._is_audiobook(path, client_id, folder, body["genre"]):
+                kind = body["kind"] = "audiobook"
+            if kind == "audiobook":
+                self._as_audiobook(body, path)
             try:
                 raw_audio = mutagen.File(path)
                 pictures = getattr(raw_audio, "pictures", []) or []

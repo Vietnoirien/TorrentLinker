@@ -89,6 +89,7 @@ def kind_of(item: LocalItem) -> ContentKind:
             ContentKind.SERIES if info.get("season") or info.get("episode") else ContentKind.MOVIE
         )
     for kind, known in (
+        (ContentKind.AUDIOBOOK, {".m4b"}),
         (ContentKind.MUSIC, AUDIO),
         (ContentKind.EBOOK, EBOOK),
         (ContentKind.GAME, GAME),

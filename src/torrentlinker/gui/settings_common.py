@@ -31,6 +31,7 @@ KIND_LABELS = {
     ContentKind.SERIES: QT_TRANSLATE_NOOP("ContentKind", "Series"),
     ContentKind.MUSIC: QT_TRANSLATE_NOOP("ContentKind", "Music"),
     ContentKind.EBOOK: QT_TRANSLATE_NOOP("ContentKind", "Ebooks"),
+    ContentKind.AUDIOBOOK: QT_TRANSLATE_NOOP("ContentKind", "Audiobooks"),
     ContentKind.GAME: QT_TRANSLATE_NOOP("ContentKind", "Games"),
     ContentKind.MODEL_3D: QT_TRANSLATE_NOOP("ContentKind", "3D models"),
     ContentKind.ADULT: QT_TRANSLATE_NOOP("ContentKind", "XXX"),

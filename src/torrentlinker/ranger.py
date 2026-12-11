@@ -46,7 +46,7 @@ from torrentlinker.library_items import (
     video_height,
 )
 from torrentlinker.media import VIDEO
-from torrentlinker.music_organisation import music_facts
+from torrentlinker.music_organisation import audiobook_facts, music_facts
 from torrentlinker.organisation import (
     DEFAULTS,
     SIDECARS,
@@ -170,10 +170,11 @@ LIBRARY_RECOUNT = 10.0  # seconds between two readings of a library a batch fill
 TITLES_FOR = 300.0  # seconds the suggestions keep the indexes' titles
 KINDS = {
     ContentKind.MOVIE: "films", ContentKind.SERIES: "series", ContentKind.MUSIC: "music",
+    ContentKind.AUDIOBOOK: "audiobook",
 }  # fmt: skip
 CONTENT = {
     "films": ContentKind.MOVIE, "series": ContentKind.SERIES, "music": ContentKind.MUSIC,
-    "other": ContentKind.OTHER,
+    "audiobook": ContentKind.AUDIOBOOK, "other": ContentKind.OTHER,
 }  # fmt: skip
 ACTOR = "Rangement"
 BACKLOG_ACTOR = "Rangement automatique (rattrapage)"
@@ -181,7 +182,7 @@ HIDDEN = {TRASH_NAME, ".liens"}
 
 
 def _wanted(kind: str) -> str:
-    return kind if kind in ("series", "music") else "films"
+    return kind if kind in ("series", "music", "audiobook") else "films"
 
 
 class Board:
@@ -441,6 +442,15 @@ class Board:
 
             taken = {i.path for i in items}
             items += [i for i in discover_music(Path(path), self.tag_reader) if i.path not in taken]
+        if self._audiobook_wanted(path):
+            from torrentlinker.music_organisation import AUDIOBOOK, discover_music
+
+            taken = {i.path for i in items}
+            items += [
+                i
+                for i in discover_music(Path(path), self.tag_reader, "audiobook", AUDIOBOOK)
+                if i.path not in taken
+            ]  # an audiobook library holds books, a music library holds albums (#271)
         # What the trash holds where it lay (a full disk) is no longer to be ranged.
         trashed = self.storage.trashed_in_place()
         items = [
@@ -502,6 +512,12 @@ class Board:
         return items
 
     tag_reader = staticmethod(read_tags)  # tests put a fake in: no real audio is needed
+
+    def _audiobook_wanted(self, path: str) -> bool:
+        """Audiobooks are looked for in an audiobook library, and in a provenance when one
+        exists. A library of audiobooks never gets music: `_music_wanted` is false there."""
+        books = {str(f.path) for f in self.library_folders() if f.kind == ContentKind.AUDIOBOOK}
+        return path in books or (self.roles().get(path) == "prov" and bool(books))
 
     def _music_wanted(self, path: str) -> bool:
         """Music is looked for in a music library, and in a provenance when one exists."""
@@ -831,9 +847,10 @@ class Board:
         template = self.organisation.template(Path(lib["path"]), item.kind)
         if template_error(template):
             return [item.title or item.name]
-        if item.kind == "music":
+        if item.kind in ("music", "audiobook"):
             tags = self.tag_reader(Path(item.videos[0][0])) if item.videos else None
-            return fill(template, music_facts(tags)) if tags else [item.title or item.name]
+            facts = audiobook_facts if item.kind == "audiobook" else music_facts
+            return fill(template, facts(tags)) if tags else [item.title or item.name]
         return fill(template, facts_of(self._body(item, item.videos[0][0] if item.videos else ""),
                                        Path(item.path).name))  # fmt: skip
 
@@ -1001,9 +1018,12 @@ class Board:
     def _templates(self, lib: dict[str, Any]) -> list[dict[str, Any]]:
         from torrentlinker.organisation import example
 
-        kinds = {"films": ["film"], "series": ["series"], "music": ["music"]}.get(
-            lib["kind"], ["film", "series"]
-        )
+        kinds = {
+            "films": ["film"],
+            "series": ["series"],
+            "music": ["music"],
+            "audiobook": ["audiobook"],
+        }.get(lib["kind"], ["film", "series"])
         found = []
         for kind in kinds:
             template = self.organisation.template(Path(lib["path"]), kind)
@@ -1479,7 +1499,7 @@ class Board:
         template = self.organisation.template(lib, item.kind)
         if why := template_error(template):
             return {"error": why}
-        if item.kind == "music":
+        if item.kind in ("music", "audiobook"):
             return self._plan_music(item, lib, template)
         base = top.parent
         if top.is_dir():
@@ -1860,8 +1880,14 @@ class Board:
     def _plan_music(self, item: Item, lib: Path, template: str) -> dict[str, Any]:
         """A music item under the library's template, from its tags (#266): each track, and the
         cover or booklet beside it, goes to its album's folder in the artist's folder."""
-        from torrentlinker.music_organisation import AUDIO, DISC_FOLDER, plan_music
+        from torrentlinker.music_organisation import (
+            AUDIO,
+            AUDIOBOOK,
+            DISC_FOLDER,
+            plan_music,
+        )
 
+        book = item.kind == "audiobook"  # the author, the book and its chapters (#271)
         top = Path(item.path)
         base = top.parent
         files = sorted(
@@ -1869,14 +1895,19 @@ class Board:
             if p.is_file() and not p.is_symlink() and not junk(p.name)
         )  # fmt: skip
         tagged = []
-        for path in (p for p in files if p.suffix.lower() in AUDIO):
+        for path in (p for p in files if p.suffix.lower() in (AUDIOBOOK if book else AUDIO)):
             tags = self.tag_reader(path)
             if tags is None or not tags.artist or not tags.album:
-                return {"error": f"{path.name} has no artist or album tag.", "review": True}
+                what = "author or title" if book else "artist or album"
+                return {"error": f"{path.name} has no {what} tag.", "review": True}
             tagged.append((path, tags))
         if not tagged:
-            return {"error": f"{top.name} no longer holds music."}
-        editions = plan_music(tagged, template)
+            return {"error": f"{top.name} no longer holds {'an audiobook' if book else 'music'}."}
+        editions = (
+            plan_music(tagged, template, audiobook_facts, discs=False)
+            if book
+            else plan_music(tagged, template)
+        )
         targets: dict[Path, Path] = {}
         folders: dict[Path, Path] = {}  # an edition's source folder, and where its album goes
         for edition in editions:
@@ -1891,7 +1922,11 @@ class Board:
 
             folders[album_folder(edition["moves"][0]["source"])] = base.joinpath(*edition["folder"])
         if len({t.relative_to(base).parts[0] for t in targets.values()}) > 1:
-            return {"error": "The tracks do not give the same artist folder.", "review": True}
+            return {
+                "error": "The files do not give the same author folder." if book
+                else "The tracks do not give the same artist folder.",
+                "review": True,
+            }  # fmt: skip
         for other in files:
             if other in targets:
                 continue

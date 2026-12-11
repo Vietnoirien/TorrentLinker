@@ -1161,6 +1161,7 @@ function storageEditor(form, group) {
       ["series", say("Series", "Séries")],
       ["music", say("Music", "Musique")],
       ["ebook", say("Books", "Livres")],
+      ["audiobook", say("Audiobooks", "Livres audio")],
       ["game", say("Games", "Jeux")],
       ["3d-model", say("3D models", "Modèles 3D")],
       ...(snapshot.general.adult_content || data.kind === "adult"

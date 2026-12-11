@@ -170,14 +170,21 @@ class AutoTidy:
         save = Path(torrent.save_path)
         tops = sorted({Path(name).parts[0] for name in torrent.files})
         videos = sorted(n for n in torrent.files if Path(n).suffix.lower() in VIDEO)
-        music = not videos and any(Path(n).suffix.lower() in AUDIO for n in torrent.files)
-        if not videos and not music and self.unpack_on_completion():
+        audiobook = not videos and any(Path(n).suffix.lower() == ".m4b" for n in torrent.files)
+        music = (
+            not videos
+            and not audiobook
+            and any(Path(n).suffix.lower() in AUDIO for n in torrent.files)
+        )
+        if not videos and not music and not audiobook and self.unpack_on_completion():
             found = self._unpack(client_id, torrent, root)
             if found is not None:
                 return found
         state, detail = "skipped", "No video in this torrent."
         kind = ""
-        if music:
+        if audiobook:
+            kind = "audiobook"  # an m4b: the author, the book (#271)
+        elif music:
             kind = "music"  # a release of audio: ranged by its tags (#266)
         elif videos:
             kind = "series" if guessit(videos[0]).get("type") == "episode" else "film"

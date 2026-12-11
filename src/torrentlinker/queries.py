@@ -18,6 +18,7 @@ MODE_BY_KIND = {
     ContentKind.SERIES: SearchMode.TV,
     ContentKind.MUSIC: SearchMode.MUSIC,
     ContentKind.EBOOK: SearchMode.BOOK,
+    ContentKind.AUDIOBOOK: SearchMode.BOOK,
 }
 IMDB_RE = re.compile(r"\b(tt\d{7,9})\b")
 TMDB_RE = re.compile(r"tmdb(?:id)?[-=: ]?(\d+)", re.IGNORECASE)
@@ -153,7 +154,9 @@ def _single_int(value: Any) -> int | None:
 CATEGORY_RANGES: dict[ContentKind, list[range]] = {
     ContentKind.MOVIE: [range(2000, 3000)],
     ContentKind.SERIES: [range(5000, 6000)],
-    ContentKind.MUSIC: [range(3000, 4000)],
+    # c411 files audiobooks as 3030, in the music range: they are not music.
+    ContentKind.MUSIC: [range(3000, 3030), range(3031, 4000)],
+    ContentKind.AUDIOBOOK: [range(3030, 3031)],
     ContentKind.EBOOK: [range(7000, 8000)],
     ContentKind.GAME: [range(1000, 2000), range(4050, 4060)],
     ContentKind.MODEL_3D: [range(8000, 9000)],  # c411 files 3D printing as 8010 (Other/Misc)

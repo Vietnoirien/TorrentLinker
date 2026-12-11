@@ -63,6 +63,7 @@ DEFAULT_CATEGORIES = {
     ContentKind.MOVIE: 1,
     ContentKind.SERIES: 1,
     ContentKind.EBOOK: 2,
+    ContentKind.AUDIOBOOK: 2,  # c411 files audiobooks among the eBooks
     ContentKind.MUSIC: 3,
     ContentKind.GAME: 5,
     ContentKind.MODEL_3D: CATEGORY_3D,

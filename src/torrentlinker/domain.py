@@ -12,6 +12,7 @@ class ContentKind(StrEnum):
     SERIES = "series"
     MUSIC = "music"
     EBOOK = "ebook"
+    AUDIOBOOK = "audiobook"  # m4b files and folders of chapters: played in Médias, never music
     GAME = "game"
     MODEL_3D = "3d-model"
     ADULT = "adult"  # XXX: offered only when adult content is enabled in Settings

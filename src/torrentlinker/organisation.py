@@ -19,11 +19,14 @@ from torrentlinker.film_names import volume_title
 TOKENS = (
     "{titre}", "{année}", "{tmdbid}", "{résolution}", "{codec}", "{source}", "{langue}",
     "{saison}", "{épisode}", "{groupe}", "{artiste}", "{album}", "{disque}", "{piste}",
+    "{auteur}", "{chapitre}",
 )  # fmt: skip
 DEFAULTS = {
     "film": "{titre} ({année}) [tmdbid-{tmdbid}]/{titre} ({année}) [tmdbid-{tmdbid}]",
     "series": "{titre} ({année})/Saison {saison}/{titre} S{saison}E{épisode}",
     "music": "{artiste}/{album} ({année})/{piste} - {titre}",
+    # An audiobook: the author, then the book. A chapter is numbered; an m4b is the book.
+    "audiobook": "{auteur}/{titre} ({année})/{piste} - {chapitre}",
 }
 SIDECARS = {".srt", ".nfo", ".jpg", ".png", ".vtt", ".ass", ".sub"}
 SAMPLE = {
@@ -39,6 +42,8 @@ SAMPLE = {
                "édition": "", "titre_épisode": "Hello, Ms. Cobel"},
     "music": {"titre": "One More Time", "année": "2001", "artiste": "Daft Punk",
               "album": "Discovery", "disque": "1", "piste": "01", "extension": ".flac"},
+    "audiobook": {"titre": "Le Petit Prince", "année": "1943", "auteur": "Antoine de Saint-Exupéry",
+                  "chapitre": "Chapitre 1", "piste": "01", "disque": "1", "extension": ".mp3"},
 }  # fmt: skip
 
 

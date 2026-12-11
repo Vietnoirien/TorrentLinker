@@ -41,6 +41,7 @@ VIDEO = {".mkv", ".m4v", ".mp4", ".avi", ".m2ts", ".ts", ".mov", ".webm", ".wmv"
 AUDIO = {".flac", ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".ape", ".wv", ".aac", ".dsf", ".alac"}
 EBOOK = {".epub", ".kepub", ".pdf", ".mobi", ".azw", ".azw3", ".cbz", ".cbr", ".djvu", ".fb2"}
 EBOOK |= {".prc", ".lit", ".cb7"}
+AUDIOBOOK = AUDIO | {".m4b"}  # the files of a book read aloud: one m4b, or chapters
 MODEL_3D = {".stl", ".3mf", ".obj", ".step", ".stp", ".blend", ".lys", ".chitubox", ".ply"}
 MODEL_3D |= {".pwmx", ".pwma", ".pwms", ".ctb", ".goo", ".gcode", ".sl1", ".photon"}  # slices
 GAME = {".iso", ".nsp", ".xci", ".exe", ".bin", ".cue", ".chd", ".pkg"}
@@ -51,6 +52,7 @@ CONTENT = {
     ContentKind.ADULT: VIDEO,
     ContentKind.MUSIC: AUDIO,
     ContentKind.EBOOK: EBOOK,
+    ContentKind.AUDIOBOOK: AUDIOBOOK,
     ContentKind.MODEL_3D: MODEL_3D,
     ContentKind.GAME: GAME,
 }
