@@ -467,3 +467,15 @@ small,
 .link-folder-card ul { margin:10px 0 6px; padding-left:20px; display:grid; gap:8px; }
 .link-folder-card p { margin:6px 0 0; }
 .link-folder-warn { color:var(--warning); }
+
+.seerr-dialog { width: min(760px, 94vw); max-height: 94vh; overflow: auto; }
+.seerr-grid { display: grid; gap: 10px; margin: 10px 0; }
+.seerr-field { display: grid; gap: 4px; font-size: 13px; }
+.seerr-field input, .seerr-field select { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line, #d3dbe1); background: var(--panel, #fff); color: inherit; font: inherit; }
+.seerr-users { width: 100%; border-collapse: collapse; margin: 6px 0; }
+.seerr-users td { padding: 6px 8px; border-top: 1px solid var(--line, #e1e6ea); font-size: 13px; vertical-align: middle; }
+.seerr-users small { display: block; opacity: .7; }
+.seerr-options { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 10px 0; }
+.seerr-check { display: inline-flex; gap: 8px; align-items: center; }
+.seerr-invited, .seerr-request { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line, #e1e6ea); font-size: 13px; }
+.seerr-invited code { display: block; font-size: 11px; opacity: .75; max-width: 440px; overflow: hidden; text-overflow: ellipsis; }

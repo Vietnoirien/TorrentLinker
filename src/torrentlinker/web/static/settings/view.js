@@ -337,7 +337,7 @@ function box(form, title) {
 const connectionTabs = () => [
   ["c411", "c411"],
   ["indexers", say("Indexers", "Indexeurs")],
-  ["arr", "Sonarr / Radarr"],
+  ["arr", "Imports"],
   ["clients", "Clients"],
   ["companion", say("Companion", "Compagnon")],
   ["services", "Services"],
@@ -356,19 +356,21 @@ const connectionTabOf = (value) =>
 const hasSecret = (data, key, saved) => Boolean(data[key]) || (saved && data[key] !== "");
 // The tabs stay on one row that scrolls sideways; the selected tab is brought into view, and the
 // arrow keys, Home and End move between tabs (Enter or Space opens the focused one).
+function tabKeydown(event) {
+  const bar = event.currentTarget;
+  const tabs = [...bar.querySelectorAll('[role="tab"]')];
+  const at = tabs.indexOf(document.activeElement);
+  const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+  if (at < 0 || to === undefined) return;
+  event.preventDefault();
+  tabs[(to + tabs.length) % tabs.length].focus();
+}
 let refocusTab = false;
 function connectionTabBar(form) {
   const data = draft("connections");
   const bar = element("div", undefined, "conn-tabs");
   bar.setAttribute("role", "tablist");
-  bar.onkeydown = (event) => {
-    const tabs = [...bar.querySelectorAll('[role="tab"]')];
-    const at = tabs.indexOf(document.activeElement);
-    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
-    if (at < 0 || to === undefined) return;
-    event.preventDefault();
-    tabs[(to + tabs.length) % tabs.length].focus();
-  };
+  bar.onkeydown = tabKeydown;
   for (const [id, label] of connectionTabs()) {
     const node = element("button", label);
     node.type = "button";

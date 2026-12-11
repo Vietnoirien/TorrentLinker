@@ -23,6 +23,8 @@ from tests.test_arr_import_sonarr import Sonarr, show
 from tests.test_arr_profiles import format_, profile, spec
 from tests.test_follows import KEY as INDEXER_KEY
 from tests.test_follows import DownloadingClient, FakeTmdb, Indexers
+from tests.test_seerr_import import BODY as SEERR_CONNECTION
+from tests.test_seerr_import import Seerr
 from tests.test_send import release
 from torrentlinker import net
 from torrentlinker.arr_import import PROBE_EVERY, STOPPED_AFTER
@@ -51,7 +53,7 @@ class GatedRadarr(Radarr):
 
 
 @pytest.fixture
-def served(tmp_path, monkeypatch):
+def served(tmp_path, monkeypatch, request):
     import uvicorn
 
     from torrentlinker.web.app import create_app
@@ -66,7 +68,11 @@ def served(tmp_path, monkeypatch):
     sonarr.resources["series"] = [show(1, "Severance", "tv", "95396", [(1, True), (2, True)])]
     sonarr.resources["episode"] = [{"id": 11, "seriesId": 1, "seasonNumber": 1, "episodeNumber": 1}]
 
+    seerr = Seerr()
+
     def route(request):
+        if request.url.host == "seerr.test":
+            return seerr.handler(request)
         if request.url.host == "radarr":
             return fake.handler(request)
         if request.url.host == "sonarr":
@@ -87,6 +93,7 @@ def served(tmp_path, monkeypatch):
     app = create_app(
         tmp_path / "config",
         password="test-password-long",
+        members_enabled=getattr(request, "param", False),
         connector=lambda *a: client,
         roots=(root,),
         monitor_verifications=False,
@@ -136,18 +143,19 @@ def shot(page, name):
         page.screenshot(path=str(SHOTS / f"{name}.png"))
 
 
-def open_radarr(page, base):
+def open_import(page, base, source="Radarr"):
     page.goto(base)
     page.locator("#login-password").fill("test-password-long")
     page.locator("#login-form button").click()
     shell_navigate(page, "setup")
     panel = page.frame_locator("#settings-frame")
-    panel.get_by_role("tab", name="Sonarr / Radarr", exact=True).click(timeout=5000)
+    panel.get_by_role("tab", name="Imports", exact=True).click(timeout=5000)
+    panel.get_by_role("tab", name=source, exact=True).click()
     return panel
 
 
 def dry_run(panel):
-    radarr = panel.locator(".settings-card", has_text="Adresse").nth(1)
+    radarr = panel.locator(".settings-card", has_text="Adresse")
     radarr.get_by_role("button", name="Simuler l’importation").click()
     importer = radarr.get_by_role("button", name="Importer", exact=True)
     importer.wait_for(timeout=15000)
@@ -174,7 +182,7 @@ def test_import_waits_for_radarr_to_stop_then_hands_over(served):
         page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        panel = open_radarr(page, base)
+        panel = open_import(page, base)
         radarr, importer = dry_run(panel)
         expect(radarr.get_by_label("Attendre l’arrêt de Radarr")).to_be_checked()
         radarr.locator(".ai-flow").evaluate("e => e.scrollIntoView({block: 'center'})")
@@ -226,7 +234,8 @@ def test_import_waits_for_radarr_to_stop_then_hands_over(served):
         stop_radarr(app, fake)
         shell_navigate(page, "setup")
         panel = page.frame_locator("#settings-frame")
-        panel.get_by_role("tab", name="Sonarr / Radarr", exact=True).click()
+        panel.get_by_role("tab", name="Imports", exact=True).click()
+        panel.get_by_role("tab", name="Radarr", exact=True).click()
         card = panel.locator(".ai-summary")
         expect(card).to_contain_text("Terminé", timeout=15000)
         card.get_by_role("button", name="Voir l’import").click()
@@ -249,7 +258,7 @@ def test_disabling_the_clients_lists_them_and_sends_exactly_the_confirmed_write(
         page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        panel = open_radarr(page, base)
+        panel = open_import(page, base)
         radarr, importer = dry_run(panel)
         radarr.get_by_label("Désactiver les clients de Radarr maintenant").check()
         importer.click()
@@ -318,7 +327,7 @@ def test_profiles_adopted_downloads_and_the_rollback(served):
         page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        panel = open_radarr(page, base)
+        panel = open_import(page, base)
         radarr, importer = dry_run(panel)
 
         # #257: the quality profiles open in the sheet, from the dry run.
@@ -359,7 +368,9 @@ def test_profiles_adopted_downloads_and_the_rollback(served):
         expect(furiosa.get_by_text("50 %", exact=True)).to_be_visible()
         expect(furiosa.get_by_text("Suivi", exact=True)).to_be_visible()
         expect(furiosa.get_by_text("Auto", exact=True)).to_be_visible()
-        expect(adopted.locator(".ai-adopt").nth(1)).to_contain_text("Usenet : hors du périmètre")
+        expect(adopted.locator(".ai-adopt").nth(1)).to_contain_text(
+            "Téléchargement Usenet introuvable"
+        )
         adopted.scroll_into_view_if_needed()
         shot(page, "258-adopted")
 
@@ -412,8 +423,8 @@ def test_the_sonarr_sheet_is_the_radarr_sheet_saying_sonarr(served):
         page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        panel = open_radarr(page, base)
-        sonarr = panel.locator(".settings-card", has_text="Adresse").nth(0)
+        panel = open_import(page, base, "Sonarr")
+        sonarr = panel.locator(".settings-card", has_text="Adresse")
         sonarr.get_by_role("button", name="Simuler l’importation").click()
         importer = sonarr.get_by_role("button", name="Importer", exact=True)
         importer.wait_for(timeout=15000)
@@ -442,4 +453,54 @@ def test_the_sonarr_sheet_is_the_radarr_sheet_saying_sonarr(served):
             "Démarre quand Sonarr s’arrête", timeout=15000
         )
         assert errors == []
+        browser.close()
+
+
+def test_offline_book_and_comic_imports_have_separate_settings(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    _, base, _ = served
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(locale="fr-FR")
+        panel = open_import(page, base, "Readarr")
+        expect(panel.get_by_role("tab", name="Whisparr")).to_have_count(0)
+        expect(panel.get_by_role("tab", name="Seerr / Ombi")).to_be_visible()
+        expect(panel.get_by_role("tab", name="Lidarr")).to_be_visible()
+        panel.get_by_label("Dossiers racines", exact=False).fill("/missing-books")
+        panel.get_by_role("button", name="Importer", exact=True).click()
+        sheet = panel.get_by_role("dialog")
+        expect(sheet.get_by_text("/missing-books", exact=True)).to_be_visible()
+        expect(sheet.get_by_text("Chemin introuvable", exact=True)).to_be_visible()
+        expect(sheet.get_by_role("button", name="Annuler l’import")).to_have_count(0)
+        sheet.get_by_role("button", name="Fermer").click()
+        panel.get_by_role("tab", name="Mylar3 / Kapowarr").click()
+        expect(panel.get_by_role("heading", name="Mylar3", exact=True)).to_be_visible()
+        expect(panel.get_by_role("heading", name="Kapowarr", exact=True)).to_be_visible()
+        browser.close()
+
+
+@pytest.mark.parametrize("served", [True], indirect=True)
+def test_seerr_import_uses_the_users_selected_in_the_preview(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    app, base, _ = served
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(locale="fr-FR")
+        panel = open_import(page, base, "Seerr / Ombi")
+        panel.get_by_role("button", name="Importer depuis Seerr / Ombi").click()
+        dialog = panel.get_by_role("dialog")
+        dialog.get_by_label("Adresse").fill(SEERR_CONNECTION["url"])
+        dialog.get_by_label("Clé API").fill(SEERR_CONNECTION["api_key"])
+        dialog.get_by_role("button", name="Lire").click()
+        expect(dialog.get_by_text("2 demandes / semaine")).to_be_visible()
+        dialog.get_by_role("checkbox", name="Admin").uncheck()
+        dialog.get_by_role("checkbox", name="hugo").uncheck()
+        dialog.get_by_role("checkbox", name="Importer les demandes en attente").uncheck()
+        dialog.get_by_role("button", name="Importer 1 membre", exact=True).click()
+        expect(dialog.get_by_role("heading", name="Membres invités")).to_be_visible()
+        expect(dialog.get_by_text("Léa", exact=True)).to_be_visible()
+        expect(dialog.locator("code")).to_contain_text(base + "join#")
+        assert [m["name"] for m in app.state.accounts.members()] == ["Léa"]
         browser.close()

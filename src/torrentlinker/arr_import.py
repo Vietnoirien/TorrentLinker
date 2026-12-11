@@ -179,6 +179,7 @@ class ArrImport:
             "deletable": journal.get("deletable", []) if journal.get("takeover") else [],
             "adopted": journal.get("adopted", []),
             "profiles": journal.get("profiles", []),
+            "metadata_profiles": journal.get("metadata_profiles", []),
             "rollback": journal.get("rollback"),
         }
 
@@ -422,6 +423,8 @@ class ArrImport:
 
         listed = snapshot["preview"].get("profiles", [])
         journal["profiles"] = listed  # what the sheet lists (#257)
+        if snapshot["status"]["app"] == "lidarr":
+            journal["metadata_profiles"] = snapshot["preview"].get("metadata_profiles", [])
         found = [e for e in listed if e["release_score"]["profile"] is not None]
         if not found or snapshot["status"]["app"] == "whisparr":  # adult titles have no score
             return

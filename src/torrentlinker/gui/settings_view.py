@@ -194,11 +194,24 @@ class SettingsBridge(ViewBridge):
                     if operation == "state":
                         return connections.visible()
                     app = body.get("app")
-                    if app not in {"sonarr", "radarr", "lidarr", "whisparr"}:
+                    if app not in {
+                        "sonarr",
+                        "radarr",
+                        "lidarr",
+                        "whisparr",
+                        "readarr",
+                        "mylar",
+                        "kapowarr",
+                    }:
                         raise ValueError("Unknown source application.")
                     if operation in {"import", "import-status", "download-clients", "rollback"}:
                         importer = view.arr_importer()
                         if operation == "import":
+                            if app in {"readarr", "mylar", "kapowarr"}:
+                                value = body.get("value", {})
+                                return importer.run(
+                                    app, roots=value.get("roots"), config=value.get("config", "")
+                                )
                             confirm = bool(body.get("value", {}).get("confirm_disable_clients"))
                             return importer.run(app, confirm_disable_clients=confirm)
                         if operation == "import-status":

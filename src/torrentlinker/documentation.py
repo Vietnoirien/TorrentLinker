@@ -12,6 +12,7 @@ ONLINE = "https://github.com/Vietnoirien/TorrentLinker/blob/main/docs/"
 GUIDES = (
     ("demarrage", "getting-started", "Installer et configurer", "Setup and connections"),
     ("web-docker", "web-docker", "Interface web et Docker", "Web UI and Docker"),
+    ("imports", "imports", "Importer une bibliothèque", "Import a library"),
     ("clients", "clients", "Plusieurs clients torrent", "Multiple Torrent Clients"),
     ("assistant", "assistant", "Assistant et automatisations", "Assistant and automations"),
     ("agents", "agents", "Agents et accès MCP", "Agents and MCP access"),

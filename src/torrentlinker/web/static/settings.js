@@ -103,6 +103,9 @@ window.addEventListener("message", async (event) => {
       if (!/^account(?:\/[a-zA-Z0-9_-]+){0,3}$/.test(body.path))
         throw Error("Unknown account operation.");
       value = await api(body.path, body.body, body.method);
+    } else if (message.path === "seerr") {
+      if (!["preview", "import"].includes(body.action)) throw Error("Unknown import operation.");
+      value = await api("seerr/" + body.action, body.value);
     } else if (message.path === "arr") {
       if (body.action === "download-preview") {
         const url = URL.createObjectURL(new Blob([JSON.stringify(body.value, null, 2)],
@@ -114,7 +117,7 @@ window.addEventListener("message", async (event) => {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         value = null;
       } else if (body.action === "state") value = await api("arr");
-      else if (!["sonarr", "radarr", "lidarr", "whisparr"].includes(body.app))
+      else if (!["sonarr", "radarr", "lidarr", "whisparr", "readarr", "mylar", "kapowarr"].includes(body.app))
         throw Error("Unknown source operation.");
       else if (body.action === "import-status")
         value = await api(`arr/${body.app}/import`);

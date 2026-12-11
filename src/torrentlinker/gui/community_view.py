@@ -160,6 +160,8 @@ class BundledView(QWidget):
                             "indexers.js",
                             "arr.js",
                             "arr-import.js",
+                            "folder-import.js",
+                            "seerr.js",
                             "arr-import.css",
                             "indexers.css",
                             "secrets.js",
