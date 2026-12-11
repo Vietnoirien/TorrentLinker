@@ -14,10 +14,10 @@ from pydantic import BaseModel, Field, SecretStr
 from torrentlinker import net
 from torrentlinker.web.security import atomic_private
 
-App = Literal["sonarr", "radarr", "lidarr", "readarr", "whisparr"]
+App = Literal["sonarr", "radarr", "lidarr", "readarr", "whisparr", "mylar", "kapowarr"]
 SUPPORTED = {
     "sonarr": (4, 5), "radarr": (5, 6, 7), "lidarr": (1, 2, 3), "readarr": (0, 1),
-    "whisparr": (2, 3),
+    "whisparr": (2, 3), "mylar": (), "kapowarr": (),
 }  # fmt: skip
 API = {"lidarr": "v1", "readarr": "v1"}  # Sonarr and Radarr: /api/v3, Lidarr, Readarr: /api/v1
 RESOURCES = frozenset(
@@ -148,6 +148,15 @@ class ArrSource:
         return found
 
 
+def open_source(app: App, url: str, key: str):
+    """The read-only connector of an app: Mylar3 and Kapowarr have their own (#288)."""
+    if app in ("mylar", "kapowarr"):
+        from torrentlinker.arr_comics import ComicSource
+
+        return ComicSource(url, key, app)
+    return ArrSource(url, key, API.get(app, "v3"))
+
+
 class ArrConnections:
     """Shared by the Settings hosts. Only connection metadata is written outside the vault."""
 
@@ -192,7 +201,7 @@ class ArrConnections:
             if not key:
                 raise ValueError(f"Enter the API key for this {app.title()} instance.")
             revision = self.revisions.get(app, 0)
-        details = ArrSource(url, key, API.get(app, "v3")).status(app)
+        details = open_source(app, url, key).status(app)
         if not save:
             return details
 
@@ -218,10 +227,15 @@ class ArrConnections:
             key = self.setup.secrets.get(self._credential(app, url)) if url else ""
             if not key:
                 raise ValueError(f"Connect {app.title()} before reading its inventory.")
-        return ArrSource(url, key, API.get(app, "v3"))
+        return open_source(app, url, key)
 
     def preview(self, app: App) -> dict:
         from torrentlinker.arr_preview import preview
+
+        if app in ("mylar", "kapowarr"):  # their import reads the comic folders itself (#288)
+            from torrentlinker.arr_comics import preview as comics
+
+            return comics(self.source(app), app)  # type: ignore[arg-type]
 
         return preview(self.setup, self.source(app), app)
 

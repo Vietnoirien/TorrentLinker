@@ -67,6 +67,14 @@ class ArrImport:
         self.readarr = ReadarrImport(
             setup, follows, lambda app: self.make_source(app), clock=lambda: self.clock()
         )  # Readarr's import is a small one of its own (#270)
+        from torrentlinker.arr_comics import ComicsImport
+
+        self.comics = {
+            app: ComicsImport(
+                setup, follows, lambda a: self.make_source(a), app, clock=lambda: self.clock()
+            )
+            for app in ("mylar", "kapowarr")
+        }  # so are Mylar3's and Kapowarr's (#288)
         self.dir = self.connections.path.parent / "arr-import"
         self.taken_path = self.connections.path.parent / "arr-takeover.json"
         self.db, self.lock = follows.db, follows.lock
@@ -135,6 +143,8 @@ class ArrImport:
     def status(self, app: App, run_id: str = "") -> dict[str, Any]:
         if app == "readarr":
             return self.readarr.status()
+        if app in self.comics:
+            return self.comics[app].status()
         if app == "whisparr" and not self.follows.adult.enabled():
             return {}  # nothing adult exists without adult content
         found = self._journals(app)
@@ -183,6 +193,8 @@ class ArrImport:
         """One click. Resumes an unfinished run of this Source, else starts a new one."""
         if app == "readarr":
             return self.readarr.run(roots=roots, config=config)
+        if app in self.comics:
+            return self.comics[app].run(roots=roots, config=config)
         if not self._running.acquire(blocking=False):
             raise ValueError("An import is already running.")
         try:
@@ -1098,6 +1110,10 @@ class ArrImport:
             raise ValueError(
                 "A Readarr import has no run to undo: remove its follows and Library Folders."
             )
+        if app in self.comics:
+            raise ValueError(
+                f"A {app.title()} import has no run to undo: remove its follows and folders."
+            )
         if app == "whisparr":
             self.follows.adult._require()  # its follows are hidden while adult content is off
         if not self._running.acquire(blocking=False):
@@ -1366,6 +1382,8 @@ class ArrImport:
     def watch(self) -> None:
         """Called from a background loop: a Source waiting for its takeover is probed every
         PROBE_EVERY seconds, and taken over once it has not answered STOPPED_AFTER times."""
+        for comics in self.comics.values():
+            comics.watch()
         now = self.clock()
         if now - self._probed.get("range", -RANGE_EVERY) >= RANGE_EVERY:
             self._probed["range"] = now

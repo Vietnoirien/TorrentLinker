@@ -120,7 +120,7 @@ class OwnerComics:
         for key in ("auto", "retry", "upgrade", "keep_library"):
             found[key] = bool(found[key])
         found["issues"] = json.loads(found["issues"] or "[]")
-        found["baseline"] = json.loads(found["baseline"] or "[]")
+        found["baseline"] = json.loads(found["baseline"] or "[]")  # None: not yet known
         found["rules"] = json.loads(found["rules"]) if found.get("rules") else {}
         return found
 
@@ -167,7 +167,7 @@ class OwnerComics:
         return {
             "id": row["id"], "volume": row["volume"], "title": row["title"],
             "publisher": row["publisher"], "year": row["year"], "client_id": row["client"],
-            "issues": len(row["issues"]), "baseline": len(row["baseline"]),
+            "issues": len(row["issues"]), "baseline": len(row["baseline"] or []),
             "state": state, "library": row["library"], "delay": row["delay"],
             "profile": row["profile"], "auto": row["auto"], "retry": row["retry"],
             "upgrade": row["upgrade"], "cutoff": row["cutoff"], "upgrade_to": row["upgrade_to"],
@@ -232,13 +232,15 @@ class OwnerComics:
         settings = self.f.settings()
         baseline = body.get("baseline")
         if not isinstance(baseline, list):  # the issues already out are not "new"
-            baseline = [] if body.get("existing") else issues
+            baseline = [] if body.get("existing") else issues if known else None
         row = {
             "id": uuid.uuid4().hex[:12], "volume": volume, "title": title,
             "publisher": str(known.get("publisher") or body.get("publisher") or "")[:200],
             "year": str(known.get("year") or body.get("year") or "")[:4],
             "issues": json.dumps(issues),
-            "baseline": json.dumps([issue_number(i) for i in baseline]),
+            "baseline": json.dumps(
+                None if baseline is None else [issue_number(i) for i in baseline]
+            ),
             "checked": self.f.clock() if known else 0,
             "client": client, "library": "auto", "delay": 0, "profile": "",
             "auto": int(settings["auto"]), "retry": int(settings["retry"]),
@@ -405,6 +407,8 @@ class OwnerComics:
         """The release each wanted issue is taken from (a verified one), and one name match for
         the Owner to review: the issues of the baseline are not wanted."""
         rejected = self._rejected(row["id"])
+        if row["baseline"] is None:  # the issues already out are not known yet
+            return []
         sent = self._sent(row["id"])
         covered = {u for s in sent for u in self._units(s["target"])}
         taken = {s["hash"] for s in sent}
@@ -462,6 +466,8 @@ class OwnerComics:
             return self._row(row["id"])
         issues = [issue_number(i) for i in known.get("issues") or []]
         fields: dict[str, Any] = {"issues": json.dumps(issues), "checked": now}
+        if row["baseline"] is None:  # ComicVine did not answer at the start: its first list is it
+            fields["baseline"] = json.dumps(issues)
         if row["note"] == "comicvine":
             fields |= {"note": "", "detail": ""}
         self._write(row["id"], fields)
