@@ -192,7 +192,9 @@ def test_the_owner_has_mon_compte_and_promotes_a_viewer_keeping_history(server):
     hugo = added["profiles"][1]["id"]
     library = app.state.agent_service.media
     library.db.execute(
-        "INSERT INTO media_progress VALUES ('default','x',10,100,0,'owner',?)", (hugo,)
+        "INSERT INTO media_progress (client, item, position, duration, watched, account, viewer)"
+        " VALUES ('default','x',10,100,0,'owner',?)",
+        (hugo,),
     )
     library.db.commit()
     promoted = browser.post(

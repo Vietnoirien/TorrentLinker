@@ -192,7 +192,9 @@ def test_the_film_s_progress_and_playlists_follow_the_new_file(tmp_path: Path):
             PRIMARY KEY(client,item,account,viewer));
         CREATE TABLE media_playlists (id TEXT, client TEXT, items TEXT);
         INSERT INTO media_items VALUES ('old', 'c', '/lib/old.mkv');
-        INSERT INTO media_progress VALUES ('c', 'old', 120, 7200, 1, 'owner', '', 5);
+        INSERT INTO media_progress
+          (client, item, position, duration, watched, account, viewer, updated)
+        VALUES ('c', 'old', 120, 7200, 1, 'owner', '', 5);
         INSERT INTO media_playlists VALUES ('p', 'c', '["x", "old", "y"]');
         """
     )

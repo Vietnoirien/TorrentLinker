@@ -51,7 +51,9 @@ class Media:
 
     def watch(self, item: str, account: str, at: float, viewer: str = "") -> None:
         self.db.execute(
-            "INSERT OR REPLACE INTO media_progress VALUES ('default',?,0,0,1,?,?,?)",
+            "INSERT OR REPLACE INTO media_progress"
+            " (client, item, position, duration, watched, account, viewer, updated)"
+            " VALUES ('default',?,0,0,1,?,?,?)",
             (item, account, viewer, at),
         )
 

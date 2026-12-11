@@ -31,7 +31,10 @@ def hold(world, old_name=OLD_NAME, releases=None):
             (item, "default", str(path), str(folder), 4 * 1024**3, 0, 0, json.dumps(body)),
         )
         media.db.execute(
-            "INSERT INTO media_progress VALUES ('default', ?, 600, 9960, 1, 'owner', '')", (item,)
+            "INSERT INTO media_progress"
+            " (client, item, position, duration, watched, account, viewer)"
+            " VALUES ('default', ?, 600, 9960, 1, 'owner', '')",
+            (item,),
         )
     from torrentlinker.media_tracker import film_key
 
