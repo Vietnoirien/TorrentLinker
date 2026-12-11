@@ -74,6 +74,7 @@ function feedFollowsBody(list, toValidate) {
     cell.append(TLFollow.posterNode(f), name); film.append(cell);
     const stateCell = element("td"), releaseCell = element("td"), actions = element("td", undefined, "follow-row-actions");
     stateCell.append(TLFollow.badge(f));
+    if (TLFollow.failLine(f)) { const why = element("div", TLFollow.failLine(f), "follow-failed"); why.title = TLFollow.failLine(f); stateCell.append(why); }
     if (series) {
       stateCell.append(TLFollow.seasonChips(f)); // a chip per season
       const found = f.targets.filter((t) => t.state === "found");

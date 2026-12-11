@@ -110,3 +110,7 @@
 .follow-season-state { font-size: 11px; padding: 1px 7px; }
 .follow-state.off { background: transparent; border-style: dashed; color: var(--muted, #98aab7); font-weight: 500; }
 .follow-proposed { outline: none; }
+
+/* Why a send failed, under the state. */
+.follow-failed { margin-top: 4px; font-size: 12.5px; color: var(--danger, #b3261e); word-break: break-word; }
+.follow-stall { white-space: nowrap; }

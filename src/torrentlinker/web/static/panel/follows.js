@@ -46,7 +46,8 @@
     keep: [say("Each title keeps its library", "Chaque titre garde sa bibliothèque"), say("When a followed title finishes downloading in a shared Download Folder, Auto puts it in the follow’s library.", "Quand un titre suivi finit de télécharger dans un dossier de téléchargement partagé, Auto le range dans la bibliothèque du suivi.")],
     upgrade: [say("Upgrade automatically", "Mise à niveau automatique"), say("When a Catalogue release beats the film’s file and the cutoff is not met yet, Better versions replaces the file by itself. The old release keeps seeding.", "Quand une release du Catalogue bat le fichier du film et que le seuil n’est pas atteint, Meilleures versions remplace le fichier toute seule. L’ancienne release reste en partage.")],
     cutoff: [say("Cutoff", "Seuil"), say("A ReleaseScore score. Once the film’s file reaches it, it is no longer replaced.", "Un score ReleaseScore. Dès que le fichier du film l’atteint, il n’est plus remplacé.")],
-    retry: [say("Try another release", "Essayer une autre release"), say("A download that fails cleanly (client error, failed Verification, stalled too long) is blocked, and the follow picks the next release. An uncertain send still waits for your review.", "Un téléchargement qui échoue nettement (erreur du client, Vérification échouée, bloqué trop longtemps) est bloqué, et le suivi prend la release suivante. Un envoi incertain attend toujours votre validation.")],
+    retry: [say("Try another release", "Essayer une autre release"), say("A download with no progress for the chosen delay counts as failed. A release holding an executable (exe, lnk, scr, bat, cmd, com, pif, msi, vbs, js) beside the media is dangerous: it is removed from the client without its data, blocked for every follow, and the next one is proposed. An uncertain send still waits for your review.", "Un téléchargement sans progression depuis le délai choisi est considéré comme échoué. Une release qui contient un fichier exécutable (exe, lnk, scr, bat, cmd, com, pif, msi, vbs, js) à côté du média est dangereuse : elle est retirée du client sans ses données, bloquée pour tous les suivis, et la suivante est proposée. Un envoi incertain attend toujours votre revue.")],
+    stall: [say("No progress for", "Sans progrès depuis"), say("A download that has not moved for this many hours (1 to 720) counts as failed. A setting common to every follow, saved at once.", "Un téléchargement qui n’avance plus depuis ce nombre d’heures (1 à 720) est considéré comme échoué. Réglage commun à tous les suivis, enregistré tout de suite.")],
   });
   // Proposé (#253-#255): the three switches of a series follow.
   const SERIES_SW = () => ({
@@ -126,7 +127,7 @@
     const own = (label, tip, key) => { const box = el("div", undefined, "follow-field follow-switch"); box.append(switchNode(d[key], label, tip, (v) => { d[key] = v; if (key === "upgrade") cutoffRow.hidden = !v; })); return box; };
     const cutoffRow = el("label", undefined, "follow-field follow-cutoff-row"); cutoffRow.hidden = !d.upgrade;
     { const t = el("span", SW().cutoff[0] + " ReleaseScore"); t.append(" ", info(SW().cutoff[1])); cutoffRow.append(t, cutoffInput(() => d.cutoff, (v) => (d.cutoff = v))); }
-    dialog.append(el("div", undefined, "follow-sheet-rule"), own(SW().keep[0], SW().keep[1], "keep_library"), own(SW().upgrade[0], SW().upgrade[1], "upgrade"), cutoffRow, own(SW().retry[0], SW().retry[1], "retry"));
+    dialog.append(el("div", undefined, "follow-sheet-rule"), own(SW().keep[0], SW().keep[1], "keep_library"), own(SW().upgrade[0], SW().upgrade[1], "upgrade"), cutoffRow, own(SW().retry[0], SW().retry[1], "retry"), stallRow());
     const actions = el("div", undefined, "follow-actions");
     actions.append(
       btn(say("Save", "Enregistrer"), async () => { await api(`follows/${f.id}`, d, "PATCH"); toast(say(`Follow saved: ${f.title}.`, `Suivi enregistré : ${f.title}.`)); dialog.close(); await changed(); }, "primary"),
@@ -193,7 +194,7 @@
     const own2 = (label, tip, key) => { const b = el("div", undefined, "follow-field follow-switch"); b.append(switchNode(d[key], label, tip, (v) => { d[key] = v; if (key === "upgrade") cutoffRow.hidden = !v; })); return b; };
     const cutoffRow = el("label", undefined, "follow-field follow-cutoff-row"); cutoffRow.hidden = !d.upgrade;
     { const t = el("span", SW().cutoff[0] + " ReleaseScore"); t.append(" ", info(SW().cutoff[1])); cutoffRow.append(t, cutoffInput(() => d.cutoff, (v) => (d.cutoff = v))); }
-    dialog.append(own2(SW().keep[0], SW().keep[1], "keep_library"), own2(SW().upgrade[0], SW().upgrade[1], "upgrade"), cutoffRow, own2(SW().retry[0], SW().retry[1], "retry"));
+    dialog.append(own2(SW().keep[0], SW().keep[1], "keep_library"), own2(SW().upgrade[0], SW().upgrade[1], "upgrade"), cutoffRow, own2(SW().retry[0], SW().retry[1], "retry"), stallRow());
     const actions = el("div", undefined, "follow-actions");
     actions.append(
       btn(say("Save", "Enregistrer"), async () => { await api(`follows/series/${f.id}`, d, "PATCH"); toast(say(`Follow saved: ${f.title}.`, `Suivi enregistré : ${f.title}.`)); dialog.close(); await changed(); }, "primary"),
@@ -304,7 +305,8 @@
       up.append(sw("upgrade", "upgrade"), cut);
       const eps = switchNode(o.episodes, SERIES_SW().episodes[0], SERIES_SW().episodes[1], (v) => setSettings({ episodes: v })); // Proposé: the default of new series follows
       eps.classList.add("follow-proposed");
-      row.append(el("span", say("For new follows", "Pour les nouveaux suivis"), "follow-limits-title"), sw("keep", "keep_library"), up, sw("retry", "retry"), eps);
+      const retryGroup = el("span", undefined, "follow-upgrade-group"); retryGroup.append(sw("retry", "retry"), stallField(() => o.stall_hours ?? 72, (v) => setSettings({ stall_hours: v })));
+      row.append(el("span", say("For new follows", "Pour les nouveaux suivis"), "follow-limits-title"), sw("keep", "keep_library"), up, retryGroup, eps);
       bar.append(row);
     }
     return bar;
@@ -320,16 +322,36 @@
     line.append(score(r), name, el("span", `${size(r.size)} · ${say(`${r.seeders} seeders`, `${r.seeders} sources`)} · ${where}`, "follow-release-facts"));
     return line;
   };
+  // The backend's English failure reasons, said in French.
+  const failReason = (detail) => {
+    const text = String(detail || "");
+    let m;
+    if ((m = /^Dangerous file: (.*)$/s.exec(text))) return say(`Dangerous file: ${m[1]}`, `Fichier dangereux : ${m[1]}`);
+    if ((m = /^No progress for (\d+) hours?\.?$/.exec(text))) return say(`No progress for ${m[1]} h.`, `Sans progrès depuis ${m[1]} h.`);
+    return text;
+  };
+  const stallRow = () => { const row = el("div", undefined, "follow-field follow-cutoff-row"); row.append(stallField(() => cache.settings.stall_hours ?? 72, (v) => api("follows/settings", { stall_hours: v }, "PUT").then(() => { cache.settings.stall_hours = v; }))); return row; };
+  // « Sans progrès depuis [N] h », beside Essayer une autre release.
+  const stallField = (get, on) => {
+    const box = el("label", undefined, "follow-cutoff-label follow-stall");
+    const i = el("input"); i.type = "number"; i.min = 1; i.max = 720; i.value = get(); i.className = "follow-cutoff"; i.setAttribute("aria-label", SW().stall[0] + " (h)");
+    i.onchange = () => guard(async () => { await on(Math.min(720, Math.max(1, Math.round(Number(i.value) || 72)))); }, i);
+    box.append(el("span", SW().stall[0]), i, el("span", say("h", "h")), info(SW().stall[1]));
+    return box;
+  };
+  // A failed send says why under its state, in French, whatever the release line shows.
+  const failLine = (f) => (f.note === "failed" ? say(`Failed: ${failReason(f.detail)}`, `Échec : ${failReason(f.detail)}`) : "");
   const stateNote = (f) => {
     const date = f.release_date && f.release_date > new Date().toISOString().slice(0, 10) ? say(`Out on ${dateText(f.release_date)}. `, `Sortie le ${dateText(f.release_date)}. `) : "";
     if (f.state === "library") return say("In the library", "Dans la bibliothèque");
+    if (f.state === "sent" && f.note === "failed") return say(`Failed: ${failReason(f.detail)}`, `Échec : ${failReason(f.detail)}`);
     if (f.state === "sent") {
       const s = f.sent;
       if (["refused", "failed", "uncertain"].includes(s.queue_status)) return say(`The send did not go through (${s.queue_status}). Check the download queue.`, `L’envoi n’a pas abouti (${s.queue_status}). Vérifiez la file de téléchargement.`);
       return say(`Sent ${ago(s.at)}${s.auto ? " automatically" : ""}.`, `Envoyé ${ago(s.at)}${s.auto ? " automatiquement" : ""}.`);
     }
     if (f.state === "found") {
-      if (f.note === "blocked") return say(`Waiting: ${f.detail}`, `En attente : ${f.detail}`);
+      if (f.note === "blocked") return say(`Waiting: ${failReason(f.detail)}`, `En attente : ${failReason(f.detail)}`);
       return f.note === "unverified" ? say("Only its title and year match: confirm it is the right film.", "Seuls son titre et son année correspondent : vérifiez que c’est le bon film.") : say("A release waits for your approval.", "Une release attend votre validation.");
     }
     if (f.note === "unreleased") return date + say("Not out yet.", "Pas encore sorti.");
@@ -356,7 +378,7 @@
   };
   const seriesNote = (f) => {
     const waiting = f.targets.filter((t) => t.state === "waiting");
-    if (f.note === "blocked") return say(`Waiting: ${f.detail}`, `En attente : ${f.detail}`);
+    if (f.note === "blocked") return say(`Waiting: ${failReason(f.detail)}`, `En attente : ${failReason(f.detail)}`);
     if (waiting.length) return say("A release was seen; the choice is made after the delay.", "Une release a été vue ; le choix se fait après le délai.");
     if (f.season_states.length && seriesState(f) === "library") return say("Every followed season is in the library.", "Toutes les saisons suivies sont dans la médiathèque.");
     const last = f.sent[f.sent.length - 1];
@@ -380,5 +402,5 @@
     ];
   }
 
-  window.TLFollow = { seriesList, seriesByTmdb, isSeries, seriesState, seasonChips, targetLine, seriesNote, seriesReview, seriesActions, SERIES_SW, SW, cutoffInput, load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, globalBar, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
+  window.TLFollow = { failLine, seriesList, seriesByTmdb, isSeries, seriesState, seasonChips, targetLine, seriesNote, seriesReview, seriesActions, SERIES_SW, SW, cutoffInput, load, list, byTmdb, el, info, btn, badge, score, size, ago, toast, sheet, actions, globalBar, switchNode, foundLine, stateNote, review, menuItems, posterNode, libraryName, followable, changed, cache: () => cache };
 })();
