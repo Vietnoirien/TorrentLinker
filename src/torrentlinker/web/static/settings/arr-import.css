@@ -17,6 +17,7 @@
 .ai-sheet-head { padding: 16px 22px; border-bottom: 1px solid var(--line); }
 .ai-sheet-head button { margin-left: auto; }
 .ai-summary { display: flex; align-items: center; justify-content: space-between; }
+.ai-summary[hidden] { display: none; }
 .ai-summary p { margin: 2px 0 0; }
 .ai-sheet { padding: 0; width: calc(100vw - 32px); max-width: none; max-height: calc(100vh - 32px); overflow: auto; color: var(--text); background: var(--bg); }
 .ai-sheet::backdrop { background: #0006; }
