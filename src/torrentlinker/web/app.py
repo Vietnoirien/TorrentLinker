@@ -48,6 +48,7 @@ from torrentlinker.media_server_watch import MediaServers, MediaServersWatch, Se
 from torrentlinker.member_requests import Requests
 from torrentlinker.torrent_management import peer_count_order, tracker_group
 from torrentlinker.updates import check_for_update, installed_version
+from torrentlinker.usenet_clients import UsenetClientEntry, UsenetClients
 from torrentlinker.web.compression import TextGZip
 from torrentlinker.web.confirmations import Confirmations
 from torrentlinker.web.documentation import render
@@ -1602,6 +1603,44 @@ def create_app(
         with jobs.lock:
             idle()
             service.remove_indexer(identifier)
+            return {"ok": True}
+
+    # SABnzbd and NZBGet (#289). No declaration: the Owner's alone. Not Torrent Clients.
+    usenet = UsenetClients(service)
+
+    @app.get("/api/usenet-clients")
+    def list_usenet_clients() -> dict:
+        return {"clients": usenet.rows()}
+
+    @app.post("/api/usenet-clients/probe")
+    def probe_usenet_client(body: UsenetClientEntry) -> dict:
+        return usenet.probe(body)
+
+    @app.post("/api/usenet-clients")
+    def add_usenet_client(body: UsenetClientEntry) -> dict:
+        with jobs.lock:
+            idle()
+            return usenet.add(body)
+
+    @app.post("/api/usenet-clients/{identifier}")
+    def update_usenet_client(identifier: str, body: UsenetClientEntry) -> dict:
+        with jobs.lock:
+            idle()
+            return usenet.update(identifier, body)
+
+    @app.post("/api/usenet-clients/{identifier}/probe")
+    def probe_saved_usenet_client(identifier: str, body: UsenetClientEntry) -> dict:
+        return usenet.probe(body, identifier)
+
+    @app.post("/api/usenet-clients/{identifier}/test")
+    def test_usenet_client(identifier: str) -> dict:
+        return usenet.test(identifier)
+
+    @app.post("/api/usenet-clients/{identifier}/remove")
+    def remove_usenet_client(identifier: str) -> dict:
+        with jobs.lock:
+            idle()
+            usenet.remove(identifier)
             return {"ok": True}
 
     # Cross-seed activity, review and rules, for the Reseed board's tab (ADR-0024). The

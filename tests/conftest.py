@@ -126,9 +126,18 @@ def never_reach_the_users_own_clients(monkeypatch):  # type: ignore[no-untyped-d
     from torrentlinker.qbit import QbitApi
     from torrentlinker.rtorrent import RtorrentApi
     from torrentlinker.transmission import TransmissionApi
+    from torrentlinker.usenet import NzbgetApi, SabnzbdApi
     from torrentlinker.utorrent import UtorrentApi
 
-    for cls in (QbitApi, DelugeApi, TransmissionApi, UtorrentApi, RtorrentApi):
+    for cls in (
+        QbitApi,
+        DelugeApi,
+        TransmissionApi,
+        UtorrentApi,
+        RtorrentApi,
+        SabnzbdApi,
+        NzbgetApi,
+    ):
         original = cls.__init__
 
         def guarded(self, host, *args, __original=original, **kwargs):  # type: ignore[no-untyped-def]

@@ -27,6 +27,7 @@ from torrentlinker.matching import (
 )
 from torrentlinker.plan import PlanGoal, PlanOptions
 from torrentlinker.trackers import TRACKERS, valid_order
+from torrentlinker.usenet import UsenetClientSettings
 from torrentlinker.zen import ZenClass, ZenProfile
 
 UI_SCALES = (0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0)
@@ -231,6 +232,8 @@ class Settings:
     rtorrent: RtorrentSettings = field(default_factory=RtorrentSettings)
     indexers: list[IndexerSettings] = field(default_factory=lambda: [IndexerSettings()])
     indexer_hub: IndexerHubSettings = field(default_factory=IndexerHubSettings)
+    # SABnzbd and NZBGet (#289): never Torrent Clients, so no seeding path reads this list.
+    usenet_clients: list[UsenetClientSettings] = field(default_factory=list)
     cross_seed: CrossSeedSettings = field(default_factory=CrossSeedSettings)
     proxy: ProxySettings = field(default_factory=ProxySettings)
     announce_hosts: list[str] = field(default_factory=list)
@@ -392,6 +395,7 @@ class Settings:
             "rtorrent": asdict(self.rtorrent),
             "indexers": [asdict(i) for i in self.indexers],
             "indexer_hub": asdict(self.indexer_hub),
+            "usenet_clients": [asdict(c) for c in self.usenet_clients],
             "cross_seed": asdict(self.cross_seed),
             "proxy": asdict(self.proxy),
             "announce_hosts": self.announce_hosts,
@@ -445,6 +449,7 @@ class Settings:
             rtorrent=RtorrentSettings(**data.get("rtorrent", {})),
             indexers=indexers_from(data),
             indexer_hub=IndexerHubSettings(**data.get("indexer_hub", {})),
+            usenet_clients=[UsenetClientSettings(**c) for c in data.get("usenet_clients", [])],
             cross_seed=CrossSeedSettings(**cross_seed),
             proxy=ProxySettings(**data.get("proxy", {})),
             announce_hosts=list(data.get("announce_hosts", [])),
