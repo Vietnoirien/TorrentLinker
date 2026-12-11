@@ -46,6 +46,10 @@ class FeedControl:
         from torrentlinker.follows import Follows
 
         self.follows = Follows(self)
+        from torrentlinker.irc_announce import IrcAnnounces
+
+        self.irc = IrcAnnounces(self)  # the IRC announce channels of the Indexers that opt in
+        self.work = threading.RLock()  # one pass over the feeds and follows at a time
         self.watchers: list[Callable[[], None]] = []  # slow background checks, run each loop
 
     def start(self):
@@ -55,6 +59,7 @@ class FeedControl:
 
     def close(self):
         self.stop.set()
+        self.irc.close()
         if self.thread:
             self.thread.join(timeout=2)
 
@@ -63,12 +68,18 @@ class FeedControl:
             if self.service.suspended or not self.service.setup.configured:
                 continue
             try:
-                self.tick()
+                self.irc.sync()
+            except Exception:
+                pass
+            try:
+                with self.work:
+                    self.tick()
             except Exception:
                 # Per-feed errors are persisted. Never log source URLs or keys.
                 pass
             try:
-                self.follows.tick(self.stop)
+                with self.work:
+                    self.follows.tick(self.stop)
             except Exception:
                 pass
             for watcher in self.watchers:
@@ -332,23 +343,53 @@ class FeedControl:
     def tick(self):
         self.feeds.poll()
         for value in self.feeds.subscriptions():
-            feed = self.feeds.get(value["id"])
-            if feed.paused or feed.mode == "review_only":
-                continue
-            for row in [
-                r
-                for r in self.feeds.inbox(feed_id=feed.id)
-                if not r["metadata"].get("metadata_checked_at")
-            ][:10]:
-                if not row["metadata"].get("metadata_checked_at"):
-                    try:
-                        self.feeds.enrich(row["infohash"])
-                    except Exception:
-                        pass
-            # App-queue rules use cached inventory only. They never contact any client.
-            self.process(feed.id, refresh_clients=feed.mode == "automatic_download")
-            if feed.mode == "automatic_download":
-                self.dispatch(feed)
+            self.run_feed(self.feeds.get(value["id"]))
+
+    def run_feed(self, feed: Subscription) -> None:
+        """What each poll does with a feed once it is read: enrich new rows, apply its rules,
+        and dispatch when it downloads by itself."""
+        if feed.paused or feed.mode == "review_only":
+            return
+        for row in [
+            r
+            for r in self.feeds.inbox(feed_id=feed.id)
+            if not r["metadata"].get("metadata_checked_at")
+        ][:10]:
+            if not row["metadata"].get("metadata_checked_at"):
+                try:
+                    self.feeds.enrich(row["infohash"])
+                except Exception:
+                    pass
+        # App-queue rules use cached inventory only. They never contact any client.
+        self.process(feed.id, refresh_clients=feed.mode == "automatic_download")
+        if feed.mode == "automatic_download":
+            self.dispatch(feed)
+
+    def announced(self, indexer: str, announce) -> int:
+        """A tracker announced a release on IRC (#291): the RSS rules of that Indexer that its
+        name can concern read the Indexer now, and so do the follows of that title. The same
+        verification, review and limits apply as at the next poll; only the wait is gone.
+        Returns how many rules and follows were looked at."""
+        from torrentlinker.media_tracker import plain
+
+        words = set(plain(announce.title).split())
+        looked = 0
+        with self.work:
+            for value in self.feeds.subscriptions():
+                feed = self.feeds.get(value["id"])
+                if feed.paused or feed.tracker != indexer:
+                    continue
+                wanted = set(plain(feed.query).split())
+                if wanted and not wanted <= words:
+                    continue
+                try:
+                    self.feeds.refresh(feed.id)
+                    self.run_feed(feed)
+                    looked += 1
+                except Exception:
+                    continue
+            looked += self.follows.announced(indexer, announce.title)
+        return looked
 
     def dispatch(self, feed: Subscription) -> list[dict]:
         from torrentlinker.agent.service import AgentRequest

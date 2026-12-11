@@ -877,10 +877,11 @@ class Follows:
         return False
 
     def _live(
-        self, row: dict[str, Any], background: bool
+        self, row: dict[str, Any], background: bool, only: str = ""
     ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-        """Search every Indexer once, each through its own pacer. One that cannot answer is
-        reported and never hides the others' rows."""
+        """Search every Indexer once (only the one named, when an IRC announce sent us), each
+        through its own pacer. One that cannot answer is reported and never hides the others'
+        rows."""
         import httpx
 
         from torrentlinker.indexer import KeyRefused, RateLimited, SearchMode, SearchQuery
@@ -895,6 +896,8 @@ class Follows:
         text = f"{row['title']} {row['year']}".strip()
         for choice in setup.indexer_choices():
             identifier = choice["id"]
+            if only and identifier != only:
+                continue
             try:
                 source = setup.indexer() if identifier == "c411" else setup.indexer_for(identifier)
                 modes = source.supported_modes() or {}
@@ -1023,6 +1026,7 @@ class Follows:
         live: bool = False,
         force: bool = False,
         background: bool = False,
+        only: str = "",
     ) -> None:
         """Read what the Catalogue and RSS know, optionally search the Indexers, then decide:
         choose the best release once the delay has passed, and send it when the follow does."""
@@ -1037,7 +1041,7 @@ class Follows:
             fields: dict[str, Any] = {}
             errors: dict[str, str] = {}
             if live and (force or self._released(row, now)):
-                found, errors = self._live(row, background)
+                found, errors = self._live(row, background, only)
                 for c in found:
                     self._merge(known, c, now)
                 fields.update(last_search=now, next_search=now + SEARCH_EVERY)
@@ -1313,6 +1317,33 @@ class Follows:
         self.adult.tick()
         self.comics.tick()
         return searched
+
+    # -- IRC announces (#291) ---------------------------------------------------------------
+
+    def announced(self, indexer: str, name: str) -> int:
+        """A tracker announced `name` on IRC: the film follows it can be (its title, then its
+        year) search that Indexer now, and the series follows it can be read it again. What is
+        found goes through the same verification, review and limits as at the next tick."""
+        from torrentlinker.tracker_series import parse_series_release
+
+        looked = 0
+        for row in self._rows():
+            if row["held_by"] or self._held(row) or row["sent"] or not self._titled(name, row):
+                continue
+            self.refresh(row["id"], live=True, background=True, only=indexer)
+            looked += 1
+        self._rss = (0.0, [])  # the releases RSS knows were just read again: read them anew
+        title = _plain(parse_series_release(name).title)
+        if title:
+            for row in self.series._rows():
+                if row["held_by"] or title not in {
+                    _plain(row["title"]), _plain(row["original_title"])
+                }:  # fmt: skip
+                    continue
+                self.series._nzb.pop(row["tmdb"], None)
+                self.series.refresh(row["id"])
+                looked += 1
+        return looked
 
     # -- Upgrade automatically (#250) -------------------------------------------------------
 

@@ -8,6 +8,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from torrentlinker.domain import (
@@ -111,6 +112,7 @@ class IndexerSettings:
     source_id: str = ""  # its id in that service
     missing: bool = False  # the service no longer lists it (flagged by a re-sync, kept)
     protocol: str = "torrent"  # "usenet" for a Newznab Indexer (#290): its releases are NZBs
+    irc: dict[str, Any] = field(default_factory=dict)  # its IRC announce channel (#291), opt-in
 
     @property
     def searchable_ids(self) -> list[str]:

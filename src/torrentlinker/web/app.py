@@ -42,6 +42,7 @@ from torrentlinker.crossseed import STATES as CROSS_SEED_STATES
 from torrentlinker.crossseed import CrossSeed, CrossSeedRunner
 from torrentlinker.diagnostics import build_report, report_json
 from torrentlinker.domain import Torrent
+from torrentlinker.irc_announce import IrcEntry
 from torrentlinker.login_guard import LoginRefused
 from torrentlinker.media_server_watch import Kind as ServerKind
 from torrentlinker.media_server_watch import MediaServers, MediaServersWatch, ServerConnection
@@ -1604,6 +1605,19 @@ def create_app(
             idle()
             service.remove_indexer(identifier)
             return {"ok": True}
+
+    # IRC announce channels (#291). No declaration: the Owner's alone.
+    @app.get("/api/irc")
+    def irc_announces() -> dict:
+        return {"indexers": agent_service.feed_control.irc.views()}
+
+    @app.get("/api/indexers/{identifier}/irc")
+    def indexer_irc(identifier: str) -> dict:
+        return agent_service.feed_control.irc.view(identifier)
+
+    @app.post("/api/indexers/{identifier}/irc")
+    def save_indexer_irc(identifier: str, body: IrcEntry) -> dict:
+        return agent_service.feed_control.irc.save(identifier, body.model_dump(exclude_none=True))
 
     # SABnzbd and NZBGet (#289). No declaration: the Owner's alone. Not Torrent Clients.
     usenet = UsenetClients(service)
