@@ -14,6 +14,8 @@ After takeover, **Roll back the import** shows which records and settings Torren
 
 ## Readarr, Mylar3 and Kapowarr
 
+![Readarr connection and offline import fields](../images/en/import-readarr.png)
+
 Choose **Readarr** for books or **Mylar3 / Kapowarr** for comics. A connected application supplies its inventory and root folders. If it is offline, enter the library folders, one per line, or provide the configuration folder or file. The path must be accessible to TorrentLinker. Readarr reads its database, Mylar3 reads `config.ini` and Kapowarr reads `kapowarr.db`.
 
 Select **Import**. The result lists registered folders, folders already known, paths that could not be matched and the number of books or comics found. For a live source it also shows the follows created and the reasons some entries were skipped. These folder imports finish without a rollback step.

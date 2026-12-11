@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from uuid import UUID, uuid4
 
 import httpx
@@ -129,13 +128,7 @@ class JellyfinMembers:
             account = row["account"]
             if account:
                 # A Seerr invite is consumed on first authenticated sign-in.
-                self.db.execute(
-                    "UPDATE accounts SET login=id WHERE id=? AND login IS NULL", (account,)
-                )
-                self.db.execute(
-                    "DELETE FROM links WHERE account=? AND kind='invite' AND used IS NULL",
-                    (account,),
-                )
+                self.accounts.finish_external_invitation(account)
             return account
 
     def state(self) -> dict:
@@ -183,11 +176,7 @@ class JellyfinMembers:
                 )
                 return
             account = uuid4().hex
-            self.db.execute(
-                "INSERT INTO accounts(id,name,login,created) VALUES (?,?,?,?)",
-                (account, row["name"], account, time.time()),
-            )
-            self.db.execute("INSERT INTO caps(account) VALUES (?)", (account,))
+            self.accounts.insert_member(account, row["name"], account)
             self.db.execute(
                 "UPDATE jellyfin_members SET account=? WHERE server=? AND user=?",
                 (account, server, user),
@@ -221,14 +210,17 @@ class JellyfinMembers:
                     (server, user, choices[user], account),
                 )
 
-    def import_link(self, account: str, server: str, user: str, name: str) -> None:
-        if account == OWNER or not identifier(server) or not identifier(user):
-            return
-        with self.lock, self.db:
-            if self.db.execute("SELECT 1 FROM accounts WHERE id=?", (account,)).fetchone():
-                self.db.execute(
-                    "INSERT OR IGNORE INTO jellyfin_members(server,user,name,account) "
-                    "VALUES (?,?,?,?) ON CONFLICT(server,user) DO UPDATE SET "
-                    "account=excluded.account WHERE account IS NULL AND rejected=0",
-                    (identifier(server), identifier(user), name[:100], account),
-                )
+    def import_link(self, account: str, server: str, user: str, name: str) -> bool:
+        """Attach a Source identity in the transaction recording the Import decision."""
+        server, user = identifier(server), identifier(user)
+        if account == OWNER or not server or not user:
+            return False
+        linked = self.db.execute(
+            "INSERT INTO jellyfin_members(server,user,name,account) SELECT ?,?,?,? "
+            "WHERE EXISTS(SELECT 1 FROM accounts WHERE id=?) AND NOT EXISTS("
+            " SELECT 1 FROM jellyfin_members WHERE server=? AND account=? AND user<>?) "
+            "ON CONFLICT(server,user) DO UPDATE SET account=excluded.account "
+            "WHERE rejected=0 AND (account IS NULL OR account=excluded.account)",
+            (server, user, name[:100], account, account, server, account, user),
+        )
+        return linked.rowcount > 0

@@ -11,9 +11,20 @@ function followKindsPanel() {
   };
   const SOURCE = { lidarr: "Lidarr", readarr: "Readarr", whisparr: "Whisparr", mylar: "Mylar3", kapowarr: "Kapowarr" };
   const cache = {};
-  const load = async () => {
-    await Promise.all(KEYS.map(async (k) => { try { cache[k] = await api(`follows/${k}`); } catch { cache[k] = { follows: [], options: null }; } }));
-  };
+  const failures = new Map();
+  async function load() {
+    await Promise.all(KEYS.map(async kind => {
+      try {
+        cache[kind] = await api("follows/" + kind);
+      } catch (error) {
+        failures.set(kind, error.message);
+      }
+    }));
+  }
+  function loadErrors(kind) {
+    return [...failures].filter(([key]) => kind === "all" || kind === key)
+      .map(([key, detail]) => META[key].tab + " · " + detail);
+  }
   const adultOn = () => !!cache.adult?.enabled;
   const all = () => KEYS.flatMap(k => (cache[k]?.follows || []).map(f => ({ ...f, _k: k })));
   const isKind = (f) => !!f._k;
@@ -70,6 +81,7 @@ function followKindsPanel() {
     if (f.note === "comicvine") { out.append(say("ComicVine did not respond. The known issues are kept until the next attempt in 15 minutes. ", "ComicVine n’a pas répondu ; la liste des numéros connue est gardée, nouvel essai dans un quart d’heure. "), info(say("ComicVine allows about 200 requests an hour. The issue list refreshes every six hours.", "ComicVine limite à environ 200 requêtes par heure ; la liste d’une série est relue toutes les 6 heures."))); return out; }
     if (f.held_until_takeover) { out.textContent = say(`Managed by ${SOURCE[f.held_source]} until it stops.`, `Suivi par ${SOURCE[f.held_source]} jusqu’à son arrêt.`); return out; }
     if (f.state === "library") { out.textContent = say("In the library", "Dans la bibliothèque"); return out; }
+    if (f.note === "failed") return out; // The failure reason is displayed beside the state.
     if (f.state === "sent" && f.sent.length) { const s = f.sent[f.sent.length - 1]; out.textContent = say(`Sent ${ago(s.at)}: ${s.name}`, `Envoyé ${ago(s.at)} : ${s.name}`); return out; }
     if (f.targets.length) { out.textContent = say("A release was found. The choice waits until the delay expires.", "Une release a été vue ; le choix se fait après le délai."); return out; }
     out.textContent = say("No releases on the Indexers.", "Aucune release sur les Indexers."); return out;
@@ -91,6 +103,7 @@ function followKindsPanel() {
     name.append(title, el("div", subOf(f), "muted"));
     cell.append(glyph(f), name); film.append(cell);
     stateCell.append(badge(f));
+    if (f.note === "failed") stateCell.append(el("div", F.failLine(f), "follow-failed"));
     const found = f.targets.filter((t) => t.state === "found");
     if (found.length > 1) for (const t of found) { const row = el("div", undefined, "follow-target-row"); row.append(line(f, t), review(f, t)); releaseCell.append(row); }
     else for (const t of found) { releaseCell.append(line(f, t)); actions.append(review(f, t)); }
@@ -112,7 +125,8 @@ function followKindsPanel() {
     for (const [id, label] of KIND_TABS()) {
       const n = id === "all" ? list.length : list.filter((f) => kindOfRow(f) === id).length;
       const b = el("button", label, "follow-kindtab"); b.type = "button"; b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(current === id)); b.dataset.kind = id;
-      b.append(el("span", String(n), "follow-kindcount")); b.onclick = () => pick(id); bar.append(b);
+      if (!failures.has(id)) b.append(el("span", String(n), "follow-kindcount"));
+       b.onclick = () => pick(id); bar.append(b);
     }
     return bar;
   }
@@ -341,13 +355,5 @@ function followKindsPanel() {
     return dialog;
   }
 
-  return { refresh: load, stateOf, all, isKind, kindOfRow, kindBar, newButton, fillRow, menuItems, adultOn, create, sheet, nameOf };
+  return { refresh: load, loadErrors, stateOf, all, isKind, kindOfRow, kindBar, newButton, fillRow, menuItems, adultOn, create, sheet, nameOf };
 }
-
-window.TLKinds = {
-  async load() {
-    const panel = followKindsPanel();
-    await panel.refresh();
-    Object.assign(this, panel);
-  }
-};

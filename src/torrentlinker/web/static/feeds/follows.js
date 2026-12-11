@@ -2,6 +2,7 @@
 /* The Suivis tab of the RSS page, beside Abonnements (#245): one row per followed film, its state, its
    last search, the release found, and Valider / Ignorer / ⋯. The header holds the automatic-download
    default and the daily limits (#246). */
+let TLKinds;
 const feedFollow = { tab: "subs", filter: "all", kind: "all" }; // Proposé: kind = the kind filter (all, films, series, music, books, comics, adult)
 // Proposé (#253-#255): a series follow is listed beside the films; its state is the one of the whole.
 const feedFollowState = (f) => (TLKinds.isKind(f) ? TLKinds.stateOf(f) : TLFollow.isSeries(f) ? TLFollow.seriesState(f) : f.state);
@@ -15,10 +16,14 @@ const feedFollowFilters = () => [
 // Called by loadFeeds once the side head is drawn; true when the Suivis tab took the page over.
 async function feedFollowsHook(sequence) {
   const head = $("feeds-side-head");
-  let list = [];
-  try { await Promise.all([TLFollow.load(), TLKinds.load()]); list = [...TLFollow.list(), ...TLFollow.seriesList(), ...TLKinds.all()]; } // Proposé: the four other kinds
-  catch { /* the tab still draws, empty */ }
+  const kinds = followKindsPanel();
+  const [coreError] = await Promise.all([
+    TLFollow.load().then(() => null, error => error.message),
+    kinds.refresh(),
+  ]);
   if (sequence !== loadSequence) return true;
+  TLKinds = kinds;
+  const list = coreError ? kinds.all() : [...TLFollow.list(), ...TLFollow.seriesList(), ...kinds.all()];
   const toValidate = list.filter((f) => feedFollowState(f) === "found").length;
   const tabs = element("div", undefined, "follow-tabs");
   tabs.setAttribute("role", "tablist");
@@ -44,10 +49,10 @@ async function feedFollowsHook(sequence) {
     b.onclick = () => { feedFollow.filter = id; loadFeeds(); };
     return b;
   }));
-  feedFollowsBody(list.filter(kindTest), toValidate, list);
+  feedFollowsBody(list.filter(kindTest), toValidate, list, coreError);
   return true;
 }
-function feedFollowsBody(list, toValidate, every = list) {
+function feedFollowsBody(list, toValidate, every, coreError) {
   let body = $("follows-body");
   if (!body) { body = element("div", undefined, "follows-body"); body.id = "follows-body"; document.querySelector(".feed-main").append(body); }
   const [, label, test] = feedFollowFilters().find(([id]) => id === feedFollow.filter), rows = list.filter(test);
@@ -62,12 +67,21 @@ function feedFollowsBody(list, toValidate, every = list) {
     "Un suivi est la volonté de l’Owner d’avoir un film ou une série : il cherche sur tous les Indexers (Catalogue c411, RSS, recherches espacées) et attend votre validation, ou envoie seul la meilleure release vérifiée si Télécharger automatiquement est actif. On suit un film ou une série depuis Médias."), feedText("More info", "Plus d’infos"));
   const header = element("div", undefined, "feed-header");
   header.append(titles, info.firstChild, TLKinds.newButton(feedFollow.kind)); // Proposé: Suivre… and the kind filter
-  body.replaceChildren(header, TLKinds.kindBar(every, feedFollow.kind, (id) => { feedFollow.kind = id; loadFeeds(); }), TLFollow.globalBar());
+  body.replaceChildren(header, TLKinds.kindBar(every, feedFollow.kind, id => { feedFollow.kind = id; loadFeeds(); }));
+  if (!coreError) body.append(TLFollow.globalBar());
+  const errors = TLKinds.loadErrors(feedFollow.kind);
+  if (coreError && ["all", "films", "series"].includes(feedFollow.kind))
+    errors.unshift(feedText("Films and series", "Films et séries") + " · " + coreError);
+  for (const detail of errors) {
+    const notice = element("p", feedText("Could not load follows", "Impossible de charger les suivis") + " · " + detail);
+    notice.setAttribute("role", "alert");
+    body.append(notice);
+  }
   const wrap = element("div", undefined, "table-wrap"), table = element("table"), thead = element("thead"), hr = element("tr");
   for (const h of [feedText("Title", "Titre"), feedText("State", "État"), feedText("Release found", "Release trouvée"), ""]) hr.append(element("th", h));
   thead.append(hr); table.append(thead);
   const tbody = element("tbody");
-  if (!rows.length) { const tr = element("tr"), td = element("td", feedText("No follow here.", "Aucun suivi ici."), "muted"); td.colSpan = 4; tr.append(td); tbody.append(tr); }
+  if (!rows.length && !errors.length) { const tr = element("tr"), td = element("td", feedText("No follow here.", "Aucun suivi ici."), "muted"); td.colSpan = 4; tr.append(td); tbody.append(tr); }
   for (const f of rows) {
     const series = TLFollow.isSeries(f);
     const tr = element("tr"); tr.dataset.follow = f.id;

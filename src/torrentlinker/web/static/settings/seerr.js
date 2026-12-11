@@ -35,7 +35,7 @@ function seerrDialog() {
 
   function showPreview(preview) {
     const source = preview.source, users = preview.users;
-    const picked = new Set(users.filter(u => !u.imported).map(u => u.id));
+    const picked = new Set(users.filter(u => !u.imported || u.needs_jellyfin_link).map(u => u.id));
     const label = source.kind === "ombi" ? "Ombi" : "Seerr";
     const members = arrHeading(say("Proposed members", "Membres proposés"), say("Film and series quotas become a weekly request limit.", "Les quotas de films et de séries deviennent un plafond hebdomadaire de demandes."));
     result.append(note([label, source.version === "ombi" ? "" : source.version, source.url].filter(Boolean).join(" · ")),
@@ -43,7 +43,7 @@ function seerrDialog() {
     const table = element("table", undefined, "seerr-users"), body = table.createTBody();
     for (const user of users) {
       const row = body.insertRow(), check = inputOf("checkbox");
-      check.checked = picked.has(user.id); check.disabled = user.imported;
+      check.checked = picked.has(user.id); check.disabled = user.imported && !user.needs_jellyfin_link;
       check.setAttribute("aria-label", user.name);
       check.onchange = () => {
         if (check.checked) picked.add(user.id); else picked.delete(user.id);
@@ -54,7 +54,9 @@ function seerrDialog() {
       row.insertCell().textContent = user.requests_per_week == null ? say("No limit", "Sans limite") :
         user.requests_per_week + say(" requests / week", " demandes / semaine");
       row.insertCell().textContent = user.pending_requests ? say("Pending requests", "Demandes en attente") + " · " + user.pending_requests : "";
-      if (user.imported) row.insertCell().textContent = say("Already imported", "Déjà importé");
+      if (user.imported) row.insertCell().textContent = user.needs_jellyfin_link
+        ? say("Link existing member to Jellyfin", "Lier le membre existant à Jellyfin")
+        : say("Already imported", "Déjà importé");
     }
     const options = element("div", undefined, "seerr-options");
     const requests = inputOf("checkbox"); requests.checked = true;
@@ -98,7 +100,12 @@ function seerrDialog() {
     }
     for (const skip of done.skipped) {
       const name = users.find(user => user.id === skip.user)?.name || "#" + skip.user;
-      result.append(note(name + " · " + (skip.reason === "no_name" ? say("No name", "Sans nom") : say("Already imported", "Déjà importé"))));
+      const reasons = {
+        no_name: say("No name", "Sans nom"),
+        jellyfin_linked: say("Existing member linked to Jellyfin", "Membre existant lié à Jellyfin"),
+        jellyfin_conflict: say("Existing Jellyfin account link or refusal preserved", "Lien ou refus Jellyfin existant conservé")
+      };
+      result.append(note(name + " · " + (reasons[skip.reason] || say("Already imported", "Déjà importé"))));
     }
     const outcomes = {
       request: say("Request created", "Demande créée"), no_member: say("User was not imported", "Son auteur n’est pas importé"),

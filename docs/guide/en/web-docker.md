@@ -261,13 +261,21 @@ With Members off, the startup password or a trusted proxy still signs in as the 
 
 The Owner opens **Settings → Users** to create a Member, choose their Permissions (features, Library Folders, Content Kinds, adult content, making or accepting Requests, managing Members) and send an invitation link. A Member signs in with their own name and password, sees only what their Permissions allow, and manages their password, Viewers and PINs under **My account**.
 
-To offer **Sign in with Jellyfin**, connect the server in **Settings → Connections → Media servers**, then enable Jellyfin sign-in in **Users**. You can link a Jellyfin user to an existing Member. Members imported from Seerr with a matching Jellyfin identity can sign in without an invitation. A new Jellyfin user waits for your approval. After approving the user, grant Permissions on their Member card.
+To offer **Sign in with Jellyfin**, connect the server in **Settings → Connections → Media servers**, then enable Jellyfin sign-in in **Users**. You can link a Jellyfin user to an existing Member. Members imported from Seerr with a matching Jellyfin identity can sign in without an invitation. A new Jellyfin user waits for your approval. After approving the user, grant Permissions on their Member card. [Import members from Seerr](imports.md).
+
+![A pending Jellyfin sign-in in Users](../images/en/jellyfin-approval.png)
 
 - **Viewers and Shared Screens.** A Viewer watches under an account without signing in, with their own progress and playlists. A browser marked as a Shared Screen asks who is watching; a less restricted Viewer needs a PIN.
 - **Age Ratings.** Films and series carry a minimum age (All audiences, −10, −12, −16, −18). A Member's age limit hides anything above it, and unrated titles under any limit.
-- **Requests and Wishes.** A Member browses **On the tracker** in Media (see [Media](media.md)) and asks the owner for a film; they never choose the release. An Approver (the Owner, or a Member allowed to) chooses it from the film's releases, the pre-selected one first, and it goes to the Torrent Client at once, or refuses it with a note. Members asking for the same film share one Request and its quota. A Wish asks for a title the tracker does not have; an Approver can match it to a film later.
+- **Title requests.** In **Media → My Requests**, search for a film or series. For a series, choose the seasons you want. An Approver reviews the request, selects a release or gives a reason for declining. You can also ask for a film from **On the tracker**. [Title requests and series follows](media.md).
 - **Household Asks.** In **My account**, an account holder (or the Owner) can turn on **Can ask for films** for a Viewer, off by default. That Viewer can then ask for a film from a Shared Screen; the ask waits in the holder's Media bell under **My household's asks**, where the holder accepts it into a Request of their own, on their own quota, or refuses it with a word. On the Owner's own account, accepting opens the release choice and downloads directly.
 - **Member Assistant.** Each Member has a private Assistant with daily caps set by the Owner.
+
+### Send Owner notifications to a webhook
+
+In **Settings → Notifications → Webhooks**, click **Add a webhook** and enter a name and destination URL. Choose **Generic JSON**, Discord, ntfy or Gotify. Under **Receives**, select downloads, requests, cross-seed events or failures. Save the webhook and click **Send a test notice** to check delivery.
+
+Only the host is shown after saving. Use **Replace the address** to change the destination. A failed delivery is retried after 30 seconds, one minute and two minutes. If all attempts fail, **Undelivered notices** shows the error and attempt count. Fix the destination, test it again and dismiss the old entry. Members manage their own email and browser notifications separately.
 
 ### Member notifications
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,7 +26,6 @@ from torrentlinker.accounts import OWNER, Accounts, Actor, Caps, Permission
 from torrentlinker.arr_sources import source_url
 from torrentlinker.jellyfin_members import JellyfinMembers, identifier
 from torrentlinker.member_requests import CapReached
-from torrentlinker.web.security import atomic_private
 
 Kind = Literal["seerr", "ombi"]
 PAGE = 100
@@ -173,20 +173,75 @@ class SeerrImport:
         titles: Any,
         jellyfin: JellyfinMembers | None = None,
     ) -> None:
-        self.path = directory / "seerr-import.json"
         self.accounts, self.titles = accounts, titles
         self.jellyfin = jellyfin
+        self.lock = threading.Lock()
+        self.legacy_journal: Path | None = directory / "seerr-import.json"
+        with accounts.lock, accounts.db:
+            accounts.db.execute(
+                "CREATE TABLE IF NOT EXISTS imported_requests (source TEXT NOT NULL, "
+                "remote_id TEXT NOT NULL, PRIMARY KEY(source,remote_id))"
+            )
 
-    def _state(self) -> dict:
-        return json.loads(self.path.read_text()) if self.path.exists() else {}
+    def _migrate_journal(self) -> None:
+        # A broken journal blocks only this import, before it creates any accounts.
+        # Keep the original file for recovery and prefer existing SQLite rows on restart.
+        with self.accounts.lock, self.accounts.db:
+            path = self.legacy_journal
+            if path is None:
+                return
+            try:
+                legacy = json.loads(path.read_text())
+                for source, done in legacy.items():
+                    checked = set(done.get("jellyfin_checked", ()))
+                    self.accounts.db.executemany(
+                        "INSERT OR IGNORE INTO imported_members VALUES(?,?,?,?)",
+                        (
+                            (source, key, member, key in checked)
+                            for key, member in done["users"].items()
+                        ),
+                    )
+                    self.accounts.db.executemany(
+                        "INSERT OR IGNORE INTO imported_requests VALUES(?,?)",
+                        ((source, key) for key in done["requests"]),
+                    )
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                raise ValueError(
+                    "Restore the previous Seerr import journal before importing."
+                ) from error
+        self.legacy_journal = None
+
+    def _records(self, source: str) -> tuple[dict[str, str], set[str], set[str]]:
+        self._migrate_journal()
+        with self.accounts.lock:
+            users = self.accounts.db.execute(
+                "SELECT remote_id,account,jellyfin_checked FROM imported_members WHERE source=?",
+                (source,),
+            ).fetchall()
+            requests = self.accounts.db.execute(
+                "SELECT remote_id FROM imported_requests WHERE source=?", (source,)
+            ).fetchall()
+        return (
+            {r["remote_id"]: r["account"] for r in users},
+            {r["remote_id"] for r in users if r["jellyfin_checked"]},
+            {r["remote_id"] for r in requests},
+        )
 
     def preview(self, source: Source) -> dict:
         version = source.check()
-        done = self._state().get(self._key(source), {"users": {}, "requests": []})
+        members, checked, imported_requests = self._records(self._key(source))
         users, requests = source.users(), source.requests()
         pending = [r for r in requests if r["state"] == "pending"]
         for row in users:
-            row["imported"] = row["id"] in done["users"]
+            row["imported"] = row["id"] in members
+            row["needs_jellyfin_link"] = bool(
+                self.jellyfin
+                and row["imported"]
+                and row.get("jellyfin_user")
+                and row["id"] not in checked
+            )
             row["pending_requests"] = sum(1 for r in pending if r["user"] == row["id"])
         return {
             "source": {"kind": source.kind, "version": version, "url": source.base},
@@ -194,7 +249,7 @@ class SeerrImport:
             "requests": {
                 "pending": len(pending),
                 "other": len(requests) - len(pending),
-                "imported": sum(1 for r in pending if r["id"] in done["requests"]),
+                "imported": sum(1 for r in pending if r["id"] in imported_requests),
             },
             "passwords": "never imported",
         }
@@ -214,77 +269,101 @@ class SeerrImport:
     ) -> dict:
         """Invite the chosen users (all by default), then ask for their pending requests."""
         source.check()
-        state = self._state()
-        done = state.setdefault(self._key(source), {"users": {}, "requests": []})
         proposed = source.users()
-        linked = done.setdefault("jellyfin_checked", [])
+        # Read both lists before creating invitations. An unavailable Source leaves them intact.
+        requests = source.requests() if with_requests else []
+        with self.lock:
+            return self._apply(source, proposed, requests, users, days, link)
+
+    def _apply(
+        self,
+        source: Source,
+        proposed: list[dict],
+        requests: list[dict],
+        users: list[str] | None,
+        days: int,
+        link,
+    ) -> dict:
+        source_key = self._key(source)
+        members, checked, imported_requests = self._records(source_key)
+        wanted = {u["id"] for u in proposed} if users is None else set(users)
         server = ""
         if self.jellyfin and any(
-            u.get("jellyfin_user") and u["id"] not in linked for u in proposed
+            u.get("jellyfin_user") and u["id"] in wanted and u["id"] not in checked
+            for u in proposed
         ):
             try:
                 server = identifier(source.get("settings/jellyfin").get("serverId"))
             except (ValueError, AttributeError):
-                # Older sources or restricted keys can still import by invitation.
-                pass
-        wanted = {u["id"] for u in proposed} if users is None else set(users)
+                pass  # Older Seerr versions still import by invitation.
         invited: list[dict] = []
         skipped: list[dict] = []
         for row in proposed:
             if row["id"] not in wanted:
                 continue
-            if row["id"] in done["users"]:
-                if (
-                    self.jellyfin
-                    and server
-                    and row.get("jellyfin_user")
-                    and row["id"] not in linked
-                ):
-                    self.jellyfin.import_link(
-                        done["users"][row["id"]], server, row["jellyfin_user"], row["name"]
+            key = row["id"]
+            token = ""
+            if key not in members:
+                if not row["name"]:
+                    skipped.append({"user": key, "reason": "no_name"})
+                    continue
+                members[key], token = self.accounts.invite(
+                    row["name"],
+                    GRANTED,
+                    Caps(requests_per_week=row["requests_per_week"]),
+                    days=days,
+                    inviter=OWNER,
+                    source_record=(source_key, key),
+                )
+            account = members[key]
+            reason = "already_imported"
+            if self.jellyfin and server and row.get("jellyfin_user") and key not in checked:
+                with self.accounts.lock, self.accounts.db:
+                    claim = self.accounts.db.execute(
+                        "UPDATE imported_members SET jellyfin_checked=1 "
+                        "WHERE source=? AND remote_id=? AND jellyfin_checked=0",
+                        (source_key, key),
                     )
-                    linked.append(row["id"])
-                skipped.append({"user": row["id"], "reason": "already_imported"})
-                continue
-            if not row["name"]:
-                skipped.append({"user": row["id"], "reason": "no_name"})
-                continue
-            account, token = self.accounts.invite(
-                row["name"],
-                GRANTED,
-                Caps(requests_per_week=row["requests_per_week"]),
-                days=days,
-                inviter=OWNER,
-            )
-            done["users"][row["id"]] = account
-            if self.jellyfin and server and row.get("jellyfin_user"):
-                self.jellyfin.import_link(account, server, row["jellyfin_user"], row["name"])
-                linked.append(row["id"])
-            invited.append(
-                {
-                    "user": row["id"],
-                    "name": row["name"],
-                    "account": account,
-                    "requests_per_week": row["requests_per_week"],
-                    "link": link(token),
-                }  # fmt: skip
-            )
+                    if claim.rowcount:
+                        if self.jellyfin.import_link(
+                            account, server, row["jellyfin_user"], row["name"]
+                        ):
+                            reason = "jellyfin_linked"
+                        else:
+                            reason = "jellyfin_conflict"
+                            self.accounts.db.execute(
+                                "UPDATE imported_members SET jellyfin_checked=0 "
+                                "WHERE source=? AND remote_id=?",
+                                (source_key, key),
+                            )
+            if token:
+                invited.append(
+                    {
+                        "user": key,
+                        "name": row["name"],
+                        "account": account,
+                        "requests_per_week": row["requests_per_week"],
+                        "link": link(token),
+                    }
+                )
+            if not token or reason == "jellyfin_conflict":
+                skipped.append({"user": key, "reason": reason})
         asked: list[dict] = []
-        if with_requests:
-            for row in source.requests():
-                if row["state"] != "pending":
-                    continue
-                if row["id"] in done["requests"]:
-                    continue
-                account = done["users"].get(row["user"])
-                outcome = self._ask(row, account)
-                if outcome["result"] != "no_member":
-                    done["requests"].append(row["id"])
-                asked.append(outcome)
-        atomic_private(self.path, json.dumps(state).encode())
+        for row in requests:
+            key = row["id"]
+            if row["state"] != "pending" or key in imported_requests:
+                continue
+            outcome = self._ask(row, members.get(row["user"]), (source_key, key))
+            if outcome["result"] != "no_member":
+                with self.accounts.lock, self.accounts.db:
+                    self.accounts.db.execute(
+                        "INSERT OR IGNORE INTO imported_requests VALUES(?,?)", (source_key, key)
+                    )
+                imported_requests.add(key)
+            asked.append(outcome)
         return {"invited": invited, "skipped": skipped, "requests": asked}
 
-    def _ask(self, row: dict, account: str | None) -> dict:
+    def _ask(self, row: dict, account: str | None, source_record: tuple[str, str]) -> dict:
         found = {"request": row["id"], "tmdb_id": row["tmdb_id"], "type": row["type"]}
         if not account:
             return {**found, "result": "no_member"}
@@ -295,7 +374,11 @@ class SeerrImport:
             return {**found, "result": "no_seasons"}
         try:
             made = self.titles.ask(
-                actor, row["tmdb_id"], row["type"], row["seasons"] if row["type"] == "tv" else None
+                actor,
+                row["tmdb_id"],
+                row["type"],
+                row["seasons"] if row["type"] == "tv" else None,
+                source_record=source_record,
             )
         except CapReached:
             return {**found, "result": "cap_reached"}

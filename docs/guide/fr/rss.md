@@ -17,6 +17,8 @@ Une bande sous l'éditeur indique « Correspondrait maintenant : 3 publications 
 
 La barre latérale liste chaque abonnement avec son mode et son nombre de non lus, et signale ceux en pause. L'en-tête de la page indique la dernière mise à jour, un bouton principal (**Actualiser maintenant**, ou **Nouvel abonnement** sous Tous les flux) et un menu **⋯** : Modifier, Suspendre ou Reprendre, Évaluer les règles, Décisions, Supprimer, Comparer les clients et Sélections enregistrées. Sélectionner des lignes fait apparaître Marquer lus, Enregistrer, Masquer, Enregistrer la sélection et Ajouter à la file. Tous les flux regroupe les torrents identiques par infohash. Filtrez les lignes non lues, enregistrées, présentes dans un client ou en file. La sélection permet de marquer comme lu, enregistrer, masquer, conserver une liste durable, comparer les clients ou ajouter à la file de l'application. Un double clic ouvre l'aperçu de métadonnées existant. La découverte est la première observation locale ; la publication vient de la source et peut être ancienne ou désordonnée.
 
+![Recherche d’un livre par titre dans le catalogue Open Library](../images/book-follow.png)
+
 L'actualisation a lieu toutes les 30 minutes par défaut, sans appel à un modèle de langage. Vous pouvez actualiser, suspendre, modifier ou supprimer un flux. Une actualisation lit au maximum trois pages de 100 lignes avec recouvrement et détecte les pages répétées. La couverture reste toujours limitée. Ni une page courte ni une page répétée ne prouve un historique complet ou une absence de lacunes. Le dernier succès, les erreurs et la limite restent affichés. À l'activation, les lignes déjà accessibles constituent la référence initiale. Les règles ne traitent que les découvertes suivantes, sauf choix explicite **Inclure les torrents actuels**.
 
 ## Modes de règle
@@ -70,6 +72,10 @@ Avec le compte propriétaire, ouvrez **RSS → Suivis**. Les onglets filtrent le
 | XXX | Après avoir activé le contenu adulte, saisissez un identifiant StashDB ou TPDB. Vous pouvez préciser le titre et le studio si le service est indisponible. |
 
 Dans le menu **⋯ → Modifier…** d'une ligne, vous pouvez changer la bibliothèque, le téléchargement automatique ou le délai avant de choisir une release. Les boutons **Valider** et **Ignorer** apparaissent sur les releases à examiner. Si vous ignorez une release, le suivi continue. Pour un comic ou un titre adulte, une correspondance sur le seul titre demande toujours votre validation.
+
+### Lorsqu’un téléchargement suivi se bloque
+
+Pour un film ou une série, **Essayer une autre release** permet au suivi de reprendre la recherche après un échec confirmé. Dans l’en-tête web des **Suivis**, **Sans progrès depuis** règle le seuil commun de blocage en heures, entre 1 et 720. La valeur initiale est de 72 heures. La ligne du suivi indique la cause de l’échec. Une release qui contient un exécutable dangereux à côté du média peut être bloquée pour tous les suivis. Son retrait du client conserve les données. Un envoi dont le résultat est incertain attend votre validation.
 
 ## Assistant et MCP
 

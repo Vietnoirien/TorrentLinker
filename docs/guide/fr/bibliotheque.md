@@ -98,7 +98,21 @@ Un cross-seed ajoute à un autre indexeur un torrent que vous avez déjà, avec 
 
 **Cross-seed automatique.** Le cross-seed est désactivé par défaut, y compris après une mise à jour. Activez-le dans Paramètres → Indexeurs pour chercher les torrents terminés sur d’autres trackers. Pour chercher aussi les fichiers locaux, cochez **Inclure les éléments de la bibliothèque**. Par défaut, seules les correspondances complètes sont ajoutées automatiquement. Abaissez le seuil pour autoriser les correspondances partielles. Elle entre arrêtée, est vérifiée à 100 % par le client, puis démarrée. Les fichiers manquants sont ignorés, jamais téléchargés. Le torrent garde la catégorie et le dossier de l’original, avec les étiquettes `cross-seed` et le nom de l’indexeur. **Suspendre le cross-seed** dans les paramètres le met en pause.
 
+Pour traiter en priorité un torrent qui vient de se terminer, activez **Cross-seed à la fin du téléchargement** dans **Paramètres → Connexions → Indexeurs**. Si le cross-seed est actif, ce torrent passe devant la file de recherche habituelle. Chaque indexeur conserve sa limite de requêtes et chaque correspondance suit les règles de vérification ou de validation déjà en place.
+
 **Onglet Cross-seed.** Dans **Bibliothèque → Remise en seed**, l’onglet **Cross-seed** liste ce qui a été trouvé. Filtrez par À vérifier, Ajoutés, En attente, Échecs ou Données disparues. Une correspondance partielle sous le seuil, ou dans une archive, attend votre décision : ajouter sans les fichiers manquants, décompresser et remettre en seed, ou écarter. Après un échec de vérification, **Réessayer** est possible. Si les données d’un cross-seed disparaissent, il est signalé comme orphelin ; **Retirer du client (garder les données)** le retire. Les notifications signalent les cross-seeds ajoutés, en attente et en échec.
+
+## Ranger les archives terminées et examiner les fichiers inutilisés
+
+Dans **Fichiers → Organisation**, activez **Auto** sur le dossier source et **Décompresser à la fin** dans l’en-tête. Une fois le téléchargement terminé, TorrentLinker décompresse l’archive ZIP, RAR ou 7z dans un nouveau dossier à côté d’elle. Le client continue de partager l’archive et Auto range la copie décompressée. Consultez **Résultats d’Auto** pour connaître le résultat. Si le dossier de destination existe déjà, il est conservé et le motif apparaît dans la liste. Les archives RAR et 7z nécessitent 7-Zip, ou unrar pour les RAR.
+
+Dans l’interface web du propriétaire, **Fichiers → Orphelins** liste les fichiers des dossiers de téléchargement qu’aucun client torrent configuré n’utilise. Si un torrent utilise un autre lien physique vers le même fichier, ce fichier est également protégé. Si un client ne répond pas, reconnectez-le puis cliquez sur **Actualiser**. Sélectionnez les fichiers voulus, cliquez sur **Envoyer à la Corbeille** et confirmez. Vous pouvez les restaurer depuis **Fichiers → Corbeille** pendant le délai de conservation.
+
+### Nettoyer les films et les saisons déjà vus
+
+Ouvrez **Fichiers → Nettoyage → Ajouter une règle**. Choisissez la bibliothèque, les films ou les saisons entières, puis indiquez si tous les comptes ou au moins un compte doivent avoir vu le titre. Réglez l’âge depuis l’ajout ou le dernier visionnage. Vous pouvez aussi filtrer par taille ou par note. Réglez le délai avant la corbeille et les conditions de durée ou de ratio dans **Fin du partage**. Pour tenir compte de Jellyfin ou Plex, vérifiez les utilisateurs visibles avec votre clé dans les [réglages des serveurs multimédia](imports.md).
+
+Le serveur évalue les règles actives toutes les 30 minutes. **Évaluer maintenant** traite aussi les éléments arrivés à échéance. **À venir** indique le délai restant ou l’attente de la fin du partage. Cliquez sur **Garder** pour protéger un titre, ou sur **Ne plus garder** pour le soumettre à nouveau aux règles. Restaurer un titre depuis la **Corbeille** après le nettoyage le marque également comme gardé.
 
 ## Captures des nouveaux outils
 

@@ -68,7 +68,7 @@ def served(tmp_path, monkeypatch, request):
     sonarr.resources["series"] = [show(1, "Severance", "tv", "95396", [(1, True), (2, True)])]
     sonarr.resources["episode"] = [{"id": 11, "seriesId": 1, "seasonNumber": 1, "episodeNumber": 1}]
 
-    seerr = Seerr()
+    seerr = fake.seerr = Seerr()
 
     def route(request):
         if request.url.host == "seerr.test":
@@ -484,7 +484,7 @@ def test_offline_book_and_comic_imports_have_separate_settings(served):
 def test_seerr_import_uses_the_users_selected_in_the_preview(served):
     from playwright.sync_api import expect, sync_playwright
 
-    app, base, _ = served
+    app, base, fake = served
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page(locale="fr-FR")
@@ -503,4 +503,14 @@ def test_seerr_import_uses_the_users_selected_in_the_preview(served):
         expect(dialog.get_by_text("Léa", exact=True)).to_be_visible()
         expect(dialog.locator("code")).to_contain_text(base + "join#")
         assert [m["name"] for m in app.state.accounts.members()] == ["Léa"]
+        # The existing member becomes eligible for linking when Seerr exposes the identity.
+        fake.seerr.users[1]["jellyfinUserId"] = "2" * 32
+        dialog.get_by_role("button", name="Fermer").click()
+        panel.get_by_role("button", name="Importer depuis Seerr / Ombi").click()
+        dialog.get_by_label("Adresse").fill(SEERR_CONNECTION["url"])
+        dialog.get_by_label("Clé API").fill(SEERR_CONNECTION["api_key"])
+        dialog.get_by_role("button", name="Lire").click()
+        expect(dialog.get_by_text("Lier le membre existant à Jellyfin")).to_be_visible()
+        expect(dialog.get_by_role("checkbox", name="Léa")).to_be_checked()
+        expect(dialog.get_by_role("checkbox", name="Léa")).to_be_enabled()
         browser.close()

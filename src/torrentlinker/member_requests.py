@@ -20,12 +20,13 @@ time. Refused, cancelled and expired ones give their slot and size back. They li
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from datetime import time as midnight
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from torrentlinker.accounts import OWNER, Accounts, Caps
 
@@ -231,7 +232,14 @@ class Requests:
             )
         return self.get(identifier)
 
-    def ask_film(self, account: str, ask: FilmAsk, now: float | None = None) -> dict:
+    def ask_film(
+        self,
+        account: str,
+        ask: FilmAsk,
+        now: float | None = None,
+        *,
+        source_record: tuple[str, str] | None = None,
+    ) -> dict:
         """A Member's Request for a Tracker Film, with no release. The quota is checked against
         the pre-selected release's size, shared with the Members already asking for the film
         (decisions 5, 13, 15 and 17). It joins a pending Request for the film, and expires
@@ -239,6 +247,15 @@ class Requests:
         now = time.time() if now is None else now
         self.expire(now)
         with self.lock, self.db:
+            identifier = ""
+            if source_record:
+                key = json.dumps([account, *source_record, ask.film])
+                identifier = uuid5(NAMESPACE_URL, "torrentlinker/import/request/" + key).hex
+                # Serialize the replay check and insert even across server connections.
+                if not self.db.in_transaction:
+                    self.db.execute("BEGIN IMMEDIATE")
+                if self.db.execute("SELECT 1 FROM requests WHERE id=?", (identifier,)).fetchone():
+                    return self.get(identifier)
             if self.db.execute(
                 f"SELECT 1 FROM requests WHERE account=? AND film=? "
                 f"AND state IN ({','.join('?' * len(OPEN))})",
@@ -255,7 +272,7 @@ class Requests:
             # No quote (a TMDb title no Catalogue holds): the real size is charged at acceptance.
             identifier = self._add(
                 account, "request", ask.title, ask.year, "", now, film=ask.film,
-                quoted=base or None,
+                quoted=base or None, identifier=identifier,
             )  # fmt: skip
             if group:
                 self.db.execute(
@@ -392,9 +409,10 @@ class Requests:
         year: str,
         note: str,
         now: float,
+        identifier: str = "",
         **release,
     ) -> str:
-        identifier = uuid4().hex
+        identifier = identifier or uuid4().hex
         self.db.execute(
             "INSERT INTO requests (id, account, kind, state, title, year, note, infohash, "
             "release, size, created, updated, film, quoted) "

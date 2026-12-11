@@ -44,6 +44,41 @@ def test_desktop_rss_shared_editor_and_saved_selection(qtbot, tmp_path, monkeypa
     wait_js(qtbot, tab, "document.querySelector('#feeds-results').textContent.includes('Book')")
     js(qtbot, tab, "document.querySelector('#feeds-results tbody input').click()")
     wait_js(qtbot, tab, "document.querySelector('#feeds-count').textContent.includes('1 selected')")
+    # Exercise the native transport and resource interceptor. A failing book source
+    # must leave the other categories available, including their download failures.
+    music = control.follows.music
+    listing = music.listing()
+    listing["follows"] = [{
+        "id": "album-1", "kind": "album", "artist": "Artist", "title": "Failed album",
+        "library": "auto", "state": "sent", "sent": [], "targets": [],
+        "note": "failed", "detail": "Dangerous file: setup.exe",
+    }]  # fmt: skip
+    monkeypatch.setattr(music, "listing", lambda: listing)
+
+    def offline():
+        raise ValueError("Book catalogue unavailable")
+
+    monkeypatch.setattr(control.follows.books, "listing", offline)
+    js(qtbot, tab, "document.querySelector('[data-tab=follows]').click()")
+    wait_js(qtbot, tab, "document.querySelector('[data-kind=music]') !== null")
+    wait_js(
+        qtbot, tab, "document.querySelector('#follows-body').textContent.includes('Failed album')"
+    )
+    wait_js(qtbot, tab, "document.querySelector('#follows-body').textContent.includes('setup.exe')")
+    wait_js(
+        qtbot,
+        tab,
+        "document.querySelector('#follows-body [role=alert]').textContent.includes('Books')",
+    )
+    js(qtbot, tab, "document.querySelector('[data-kind=music]').click()")
+    wait_js(
+        qtbot,
+        tab,
+        "document.querySelector('[data-kind=music]').getAttribute('aria-selected') === 'true'",
+    )
+    assert not js(qtbot, tab, "Boolean(document.querySelector('#follows-body [role=alert]'))")
+    js(qtbot, tab, "document.querySelector('[data-tab=subs]').click()")
+    wait_js(qtbot, tab, "!document.querySelector('#follows-body')")
     tab.edit(query="book")
     wait_js(qtbot, tab, "document.querySelector('.feed-editor')!==null")
     js(qtbot, tab, "document.querySelector('[aria-controls=criteria-legend]').click()")

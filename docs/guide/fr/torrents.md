@@ -22,6 +22,10 @@ Sélectionnez un seul torrent pour consulter ses informations. Le panneau **Fich
 
 Depuis la file de Recherche ou la Bibliothèque, **Voir dans Torrents** permet de suivre les téléchargements et les remises en partage. Dans Recherche, sélectionner une seule entrée ouvre ce torrent si son hash est connu.
 
+## Vérifier les torrents non enregistrés sur le tracker
+
+Sur la page web **Torrents**, ouvrez **Non enregistrés** pour le client sélectionné ou pour tous les clients. La colonne **Message du tracker** indique la réponse qui a fait apparaître chaque torrent. Le panneau signale les clients injoignables et ceux qui ne communiquent pas les messages du tracker, notamment rTorrent et µTorrent. Une liste vide pour ces clients ne confirme donc pas l’inscription de leurs torrents. La consultation laisse les torrents en partage. Avant d’utiliser l’action habituelle de retrait, vérifiez le message du tracker et vos obligations de partage.
+
 ## Reprendre les dossiers du client
 
 Dans **Paramètres → Dossiers de téléchargement**, cliquez sur **Importer les dossiers du client torrent…**. L’application interroge le client choisi dans Connexions, avec les informations de connexion que vous venez de saisir.

@@ -238,9 +238,12 @@ class SettingsBridge(ViewBridge):
             elif action == "connections-api":
                 from torrentlinker.connections_panel import ConnectionsPanel
 
-                if view.agent_service is None:
-                    raise ValueError("The service is unavailable.")
-                control = view.agent_service().feed_control
+                path = body["path"]
+                control = None
+                if path == "irc" or path.startswith("indexers/"):
+                    service = view.agent_service() if view.agent_service is not None else None
+                    if service is not None:
+                        control = service.feed_control
 
                 def work():
                     return ConnectionsPanel(workspace.setup, control).request(

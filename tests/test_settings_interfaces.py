@@ -261,3 +261,15 @@ def test_desktop_release_score_editor_persists_custom_profile(qtbot, tmp_path):
     from torrentlinker.config import Settings
 
     assert Settings.load(setup.path).release_score["active"] == "Desktop cinema"
+
+
+def test_native_connection_tabs_work_without_a_running_feed_service(qtbot, tmp_path):
+    _, setup, _, _ = prepared(tmp_path)
+    view = SettingsView(SettingsWorkspace(setup), section="usenet")
+    qtbot.addWidget(view)
+    view.show()
+    wait_js(qtbot, view, "Boolean(document.querySelector('#usenet-card'))")
+    open_tab(qtbot, view, "Indexers")
+    wait_js(qtbot, view, "Boolean(document.querySelector('#cross-seed-rules'))")
+    open_tab(qtbot, view, "Metadata")
+    wait_js(qtbot, view, "Boolean(document.querySelector('[aria-label=\"ComicVine API key\"]'))")

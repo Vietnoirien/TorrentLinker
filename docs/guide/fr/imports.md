@@ -14,6 +14,8 @@ Après la reprise, **Annuler l’import** affiche les enregistrements et les ré
 
 ## Readarr, Mylar3 et Kapowarr
 
+![Les connexions et les dossiers de Readarr](../images/import-readarr.png)
+
 Choisissez **Readarr** pour les livres ou **Mylar3 / Kapowarr** pour les comics. Quand l’application est connectée, TorrentLinker y lit l’inventaire et les dossiers racines. Si elle est arrêtée, saisissez vos dossiers de bibliothèque, un par ligne, ou indiquez son dossier ou fichier de configuration. Le chemin doit être accessible à TorrentLinker. Pour Readarr, il lit la base de données. Pour Mylar3, il lit `config.ini`, et pour Kapowarr, `kapowarr.db`.
 
 Cliquez sur **Importer**. Le résultat indique les dossiers enregistrés, déjà connus ou introuvables, ainsi que le nombre de livres ou de comics trouvés. Si l’application répond, vous voyez aussi les suivis créés et les motifs des éléments ignorés. Ces imports de dossiers se terminent sans étape d’annulation.

@@ -105,6 +105,10 @@ class Accounts:
                     proxy_user TEXT UNIQUE, password TEXT NOT NULL DEFAULT '',
                     disabled INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS imported_members (
+                    source TEXT NOT NULL, remote_id TEXT NOT NULL, account TEXT NOT NULL,
+                    jellyfin_checked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(source,remote_id)
+                );
                 CREATE TABLE IF NOT EXISTS permissions (
                     account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                     permission TEXT NOT NULL, PRIMARY KEY(account, permission)
@@ -195,16 +199,37 @@ class Accounts:
             raise ValueError("Give the Member a display name and a sign-in name.")
         identifier = uuid4().hex
         with self.lock, self.db:
-            self.db.execute(
-                "INSERT INTO accounts (id, name, created) VALUES (?,'',?)",
-                (identifier, time.time()),
-            )
-            self._identify(identifier, name, login, proxy_user)
+            self.insert_member(identifier, name, login, permissions, proxy_user=proxy_user)
             if password:
                 self._password(identifier, password)
-            self.db.execute("INSERT INTO caps (account) VALUES (?)", (identifier,))
-            self._grant(identifier, permissions)
         return identifier
+
+    def insert_member(
+        self,
+        identifier: str,
+        name: str,
+        login: str,
+        permissions: Iterable[Permission] = (),
+        *,
+        caps: Caps | None = None,
+        proxy_user: str = "",
+    ) -> None:
+        """Insert a Member inside the caller’s transaction, alongside its sign-in or invite."""
+        self.db.execute(
+            "INSERT INTO accounts (id, name, created) VALUES (?,'',?)", (identifier, time.time())
+        )
+        self._identify(identifier, name, login, proxy_user)
+        self._write_caps(identifier, caps or Caps())
+        self._grant(identifier, permissions)
+
+    def finish_external_invitation(self, account: str) -> None:
+        """Close a linked Member's invitation after the identity provider authenticates them."""
+        with self.lock, self.db:
+            self._member(account)
+            self.db.execute("UPDATE accounts SET login=id WHERE id=? AND login IS NULL", (account,))
+            self.db.execute(
+                "DELETE FROM links WHERE account=? AND kind='invite' AND used IS NULL", (account,)
+            )
 
     def update(self, account: str, name: str, login: str, proxy_user: str = "") -> None:
         """Rename a Member, or change how they sign in."""
@@ -455,15 +480,18 @@ class Accounts:
         )
 
     def set_caps(self, account: str, caps: Caps) -> None:
+        with self.lock, self.db:
+            self._member(account)
+            self._write_caps(account, caps)
+
+    def _write_caps(self, account: str, caps: Caps) -> None:
         values = (caps.requests_per_week, caps.bytes_per_week, caps.pending)
         if any(v is not None and v < 0 for v in values) or not 0 <= caps.assistant_per_day:
             raise ValueError("Caps cannot be negative.")
-        with self.lock, self.db:
-            self._member(account)
-            self.db.execute(
-                "INSERT OR REPLACE INTO caps VALUES (?,?,?,?,?)",
-                (account, *values, caps.assistant_per_day),
-            )
+        self.db.execute(
+            "INSERT OR REPLACE INTO caps VALUES (?,?,?,?,?)",
+            (account, *values, caps.assistant_per_day),
+        )
 
     def media_limits(self, account: str) -> tuple[int | None, list[str] | None]:
         """The account's Age Rating limit, as a rank, and its visible Library Folders."""
@@ -533,19 +561,25 @@ class Accounts:
         days: int,
         inviter: str,
         note: str = "",
+        source_record: tuple[str, str] | None = None,
     ) -> tuple[str, str]:
-        """Add a Member who chooses their sign-in name and password with a one-time link."""
+        """Create an invitation. An already imported Source user returns its Member and no token."""
         identifier = uuid4().hex
         with self.lock, self.db:
-            self.db.execute(
-                "INSERT INTO accounts (id, name, created) VALUES (?,'',?)",
-                (identifier, time.time()),
-            )
-            self._identify(identifier, name, "", "")
-            self.db.execute("INSERT INTO caps (account) VALUES (?)", (identifier,))
-            self._grant(identifier, permissions)
+            if source_record:
+                inserted = self.db.execute(
+                    "INSERT OR IGNORE INTO imported_members(source,remote_id,account) "
+                    "VALUES(?,?,?)",
+                    (*source_record, identifier),
+                )
+                if not inserted.rowcount:
+                    row = self.db.execute(
+                        "SELECT account FROM imported_members WHERE source=? AND remote_id=?",
+                        source_record,
+                    ).fetchone()
+                    return row[0], ""
+            self.insert_member(identifier, name, "", permissions, caps=caps)
             token = self._link(identifier, "invite", days, inviter, note)
-        self.set_caps(identifier, caps)
         return identifier, token
 
     def password_link(self, account: str, *, days: int, inviter: str) -> str:

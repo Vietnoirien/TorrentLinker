@@ -127,7 +127,13 @@ class TitleRequests:
         return rank is not None and rank <= actor.age_limit
 
     def ask(
-        self, actor: Actor, tmdb_id: str, media_type: str, seasons: list[int] | None = None
+        self,
+        actor: Actor,
+        tmdb_id: str,
+        media_type: str,
+        seasons: list[int] | None = None,
+        *,
+        source_record: tuple[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """One Request for a film, or one per chosen season of a series. KeyError when TMDb
         does not know the title or the Member may not see it; CapReached or ValueError when a
@@ -147,7 +153,9 @@ class TitleRequests:
         if media_type == "movie":
             return [
                 self.requests.ask_film(
-                    actor.account, FilmAsk(f"tmdb-{info.id}", info.title, info.year, 0)
+                    actor.account,
+                    FilmAsk(f"tmdb-{info.id}", info.title, info.year, 0),
+                    source_record=source_record,
                 )
             ]
         known = self._season_numbers(info.raw)
@@ -161,6 +169,7 @@ class TitleRequests:
                     self.requests.ask_film(
                         actor.account,
                         FilmAsk(f"tv-{info.id}:{n}", f"{info.title} · saison {n}", info.year, 0),
+                        source_record=source_record,
                     )
                 )
             except ValueError:  # a cap, or an earlier Request for this season

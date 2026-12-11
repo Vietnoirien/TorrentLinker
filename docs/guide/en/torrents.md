@@ -24,6 +24,10 @@ Select one torrent to read its information. The **Files** panel loads on demand 
 
 Use **Open in Torrents** from the Search queue or Library to follow downloads and reseeds. In Search, selecting one queue entry opens that torrent when its hash is known.
 
+## Check a tracker’s unregistered torrents
+
+On the web **Torrents** page, open **Unregistered** for the selected client or all clients. Read **Tracker message** beside each torrent to see why it was listed. The panel names clients that failed to respond and those that cannot report tracker messages, including rTorrent and µTorrent. An empty list from those clients cannot confirm that their torrents are registered. Reviewing this panel leaves the torrents seeding. Use the usual removal action only after checking the tracker’s message and any seeding obligations.
+
 ## Reuse the client's folders
 
 In **Settings → Download Folders**, choose **Import folders from Torrent Client…**. The app reads the client selected in Connections, including connection details you have just entered.

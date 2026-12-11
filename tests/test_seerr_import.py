@@ -226,7 +226,7 @@ def test_ombi_users_and_pending_films_are_read_the_same_way(house, monkeypatch):
     assert [i["name"] for i in run.json()["invited"]] == ["Léa"]
     assert [r["result"] for r in run.json()["requests"]] == ["request"]
     assert SECRETS[0] not in run.text and not ombi.violations
-    assert json.loads((app.state.agent_service.setup.path.parent / "seerr-import.json").read_text())
+    assert browser.post("/api/seerr/preview", json=body).json()["users"][0]["imported"]
 
 
 def test_jellyfin_imported_member_signs_in_with_the_same_server_and_id(house, monkeypatch):
@@ -288,3 +288,153 @@ def test_jellyfin_imported_member_signs_in_with_the_same_server_and_id(house, mo
         == 404
     )
     assert len(posts) == 2
+
+
+def test_overlapping_imports_create_one_member_and_one_set_of_requests(house):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    app, owner, _ = house
+    barrier = Barrier(2)
+
+    def send():
+        browser = TestClient(app, headers={"X-TorrentLinker": "1"}, cookies=owner.cookies)
+        try:
+            barrier.wait(timeout=10)
+            response = browser.post(
+                "/api/seerr/import", json={**BODY, "users": ["2"], "base": "http://tl"}
+            )
+            assert response.is_success, response.text
+            return response.json()
+        finally:
+            browser.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: send(), range(2)))
+    assert sum(len(run["invited"]) for run in results) == 1
+    [member] = app.state.accounts.members()
+    assert len(app.state.requests.mine(member["id"])) == 2
+
+
+def test_a_failed_import_resumes_after_completed_member_and_request_writes(house, monkeypatch):
+    app, owner, _ = house
+    body = {**BODY, "users": ["2"], "base": "http://tl"}
+    titles = app.state.title_requests
+    ask = titles.ask
+
+    def interrupted(*args, **kwargs):
+        [made] = ask(*args, **kwargs)
+        # Even if the Member cancels this Request before the Import resumes, the same
+        # Source record must not recreate it.
+        app.state.requests.move(made["id"], "cancelled", OWNER, "Cancelled")
+        raise RuntimeError("interrupted after the Request was stored")
+
+    monkeypatch.setattr(titles, "ask", interrupted)
+    interrupted_response = owner.post("/api/seerr/import", json=body)
+    assert interrupted_response.status_code == 502, interrupted_response.text
+    [first] = app.state.accounts.members()
+    monkeypatch.setattr(titles, "ask", ask)
+    again = owner.post("/api/seerr/import", json=body)
+    assert again.is_success, again.text
+    assert again.json()["invited"] == []
+    assert [m["id"] for m in app.state.accounts.members()] == [first["id"]]
+    dune = [r for r in app.state.requests.mine(first["id"]) if r["film"] == f"tmdb-{DUNE}"]
+    assert len(dune) == 1 and dune[0]["state"] == "cancelled"
+
+
+def test_reimport_preserves_a_manual_link_when_the_imported_identity_is_pending(house, monkeypatch):
+    app, owner, seerr = house
+    server, old, new = "1" * 32, "2" * 32, "3" * 32
+    store = app.state.jellyfin_members
+    monkeypatch.setattr(store, "address", lambda: "http://jellyfin.invalid")
+    monkeypatch.setattr(store, "server_id", lambda _: server)
+    monkeypatch.setattr(store, "choices", lambda: [{"id": old, "name": "Manual"}])
+    monkeypatch.setattr(store, "authenticate", lambda *args: (server, new, "Pending"))
+    store.configure(True)
+    body = {**BODY, "users": ["2"], "requests": False, "base": "http://tl"}
+    [invite] = owner.post("/api/seerr/import", json=body).json()["invited"]
+    store.link(invite["account"], old)
+    assert store.sign_in("pending", "test") is None
+    seerr.users[1]["jellyfinUserId"] = new
+
+    def handler(request):
+        if request.url.path.endswith("/settings/jellyfin"):
+            return httpx.Response(200, json={"serverId": server})
+        return seerr.handler(request)
+
+    monkeypatch.setattr(
+        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    preview = owner.post("/api/seerr/preview", json=BODY).json()
+    assert next(u for u in preview["users"] if u["id"] == "2")["needs_jellyfin_link"]
+    response = owner.post("/api/seerr/import", json=body)
+    assert response.is_success, response.text
+    assert response.json()["skipped"] == [{"user": "2", "reason": "jellyfin_conflict"}]
+    assert store.state()["linked"][invite["account"]]["id"] == old
+    assert store.state()["pending"] == [{"id": new, "name": "Pending"}]
+
+
+def test_existing_json_import_is_migrated_and_can_link_without_another_invitation(
+    house, monkeypatch
+):
+    app, _, seerr = house
+    member_id = app.state.accounts.create("Migrated", "migrated", {Permission.REQUEST})
+    config = app.state.agent_service.setup.path.parent
+    source = "seerr@" + URL
+    (config / "seerr-import.json").write_text(
+        json.dumps(
+            {
+                source: {
+                    "users": {"2": member_id},
+                    "requests": ["10"],
+                    "jellyfin_checked": [],
+                }
+            }
+        )
+    )
+    server, uid = "1" * 32, "2" * 32
+    seerr.users[1]["jellyfinUserId"] = uid
+
+    def answer(request):
+        if request.url.path.endswith("/settings/jellyfin"):
+            return httpx.Response(200, json={"serverId": server})
+        return seerr.handler(request)
+
+    monkeypatch.setattr(
+        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(answer))
+    )
+    reopened = create_app(
+        config, members_enabled=True, password="test-password-long", monitor_verifications=False
+    )
+    store = reopened.state.jellyfin_members
+    monkeypatch.setattr(store, "address", lambda: "http://jellyfin.invalid")
+    monkeypatch.setattr(store, "server_id", lambda _: server)
+    store.configure(True)
+    with TestClient(reopened) as owner:
+        login(owner)
+        preview = owner.post("/api/seerr/preview", json=BODY).json()
+        row = next(u for u in preview["users"] if u["id"] == "2")
+        assert row["imported"] and row["needs_jellyfin_link"]
+        assert preview["requests"]["imported"] == 1
+        body = {**BODY, "users": ["2"], "base": "http://tl", "requests": False}
+        result = owner.post("/api/seerr/import", json=body).json()
+        assert result["invited"] == []
+        assert result["skipped"] == [{"user": "2", "reason": "jellyfin_linked"}]
+        assert [m["id"] for m in reopened.state.accounts.members()] == [member_id]
+        assert store.state()["linked"][member_id]["id"] == uid
+        store.link(member_id, "")
+        owner.post("/api/seerr/import", json=body)
+        assert not store.state()["linked"]  # a later manual unlink survives re-import
+
+
+def test_unreadable_previous_import_blocks_only_imports_and_recovers_when_restored(house):
+    app, owner, _ = house
+    journal = app.state.agent_service.setup.path.parent / "seerr-import.json"
+    journal.write_text("{")
+    assert owner.get("/api/members").is_success
+    response = owner.post("/api/seerr/import", json={**BODY, "base": "http://tl"})
+    assert response.status_code == 400
+    assert "journal" in response.json()["detail"]
+    assert app.state.accounts.members() == []
+    journal.write_text("{}")
+    assert owner.post("/api/seerr/preview", json=BODY).is_success

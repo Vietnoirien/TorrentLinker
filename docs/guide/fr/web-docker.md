@@ -267,13 +267,21 @@ Lorsque les membres sont désactivés, le mot de passe du serveur ou un proxy de
 
 Le propriétaire ouvre **Paramètres → Utilisateurs** pour créer un membre, choisir ses permissions (fonctions, dossiers de la bibliothèque, types de contenu, contenu adulte, faire ou accepter des demandes, gérer les membres) et envoyer un lien d’invitation. Un membre se connecte avec son nom et son mot de passe, ne voit que ce que ses permissions autorisent, et gère son mot de passe, ses spectateurs et ses codes PIN dans **Mon compte**.
 
-Pour proposer **Se connecter avec Jellyfin**, connectez le serveur dans **Paramètres → Connexions → Serveurs multimédia**, puis activez la connexion Jellyfin dans **Utilisateurs**. Vous pouvez lier un compte Jellyfin à un membre existant. Un membre importé de Seerr qui possède déjà ce lien peut se connecter sans invitation. Un nouvel utilisateur Jellyfin attend votre approbation. Après l’avoir approuvé, accordez-lui ses permissions dans sa fiche.
+Pour proposer **Se connecter avec Jellyfin**, connectez le serveur dans **Paramètres → Connexions → Serveurs multimédia**, puis activez la connexion Jellyfin dans **Utilisateurs**. Vous pouvez lier un compte Jellyfin à un membre existant. Un membre importé de Seerr qui possède déjà ce lien peut se connecter sans invitation. Un nouvel utilisateur Jellyfin attend votre approbation. Après l’avoir approuvé, accordez-lui ses permissions dans sa fiche. [Importer des membres de Seerr](imports.md).
+
+![Demande de connexion Jellyfin en attente dans Utilisateurs](../images/jellyfin-approval.png)
 
 - **Spectateurs et écrans partagés.** Un spectateur regarde sous un compte sans se connecter, avec sa propre progression et ses listes de lecture. Un navigateur marqué comme écran partagé demande qui regarde ; un spectateur moins restreint demande un code PIN.
 - **Classifications d’âge.** Les films et séries ont un âge minimum (Tous publics, −10, −12, −16, −18). La limite d’âge d’un membre masque ce qui la dépasse, et les titres sans classification sous toute limite.
-- **Demandes et souhaits.** Un membre parcourt **Sur le tracker** dans Médias (voir [Médias](media.md)) et demande un film au propriétaire ; il ne choisit jamais la release. Un approbateur (le propriétaire, ou un membre autorisé) la choisit parmi les releases du film, la pré-sélectionnée en premier, et elle part aussitôt vers le client torrent, ou il refuse avec une note. Des membres qui demandent le même film partagent une demande et son quota. Un souhait demande un titre que le tracker n’a pas ; un approbateur peut l’associer plus tard à un film.
+- **Demandes de titres.** Dans **Médias → Mes demandes**, cherchez un film ou une série. Pour une série, choisissez les saisons. Un approbateur examine la demande, choisit la release ou indique le motif du refus. Vous pouvez aussi demander un film depuis **Sur le tracker**. [Demandes et suivis de séries](media.md).
 - **Demandes du foyer.** Dans **Mon compte**, le titulaire d’un compte (ou le propriétaire) peut activer **Peut demander des films** pour un spectateur, désactivé par défaut. Ce spectateur peut alors demander un film depuis un écran partagé ; la demande attend dans la cloche de Médias du titulaire, sous **Demandes de mon foyer**, où il l’accepte en une demande à lui, sur son propre quota, ou la refuse avec un mot. Sur le compte du propriétaire, accepter ouvre le choix de la release et télécharge directement.
 - **Assistant des membres.** Chaque membre a un assistant privé, avec des plafonds quotidiens fixés par le propriétaire.
+
+### Envoyer les notifications du propriétaire à un webhook
+
+Dans **Paramètres → Notifications → Webhooks**, cliquez sur **Ajouter un webhook** et indiquez un nom et l’adresse du destinataire. Choisissez **JSON générique**, Discord, ntfy ou Gotify. Sous **Reçoit**, cochez les téléchargements, les demandes, le cross-seed ou les échecs. Enregistrez puis cliquez sur **Envoyer une notification de test** pour vérifier la livraison.
+
+Après l’enregistrement, seul le nom d’hôte reste visible. Utilisez **Remplacer l’adresse** pour changer de destinataire. En cas d’échec, TorrentLinker réessaie après 30 secondes, une minute et deux minutes. Si tous les essais échouent, **Notifications non livrées** affiche l’erreur et le nombre de tentatives. Corrigez la destination, testez-la puis cliquez sur **Ignorer** pour retirer l’ancienne erreur. Les membres règlent de leur côté les notifications par courriel et dans le navigateur.
 
 ### Notifications des membres
 

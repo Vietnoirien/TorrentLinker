@@ -98,7 +98,21 @@ A Cross-seed adds a torrent you already have to another Indexer, with the same f
 
 **Automatic Cross-seed.** Cross-seed is off by default, including after an upgrade. Enable it in Settings → Indexers to search complete client torrents on other trackers. To search Library items too, select **Include Library items**. By default only Full Matches are added automatically. Lower the threshold to allow Partial Matches. It goes in stopped, is verified at 100 % by the client, then started. Missing files are skipped and never downloaded. The torrent keeps the original's category and folder and carries the tags `cross-seed` and the Indexer's name. **Suspend Cross-seed** in Settings pauses it.
 
+To prioritise a newly finished download, enable **Cross-seed when the download ends** under **Settings → Connections → Indexers**. With Cross-seed enabled, the completed torrent moves ahead of the normal search queue. Each Indexer keeps its rate limit and each match goes through the usual verification or review.
+
 **Cross-seed tab.** In **Library → Reseed**, the **Cross-seed** tab lists what was found. Filter by To review, Added, Waiting, Failed or Data gone. A Partial Match under the threshold, or one inside an archive, waits for you: add it without the missing files, unpack and reseed, or dismiss it. A failed Verification can be retried. If a Cross-seed's data disappears, it is flagged as orphaned; **Remove from client (keep data)** removes it. Notifications report added, waiting and failed Cross-seeds.
+
+## Organise finished archives and review unused files
+
+In **Files → Organisation**, enable **Auto** on the source folder and **Unpack when finished** in the header. On completion, TorrentLinker unpacks a ZIP, RAR or 7z archive into a new folder beside it. The client keeps seeding the archive and Auto organises the extracted copy. **Auto results** shows what happened. If the destination already exists, the worker leaves it in place and reports the reason. RAR and 7z archives need 7-Zip, or unrar for RAR.
+
+In the Owner web interface, **Files → Orphans** lists files in Download Folders that no configured torrent client uses. A torrent using another hard link to a file also protects that file. If a client cannot report its files, reconnect it and click **Refresh**. Select the files you recognise, click **Send to the Corbeille** and confirm. You can restore them from **Files → Trash** during the retention period.
+
+### Clean up watched films and seasons
+
+Open **Files → Cleanup → Add a rule**. Choose the library, films or whole seasons, and whether every account or at least one account must have watched the title. Set the age since addition or last viewing. You can also filter by size or rating. Set the delay before trashing and the required seeding time or ratio under **End of sharing**. When using Jellyfin or Plex watch history, check which users the server credential can read in the [media server connection settings](imports.md).
+
+The server evaluates enabled rules every 30 minutes. **Evaluate now** also processes eligible items. **Coming up** shows the grace period and anything still waiting for its seeding condition. Click **Keep** to exempt a title, or **Stop keeping** to allow it to match again. Restoring a title from **Trash** after cleanup also marks it as kept.
 
 ## WebUI examples
 

@@ -15,6 +15,14 @@ A video opens in a full-width theatre player above the library. The picture scro
 
 To remove a title from **Continue watching**, click the small **×** on its resume card. This clears its saved resume position and removes that card; it does not delete the video file.
 
+## Play, extract or find subtitles
+
+In the web player, open **Audio and subtitles** to choose a language, a forced track or an SDH track where available. With FFmpeg on the server, TorrentLinker can convert embedded text subtitles such as SRT or ASS to WebVTT for playback. This works without writing an extra file beside the video.
+
+To keep a separate file, open the video’s **File details** as the Owner. Under **Embedded tracks**, choose **Extract as .srt** on the text track you want. The result names the file written beside the video, for example `Film.fr.srt`. If that name is taken, the next file is `Film.fr.2.srt`. The original video and torrent contents stay intact. Image subtitles such as PGS and VobSub have no text to extract.
+
+For a missing language, choose **Search for subtitles** in the same detail view. TorrentLinker tries the configured providers in order, first by file fingerprint where supported, then by title identifiers and episode. The result names each added file and provider, lists missing languages and reports provider errors or quota waits. Set preferred languages and providers in the [subtitle connection settings](imports.md).
+
 ## If playback does not start
 
 | Symptom | Next step |

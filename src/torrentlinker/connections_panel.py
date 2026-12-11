@@ -20,8 +20,11 @@ class ConnectionsPanel:
         body = body or {}
         parts = path.strip("/").split("/")
         if parts == ["irc"]:
-            return {"indexers": self.feed_control.irc.views()}
+            # Standalone settings can still list and edit Indexers without an IRC listener.
+            return {"indexers": self.feed_control.irc.views() if self.feed_control else {}}
         if len(parts) == 3 and parts[0] == "indexers" and parts[2] == "irc":
+            if self.feed_control is None:
+                raise ValueError("IRC settings require the feed service.")
             if method == "GET":
                 return self.feed_control.irc.view(parts[1])
             entry = IrcEntry(**body)

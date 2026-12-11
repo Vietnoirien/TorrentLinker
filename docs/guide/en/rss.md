@@ -35,6 +35,8 @@ A strip under the editor shows "Would match now: 3 of 87 releases" with the firs
 
 The sidebar lists each subscription with its mode and unread count, and marks paused ones. The page header shows when it was last updated, one main button (**Refresh now**, or **New subscription** under All feeds) and a **⋯** menu with Edit, Pause or Resume, Process rules, Decisions, Delete, Compare clients and Saved selections. Selecting rows brings up Mark read, Save, Dismiss, Save selection and Add to queue. All feeds combines overlapping subscriptions by exact torrent infohash. Filter the inbox by unread, saved, in-client or queued releases. Select rows to mark them read, save or dismiss them, retain a durable selection, compare Torrent Clients, or add them to the app queue. Open a release to use the existing metadata preview. Discovery time is local first observation; publication time comes from the source and can be older or out of order.
 
+![Searching for a book by title in the Open Library catalogue](../images/en/book-follow.png)
+
 Feeds refresh every 30 minutes by default, without an LLM. You can refresh, pause, edit or delete them. Updates read up to three overlapping pages of 100 rows and stop on repeated page fingerprints. Coverage always remains limited. A short or repeated page does not prove complete tracker history or a gap-free update. Last success, errors and the coverage reason remain visible. An activation baselines all rows currently accessible. Rules act only on subsequently discovered rows unless you explicitly select **Include currently available releases**.
 
 ![RSS subscription editor with category filters and its Save action](../images/en/rss-editor.png)
@@ -88,6 +90,10 @@ As the Owner, open **RSS → Follows**. The tabs filter the list by content type
 | XXX | With adult content enabled, enter a StashDB or TPDB ID. You can supply a title and studio if the service is unavailable. |
 
 Open **⋯ → Edit…** on a row to change its library, automatic download setting or delay. A release waiting for review has **Approve** and **Ignore** buttons. Ignoring a release keeps its follow active. A comic or adult release matched only by title always needs approval.
+
+### When a followed download stalls
+
+For a film or series, **Try another release** lets a follow resume searching after a confirmed download failure. In the web **Follows** header, **No progress for** sets the shared stall threshold in hours, from 1 to 720. The default is 72. The row shows the reason for a failure. A release carrying a dangerous executable beside the media can be blocked across follows. Removing its torrent from the client preserves its data. An uncertain send still waits for review.
 
 ## Assistant and MCP
 
