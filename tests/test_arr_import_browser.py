@@ -1,7 +1,8 @@
-"""Opt-in browser coverage of the Radarr import (#256, ADR-0036): the Importer button, the takeover
-choice and its confirmation, the sheet that follows the run, and the held follows of Suivis. Radarr
-is a fake at the network edge, as in tests/test_arr_import.py; qBittorrent, TMDb and the Indexers
-are the fakes of the follows tests. Nothing reaches a real client, Radarr or tracker."""
+"""Opt-in browser coverage of the Radarr and Sonarr import (#256, #259, ADR-0036): the Importer
+button, the takeover choice and its confirmation, the sheet that follows the run, and the held
+follows of Suivis. Radarr and Sonarr are fakes at the network edge, as in tests/test_arr_import.py;
+qBittorrent, TMDb and the Indexers are the fakes of the follows tests. Nothing reaches a real
+client, Radarr, Sonarr or tracker."""
 
 from __future__ import annotations
 
@@ -17,6 +18,8 @@ import pytest
 
 from tests.shell_support import shell_navigate, wait_for_server
 from tests.test_arr_import import HASH, KEY, SIZE, Radarr
+from tests.test_arr_import_sonarr import KEY as SONARR_KEY
+from tests.test_arr_import_sonarr import Sonarr, show
 from tests.test_arr_profiles import format_, profile, spec
 from tests.test_follows import KEY as INDEXER_KEY
 from tests.test_follows import DownloadingClient, FakeTmdb, Indexers
@@ -30,6 +33,7 @@ pytestmark = pytest.mark.skipif(os.getenv("TL_WEB_BROWSER") != "1", reason="opt-
 
 SHOTS = Path(os.environ.get("TL_SHOTS", "")) if os.environ.get("TL_SHOTS") else None
 URL = "http://radarr:7878"
+SONARR_URL = "http://sonarr:8989"
 
 
 class GatedRadarr(Radarr):
@@ -56,10 +60,17 @@ def served(tmp_path, monkeypatch):
     root = tmp_path / "media"
     root.mkdir()
     fake = GatedRadarr("/data/" + root.name)
+    sonarr = fake.sonarr = Sonarr()
+    sonarr.resources["rootfolder"] = []
+    sonarr.resources["importlistexclusion"] = []
+    sonarr.resources["series"] = [show(1, "Severance", "tv", "95396", [(1, True), (2, True)])]
+    sonarr.resources["episode"] = [{"id": 11, "seriesId": 1, "seasonNumber": 1, "episodeNumber": 1}]
 
     def route(request):
         if request.url.host == "radarr":
             return fake.handler(request)
+        if request.url.host == "sonarr":
+            return sonarr.handler(request)
         return indexers.handler(request)
 
     monkeypatch.setattr(
@@ -204,7 +215,7 @@ def test_import_waits_for_radarr_to_stop_then_hands_over(served):
         expect(rows.first).to_be_visible(timeout=15000)
         dune = rows.filter(has_text="Dune")
         expect(dune.locator(".follow-state")).to_have_text("Démarre quand Radarr s’arrête")
-        expect(rss.locator("#follows-body thead th").first).to_have_text("Film")
+        expect(rss.locator("#follows-body thead th").first).to_have_text("Titre")
         shot(page, "B-suivis-held")
         dune.get_by_role("button", name="Plus").click()
         search = rss.get_by_role("menuitem", name="Chercher maintenant")
@@ -384,4 +395,51 @@ def test_profiles_adopted_downloads_and_the_rollback(served):
         sheet.get_by_role("button", name="Fermer").click()
         expect(radarr.locator(".ai-summary")).to_contain_text("Annulé")
         assert fake.writes == [] and errors == []
+        browser.close()
+
+
+def test_the_sonarr_sheet_is_the_radarr_sheet_saying_sonarr(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    from torrentlinker.arr_sources import SourceConnection
+
+    app, base, fake = served
+    app.state.arr_import.connections.connect(
+        "sonarr", SourceConnection(url=SONARR_URL, api_key=SONARR_KEY), save=True
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 1020}, locale="fr-FR")
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        panel = open_radarr(page, base)
+        sonarr = panel.locator(".settings-card", has_text="Adresse").nth(0)
+        sonarr.get_by_role("button", name="Simuler l’importation").click()
+        importer = sonarr.get_by_role("button", name="Importer", exact=True)
+        importer.wait_for(timeout=15000)
+        expect(sonarr.locator("legend")).to_have_text("Reprise de Sonarr")
+        expect(sonarr.get_by_label("Attendre l’arrêt de Sonarr")).to_be_checked()
+        importer.click()
+        sheet = sonarr.locator("dialog.ai-sheet")
+        expect(sheet.locator(".ai-badge")).to_have_text(
+            "En attente de l’arrêt de Sonarr", timeout=15000
+        )
+        expect(sheet.get_by_text("Sonarr répond encore")).to_be_visible()
+        expect(sheet.get_by_text("Radarr")).to_have_count(0)
+        expect(sheet.locator(".ai-hint")).to_contain_text("docker stop sonarr")
+        expect(sheet.get_by_text("Réglages cochés")).to_be_visible()
+        expect(sheet.get_by_text("Épisodes à la diffusion")).to_be_visible()
+        expect(sheet.get_by_role("heading", name="Import de Sonarr")).to_be_visible()
+        shot(page, "S-waiting")
+        sheet.get_by_role("button", name="Fermer").click()
+        assert fake.sonarr.writes == [] and not any(m != "GET" for m, _ in fake.sonarr.requests)
+        # Suivis: the series follow starts when Sonarr stops.
+        shell_navigate(page, "feeds")
+        rss = page.frame_locator("#feeds-frame")
+        rss.get_by_role("tab", name="Suivis").click()
+        row = rss.locator("#follows-body tbody tr").filter(has_text="Severance")
+        expect(row.locator(".follow-state")).to_have_text(
+            "Démarre quand Sonarr s’arrête", timeout=15000
+        )
+        assert errors == []
         browser.close()

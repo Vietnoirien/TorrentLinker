@@ -6,6 +6,8 @@ import json
 import os
 import stat
 
+import pytest
+
 
 def test_import_preview_is_saved_privately_from_the_desktop(qtbot, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
@@ -53,7 +55,8 @@ def test_cancelling_the_desktop_save_writes_nothing(qtbot, tmp_path, monkeypatch
     assert list(tmp_path.glob("*.json")) == []
 
 
-def test_the_desktop_bridges_the_radarr_import(qtbot, tmp_path):
+@pytest.mark.parametrize("app", ["radarr", "sonarr"])
+def test_the_desktop_bridges_the_radarr_and_sonarr_imports(qtbot, tmp_path, app):
     from tests.settings_support import settings_page
 
     calls = []
@@ -88,16 +91,16 @@ def test_the_desktop_bridges_the_radarr_import(qtbot, tmp_path):
         ("rollback", {"run_id": "r1"}),
     ]
     for number, (action, value) in enumerate(steps, 1):
-        message = {"_client": client, "action": action, "app": "radarr"}
+        message = {"_client": client, "action": action, "app": app}
         if value is not None:
             message["value"] = value
         dialog.view.bridge.requestAsync(number, "arr", json.dumps(message))
     qtbot.waitUntil(lambda: len(answers) == 5, timeout=10000)
     assert sorted(calls) == [
-        ("clients", "radarr"),
-        ("rollback", "radarr", "r1"),
-        ("run", "radarr", False),
-        ("run", "radarr", True),
-        ("status", "radarr"),
+        ("clients", app),
+        ("rollback", app, "r1"),
+        ("run", app, False),
+        ("run", app, True),
+        ("status", app),
     ]
     assert all("error" not in answer for answer in answers)

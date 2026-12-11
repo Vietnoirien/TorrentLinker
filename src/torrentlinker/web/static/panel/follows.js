@@ -22,12 +22,12 @@
     sent: [say("Sent", "Envoyé"), "sent"],
     library: [say("In the library", "Dans la bibliothèque"), "lib"],
   });
-  // A film imported from Radarr stays inactive until Radarr stops (#256).
+  // A film or series imported from Radarr or Sonarr stays inactive until it stops (#256, #259).
   const heldText = (f) => say(`Starts when ${titleCase(f.held_source)} stops`, `Démarre quand ${titleCase(f.held_source)} s’arrête`);
   const titleCase = (name) => name ? name[0].toUpperCase() + name.slice(1) : "";
   const badge = (f, cls = "") => {
-    if (isSeries(f)) { const [t, k] = STATES()[seriesState(f)]; return el("span", t, `follow-state ${k} ${cls}`); }
     if (f.held_until_takeover) return el("span", heldText(f), `follow-state wait ${cls}`);
+    if (isSeries(f)) { const [t, k] = STATES()[seriesState(f)]; return el("span", t, `follow-state ${k} ${cls}`); }
     const [t, k] = STATES()[f.state]; return el("span", t, `follow-state ${k} ${cls}`);
   };
   const score = (r) => {
