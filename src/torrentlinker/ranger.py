@@ -980,6 +980,11 @@ class Board:
         from torrentlinker.organisation import example
 
         kinds = {"films": ["film"], "series": ["series"]}.get(lib["kind"], ["film", "series"])
+        if any(
+            str(f.path) == lib["path"] and f.kind == ContentKind.MUSIC
+            for f in self.library_folders()
+        ):
+            kinds = ["music"]  # a music library is named from the tags (#266)
         found = []
         for kind in kinds:
             template = self.organisation.template(Path(lib["path"]), kind)

@@ -15,7 +15,7 @@ from torrentlinker.ranger import Board, RangerQueue
 
 class Template(BaseModel):
     folder: str = Field(max_length=4096)
-    kind: str = Field(pattern="^(film|series)$")
+    kind: str = Field(pattern="^(film|series|music)$")
     template: str = Field(default="", max_length=300)
 
 

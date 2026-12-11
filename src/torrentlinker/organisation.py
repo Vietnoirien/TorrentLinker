@@ -18,11 +18,12 @@ from torrentlinker.film_names import volume_title
 
 TOKENS = (
     "{titre}", "{année}", "{tmdbid}", "{résolution}", "{codec}", "{source}", "{langue}",
-    "{saison}", "{épisode}", "{groupe}",
+    "{saison}", "{épisode}", "{groupe}", "{artiste}", "{album}", "{disque}", "{piste}",
 )  # fmt: skip
 DEFAULTS = {
     "film": "{titre} ({année}) [tmdbid-{tmdbid}]/{titre} ({année}) [tmdbid-{tmdbid}]",
     "series": "{titre} ({année})/Saison {saison}/{titre} S{saison}E{épisode}",
+    "music": "{artiste}/{album} ({année})/{piste} - {titre}",
 }
 SIDECARS = {".srt", ".nfo", ".jpg", ".png", ".vtt", ".ass", ".sub"}
 SAMPLE = {
@@ -36,6 +37,8 @@ SAMPLE = {
                "saison": "01", "épisode": "03", "qualité": "WEBDL-1080p",
                "qualité_complète": "WEBDL-1080p", "imdbid": "tt11280740", "tvdbid": "371980",
                "édition": "", "titre_épisode": "Hello, Ms. Cobel"},
+    "music": {"titre": "One More Time", "année": "2001", "artiste": "Daft Punk",
+              "album": "Discovery", "disque": "1", "piste": "01", "extension": ".flac"},
 }  # fmt: skip
 
 
@@ -79,11 +82,18 @@ _ALIASES: dict[str, tuple[str, Any]] = {
     "tvdb-id": ("tvdbid", _same), "tvdbid": ("tvdbid", _same),
     "edition tags": ("édition", _same),
     "release group": ("groupe", _same),
+    "artist name": ("artiste", _same), "artist cleanname": ("artiste", _clean_title),
+    "artist namethe": ("artiste", _the_last),
+    "album title": ("album", _same), "album cleantitle": ("album", _clean_title),
+    "album titlethe": ("album", _the_last),
+    "track title": ("titre", _same), "track cleantitle": ("titre", _clean_title),
 }  # fmt: skip
 _TITLE_NAMES = {name for name, (key, _) in _ALIASES.items() if key == "titre"} | {
     "series titleyear", "movie titleyear",
 }  # fmt: skip
-_SEASON_EPISODE = {"season": "saison", "episode": "épisode"}
+_SEASON_EPISODE = {
+    "season": "saison", "episode": "épisode", "track": "piste", "medium": "disque",
+}  # fmt: skip
 
 
 def _name(token: str) -> str:
@@ -257,7 +267,7 @@ def facts_of(body: dict[str, Any], filename: str) -> dict[str, str]:
 def example(template: str, kind: str) -> str:
     if template_error(template):
         return ""
-    return " / ".join(fill(template, SAMPLE[kind])) + ".mkv"
+    return " / ".join(fill(template, SAMPLE[kind])) + SAMPLE[kind].get("extension", ".mkv")
 
 
 class Organisation:

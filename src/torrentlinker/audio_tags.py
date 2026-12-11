@@ -25,6 +25,7 @@ KEYS = {
     "title": ("title", "TIT2", "Title"),
     "date": ("date", "TDRC", "WM/Year"),
     "track": ("tracknumber", "TRCK", "WM/TrackNumber"),
+    "disc": ("discnumber", "TPOS", "WM/PartOfSet"),
 }
 
 
@@ -42,6 +43,8 @@ class AudioTags:
     sample_rate: int  # Hz
     bits: int  # per sample; 0 for a lossy codec
     channels: int
+    disc: int = 1  # the disc this track is on; 1 when untagged
+    discs: int = 1  # how many discs its album has, when the disc tag says ("2/3"); else 1
 
     @property
     def lossless(self) -> bool:
@@ -73,6 +76,7 @@ def read_tags(path: Path) -> AudioTags | None:
 
     codec = _codec(audio)
     track = text("track").split("/")[0].strip()
+    disc, _, discs = text("disc").partition("/")
     return AudioTags(
         artist=text("artist"),
         album=text("album"),
@@ -86,6 +90,8 @@ def read_tags(path: Path) -> AudioTags | None:
         sample_rate=int(getattr(info, "sample_rate", 0) or 0),
         bits=int(getattr(info, "bits_per_sample", 0) or 0) if codec in LOSSLESS else 0,
         channels=int(getattr(info, "channels", 0) or 0),
+        disc=int(disc) if disc.strip().isdigit() and int(disc) > 0 else 1,
+        discs=int(discs) if discs.strip().isdigit() and int(discs) > 0 else 1,
     )
 
 
