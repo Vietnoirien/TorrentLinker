@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-members="{{ members_enabled }}">
+<html lang="en" data-members="{{ members_enabled }}" data-jellyfin="{{ jellyfin_enabled }}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -11,6 +11,8 @@
     <link rel="stylesheet" href="static/media.css" />
     <link rel="stylesheet" href="static/library.css" />
     <link rel="stylesheet" href="static/reseed.css" />
+    <link rel="stylesheet" href="static/panel/info.css" />
+    <script src="static/panel/info.js" defer></script>
     <script src="static/panel/toast.js" defer></script>
     <script src="static/app.js" defer></script>
     <script src="static/shell_host.js" defer></script>
@@ -77,6 +79,7 @@
           Forgot your password? Ask the owner for a new link.
         </p>
       </form>
+      <button type="button" id="login-jellyfin" hidden data-en="Sign in with Jellyfin" data-fr="Se connecter avec Jellyfin">Sign in with Jellyfin</button>
       <button type="button" class="linkish" id="login-owner" data-en="I am the owner" data-fr="Je suis le propriétaire">I am the owner</button>
     </section>
     <section id="who-screen" class="welcome who" aria-live="polite" hidden></section>

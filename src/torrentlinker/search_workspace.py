@@ -148,6 +148,16 @@ class SearchWorkspace:
                         "This category already has a folder or is outside the selection."
                     )
                 return self.setup.configure_download_folder(body["path"], category, save=True)
+        if action == "usenet-clients":
+            from torrentlinker.usenet_clients import UsenetClients
+
+            with self.setup.lock:
+                return {
+                    "clients": [
+                        {"id": c.id, "name": c.name, "kind": c.kind.value, "category": c.category}
+                        for c in UsenetClients(self.setup).enabled()
+                    ]
+                }
         if action == "usenet-send":
             from torrentlinker.usenet_clients import send_release
 

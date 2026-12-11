@@ -383,4 +383,7 @@ def test_lidarr_has_a_preview_and_a_connection_like_the_others(lidarr):
     preview = answer.json()
     assert preview["source"]["app"] == "lidarr" and preview["counts"]["imported"] >= 1
     assert preview["profiles"][0]["release_score"]["name"] == "Lidarr · Lossless"
+    run(lidarr)
+    saved = lidarr.browser.get("/api/arr/lidarr/import").json()
+    assert saved["metadata_profiles"] == [{"id": 1, "name": "Standard", "types": ["album", "ep"]}]
     assert lidarr.lidarr.writes == []

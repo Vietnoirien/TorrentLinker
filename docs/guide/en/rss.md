@@ -76,6 +76,19 @@ Each preview reports exclusions, unknown fields, deterministic ranks and the wor
 
 Preferred fields omitted from `priorities` are appended in their declared order, so a format or platform preference is never silently ignored. The same applies to `size` when `prefer_small` is enabled.
 
+## Follow a title, artist or author
+
+As the Owner, open **RSS → Follows**. The tabs filter the list by content type. Use the sidebar to see which releases need review. Start a film or series follow from its page in **Media**. For the other types, choose **Follow…**.
+
+| Tab | How to start a follow |
+| --- | --- |
+| Music | Choose **Artist** or **Album**, search MusicBrainz by name and select a result. For an artist, choose the album types and whether to include existing albums. |
+| Books | Choose **Book** or **Author** and search the installed offline Open Library catalogue. Select a result and rank the formats you want. To enter a book's ISBN, open **Advanced**. |
+| Comics | Enter a ComicVine volume ID or URL. Choose whether to include issues already published. |
+| XXX | With adult content enabled, enter a StashDB or TPDB ID. You can supply a title and studio if the service is unavailable. |
+
+Open **⋯ → Edit…** on a row to change its library, automatic download setting or delay. A release waiting for review has **Approve** and **Ignore** buttons. Ignoring a release keeps its follow active. A comic or adult release matched only by title always needs approval.
+
 ## Assistant and MCP
 
 Use `list_feeds`, `preview_feed`, `refresh_feed`, `feed_inbox` and `compare_feed_clients` to inspect discovery and clients. `select_feed_items` saves an exact durable selection; `get_feed_selections` recovers its ID after context loss. `process_feed_action` handles subscription save/edit/pause/delete, mark actions, rule evaluation and enqueueing a saved selection through existing owner permissions. Supply stable request IDs for mutations. Native search filters are not RSS parameters. Automatic polling and dispatch do not call an LLM.

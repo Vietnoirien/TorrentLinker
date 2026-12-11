@@ -64,6 +64,21 @@ def test_a_member_is_offered_a_follow_for_an_airing_series_and_it_waits_for_the_
     assert follow(lodge, "lea").status_code == 409  # one follow per Member and series
 
 
+def test_review_marks_the_owners_existing_series_follow_as_free(lodge):
+    member(lodge.app, "lea", *ALLOWED)
+    assert follow(lodge, "lea").is_success
+    as_owner(lodge.browser)
+    assert (
+        lodge.browser.get("/api/member-follows/review").json()["follows"][0]["owner_follows"]
+        is False
+    )
+    assert lodge.browser.post("/api/follows/series", json={"tmdb": SHOW}).is_success
+    assert (
+        lodge.browser.get("/api/member-follows/review").json()["follows"][0]["owner_follows"]
+        is True
+    )
+
+
 ORIGINAL = SeriesTmdb.details
 
 

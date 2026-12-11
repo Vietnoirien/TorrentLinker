@@ -6,13 +6,18 @@ function requestReleaseTable(options, selected, choose) {
     const th = requestNode("th", label); th.scope = "col"; heading.append(th);
   }
   const body = table.createTBody();
+  const best = Math.max(...options.map(r => r.score ?? -Infinity));
   for (const release of options) {
     const tr = body.insertRow(), label = requestNode("label"), input = requestNode("input");
     input.type = "radio"; input.name = "request-release"; input.checked = release.hash === selected;
     input.onchange = () => choose(release.hash);
     label.append(input, document.createTextNode(release.name)); tr.insertCell().append(label);
     const decimal = v => v == null ? "—" : Number(v).toLocaleString(undefined, {maximumFractionDigits: 2});
-    for (const value of [release.tracker || "—", requestBytes(release.size), release.seeders ?? "—", release.score ?? "—", decimal(release.torrent_note), decimal(release.estimated_zen_per_day)]) tr.insertCell().textContent = value;
+    if (release.score != null && release.score === best) label.append(" ", requestNode("span", say("Best score", "Meilleur score"), "request-best"));
+    const tracker = tr.insertCell();
+    if (release.tracker) tracker.append(requestNode("span", release.tracker, `tag tracker ${release.tracker === "c411" ? "c411" : "indexer"}`));
+    else tracker.textContent = "—";
+    for (const value of [requestBytes(release.size), release.seeders ?? "—", release.score ?? "—", decimal(release.torrent_note), decimal(release.estimated_zen_per_day)]) tr.insertCell().textContent = value;
   }
   scroll.append(table);
   const assumptions = options.find(r => r.hash === selected)?.zen_assumptions;

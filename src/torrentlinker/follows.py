@@ -1536,6 +1536,21 @@ class Follows:
                 return self.settings()
             if method in ("POST", "PUT"):
                 return self.set_settings(body)
+        if parts in (["music-search"], ["book-search"]) and method == "GET":
+            term = query.get("q", "").strip()
+            music = parts == ["music-search"]
+            kind = query.get("type", "artist" if music else "book")
+            if kind not in (("artist", "album") if music else ("book", "author")):
+                raise ValueError("Unknown search type.")
+            if len(term) > 200:
+                raise ValueError("Search names must be at most 200 characters.")
+            if len(term) < 2:
+                return {"results": []}
+            catalogue = self.music.client() if music else self.books.client()
+            try:
+                return {"results": catalogue.search(term, kind)}
+            except FileNotFoundError as error:
+                raise ValueError("The offline Open Library catalogue is not installed.") from error
         if parts == ["tmdb-search"] and method == "GET":
             return {"rows": self.tmdb_search(query.get("q", ""))}
         if len(parts) == 1 and method == "DELETE":

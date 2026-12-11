@@ -148,6 +148,7 @@ class SequentialVideo(BaseModel):
 
 
 class Login(BaseModel):
+    provider: Literal["local", "jellyfin"] = "local"
     password: str = Field(max_length=1024)
     login: str = Field(default="", max_length=100)  # empty: the Owner's startup password
     screen: str = Field(default="", max_length=60)  # "Cet écran est partagé": its name
@@ -955,6 +956,18 @@ def create_app(
         session_cookie(response, accounts.open_session(account), SESSION_IDLE)
         return response
 
+    from torrentlinker.jellyfin_members import JellyfinMembers
+    from torrentlinker.web.jellyfin_members import jellyfin_routes
+
+    jellyfin = (
+        JellyfinMembers(accounts, media_servers)
+        if members_enabled and sessions is not None
+        else None
+    )
+    if jellyfin is not None:
+        app.state.jellyfin_members = jellyfin
+        jellyfin_routes(app, jellyfin)
+
     requests = Requests(accounts)
     if members_enabled:
         requests.recover_sends()
@@ -1195,7 +1208,24 @@ def create_app(
             return JSONResponse(
                 {"detail": f"Too many attempts. Try again in {minutes} min."}, status_code=429
             )
-        if name:
+        if body.provider == "jellyfin":
+            if jellyfin is None or not jellyfin.enabled_server():
+                raise HTTPException(404, "Jellyfin sign-in is unavailable.")
+            if not name or not body.password or body.screen:
+                raise HTTPException(400, "Enter your Jellyfin sign-in name and password.")
+            try:
+                linked = jellyfin.sign_in(name, body.password)
+            except PermissionError:
+                linked = ""
+            except LookupError:
+                raise HTTPException(404, "Jellyfin sign-in is unavailable.") from None
+            except ValueError as exc:
+                raise HTTPException(502, str(exc)) from exc
+            if linked is None:
+                throttle.succeeded(*keys)
+                return JSONResponse({"pending": True}, status_code=202)
+            account = linked
+        elif name:
             account = accounts.verify(name, body.password) or ""
         else:
             account = OWNER if sessions.verify(body.password) else ""
@@ -2455,6 +2485,9 @@ def create_app(
         html = (assets / "index.html").read_text(encoding="utf-8")
         return HTMLResponse(
             versioned(html)
+            .replace(
+                "{{ jellyfin_enabled }}", str(bool(jellyfin and jellyfin.enabled_server())).lower()
+            )
             .replace("{{ app_version }}", app_version)
             .replace("{{ members_enabled }}", str(members_enabled).lower())
         )

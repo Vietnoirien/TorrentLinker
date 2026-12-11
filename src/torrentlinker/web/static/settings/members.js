@@ -172,6 +172,9 @@ function memberField(parent, label, value, change, type = "text") {
 }
 async function settingsMembers(root) {
   memberState.data = await memberApi("members");
+  if (memberState.data.you === "owner" && !memberState.data.proxy) {
+    memberState.data.jellyfin = await memberApi("members/jellyfin/state");
+  }
   if (!root.isConnected) return;
   drawMembers(root);
 }
@@ -213,7 +216,50 @@ function drawMembers(root) {
   );
   intro.append(actions);
   root.append(intro, ownerCard(root));
+  if (data.jellyfin) root.append(jellyfinCard(root, data.jellyfin));
   for (const member of data.members) root.append(memberCard(root, member));
+}
+function jellyfinCard(root, state) {
+  const card = element("section", undefined, "settings-card");
+  card.append(element("h3", say("Jellyfin sign-in", "Connexion Jellyfin")));
+  const redraw = () => settingsMembers(root);
+  memberCheck(card, say("Allow members to sign in with Jellyfin", "Autoriser les membres à se connecter avec Jellyfin"), state.enabled, !state.configured,
+    async (enabled) => {
+      try { await memberApi("members/jellyfin/settings", { enabled }); }
+      catch (error) { toast(error.message); }
+      await redraw();
+    });
+  card.append(element("p", state.configured
+    ? say("Linked members imported from Seerr can sign in without an invitation.", "Les membres importés de Seerr qui ont un compte Jellyfin lié peuvent se connecter sans invitation.")
+    : say("Connect Jellyfin in Connections → Media servers.", "Connectez Jellyfin dans Connexions → Serveurs multimédia."), "muted"));
+  for (const user of state.pending) {
+    const row = element("div", undefined, "settings-actions");
+    row.append(element("span", user.name + " · " + say("awaiting approval", "en attente")));
+    for (const approve of [true, false]) row.append(button(approve ? say("Approve", "Approuver") : say("Refuse", "Refuser"), async () => {
+      await memberApi("members/jellyfin/review", { id: user.id, approve });
+      await redraw();
+    }));
+    card.append(row);
+  }
+  return card;
+}
+function memberJellyfin(root, member, state) {
+  const row = element("div", undefined, "settings-actions");
+  const current = state.linked[member.id];
+  row.append(element("span", "Jellyfin · " + (current?.name || say("Unlinked", "Aucun compte lié"))));
+  row.append(button(say("Link account", "Lier le compte"), async () => {
+    const choices = await memberApi("members/jellyfin/choices");
+    const select = element("select");
+    select.setAttribute("aria-label", say("Jellyfin account", "Compte Jellyfin"));
+    select.add(new Option(say("Unlinked", "Aucun compte lié"), ""));
+    for (const user of choices) select.add(new Option(user.name, user.id));
+    select.value = current?.id || "";
+    row.replaceChildren(select, button(say("Save", "Enregistrer"), async () => {
+      await memberApi("members/jellyfin/link", { account: member.id, user: select.value });
+      await settingsMembers(root);
+    }));
+  }));
+  return row;
 }
 function ownerCard(root) {
   const data = memberState.data;
@@ -421,6 +467,7 @@ function memberCard(root, member) {
     );
   card.append(head, tags);
   if (editing) card.append(memberEditor(root, memberState.draft));
+  if (memberState.data.jellyfin?.enabled) card.append(memberJellyfin(root, member, memberState.data.jellyfin));
   return card;
 }
 function memberEditor(root, draft) {

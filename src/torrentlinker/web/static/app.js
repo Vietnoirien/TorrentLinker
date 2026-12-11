@@ -861,13 +861,20 @@ async function enter() {
   if (state.setup.configured && parts[0] !== "media") await job({ kind: "refresh" }, loadTorrents);
   await pollJobs();
 }
+let jellyfinSignIn = false;
 $("login-form").onsubmit = async (e) => {
   e.preventDefault();
   $("login-error").textContent = "";
   try {
     const screen = $("login-shared").checked ? $("login-screen-name").value.trim() : "";
     const login = $("login-name").hidden ? "" : $("login-name").value.trim();
-    await api("login", { login, password: $("login-password").value, screen });
+    const result = await api("login", { login, password: $("login-password").value, screen,
+      ...(jellyfinSignIn ? { provider: "jellyfin" } : {}) });
+    if (result?.pending) {
+      $("login-password").value = "";
+      $("login-error").textContent = say("Your access request is waiting for the owner’s approval.", "Votre demande d’accès attend l’accord du propriétaire.");
+      return;
+    }
     $("login-password").value = "";
     await enter();
   } catch (error) {
@@ -888,9 +895,14 @@ const ownerSignIn = () => `owner@${location.host}`;
 function loginMode(owner = localStorage.getItem("tl-sign-in") === "owner") {
   const enabled = document.documentElement.dataset.members === "true";
   if (!enabled) owner = true;
+  if (owner) jellyfinSignIn = false;
+  $("login-jellyfin").hidden = owner || document.documentElement.dataset.jellyfin !== "true";
   $("login-owner").hidden = !enabled;
-  $("login-shared").closest("label").hidden = !enabled;
-  if (!enabled) $("login-shared").checked = false;
+  $("login-shared").closest("label").hidden = !enabled || jellyfinSignIn;
+  if (!enabled || jellyfinSignIn) {
+    $("login-shared").checked = false;
+    $("login-screen-name").hidden = $("login-screen-name-label").hidden = $("login-screen-help").hidden = true;
+  }
   localStorage.setItem("tl-sign-in", owner ? "owner" : "member");
   $("login-name").hidden = $("login-name-label").hidden = owner;
   if (owner) $("login-name").value = ownerSignIn();
@@ -901,9 +913,19 @@ function loginMode(owner = localStorage.getItem("tl-sign-in") === "owner") {
     ? ["The password chosen when starting the server.", "Le mot de passe choisi au démarrage du serveur."]
     : ["Forgot your password? Ask the owner for a new link.", "Mot de passe oublié ? Demandez un nouveau lien au propriétaire."]));
   text($("login-owner"), ...(owner ? ["I am a member", "Je suis membre"] : ["I am the owner", "Je suis le propriétaire"]));
+  text($("login-jellyfin"), ...(jellyfinSignIn ? ["Use TorrentLinker password", "Utiliser le mot de passe TorrentLinker"] : ["Sign in with Jellyfin", "Se connecter avec Jellyfin"]));
+  text($("login-name-label"), ...(jellyfinSignIn ? ["Jellyfin username", "Identifiant Jellyfin"] : ["Sign-in name", "Identifiant"]));
+  if (jellyfinSignIn) text($("login-password-label"), "Jellyfin password", "Mot de passe Jellyfin");
+  $("login-help").hidden = jellyfinSignIn;
   $("login-error").textContent = "";
   translate();
 }
+$("login-jellyfin").onclick = () => {
+  jellyfinSignIn = !jellyfinSignIn;
+  $("login-password").value = "";
+  loginMode(false);
+  $("login-name").focus();
+};
 $("login-owner").onclick = () => loginMode($("login-name").hidden === false);
 loginMode();
 async function logout() {

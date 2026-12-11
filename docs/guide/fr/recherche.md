@@ -34,6 +34,12 @@ Les **Affiches** viennent de TMDB. L’application les récupère quelques-unes 
 
 Sélectionnez des lignes (la barre de sélection apparaît en bas) puis cliquez sur **Ajouter la sélection à la file**. Choisissez un dossier de téléchargement dans la barre ou laissez-le vide pour utiliser les dossiers par catégorie des Paramètres. **Ouvrir dans des onglets** et **Ouvrir sur le site** agissent sur la sélection. Le bouton de téléchargement d’une ligne ajoute uniquement ce torrent. Dans la page web, l’ajout vous laisse sur Recherche et la ligne affiche **En file**.
 
+### Envoyer une release Usenet
+
+Sélectionnez un indexeur **Newznab** sous le champ de recherche. Les résultats Usenet affichent **NZB** à la place du nombre de sources. Cliquez sur **Envoyer à…** sur la release, puis choisissez un client SABnzbd ou NZBGet actif. Le menu indique sa catégorie si vous en avez configuré une. Le client reçoit immédiatement le NZB.
+
+Pour ajouter ou activer un client, ouvrez **Paramètres → Connexions → Usenet**, puis revenez au résultat de recherche.
+
 ### Filtres par catégorie
 
 Pour c411, les catégories et les options de recherche proviennent de son API native. Sélectionnez une catégorie pour afficher ses filtres. Films & Vidéos propose résolution, source, HDR, codec, audio, canaux, langue et profil ; les séries proposent aussi saison et épisode. L’année, la team, l’uploader, l’exclusivité et le tri sont disponibles dans toutes les catégories. Changer de catégorie retire les filtres incompatibles. Les autres indexeurs conservent leur recherche Torznab : un menu de catégories et des pastilles, sans filtres natifs.

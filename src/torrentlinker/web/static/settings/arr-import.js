@@ -4,12 +4,13 @@
 // that follows the run. The sheet is the same for both: ARR names the Source it is drawing, and the
 // texts written for Radarr say "Radarr" where Sonarr's say "Sonarr".
 const ARR = { app: "radarr", name: "Radarr" };
-const arrUse = (app) => { ARR.app = app; ARR.name = { sonarr: "Sonarr", lidarr: "Lidarr" }[app] || "Radarr"; };
+const arrUse = (app) => { ARR.app = app; ARR.name = { sonarr: "Sonarr", lidarr: "Lidarr", whisparr: "Whisparr" }[app] || "Radarr"; };
 const arrSeries = () => ARR.app === "sonarr";
 const arrMusic = () => ARR.app === "lidarr";
 const ARR_SERIES = [["Your films are imported", "Your series are imported"], ["Vos films sont importés", "Vos séries sont importées"]];
 const ARR_MUSIC = [["Your films are imported", "Your artists are imported"], ["Vos films sont importés", "Vos artistes sont importés"], ["Reads films,", "Reads artists, albums,"], ["Lit les films,", "Lit les artistes, les albums,"]];
-const arrText = (text) => (arrMusic() ? ARR_MUSIC : arrSeries() ? ARR_SERIES : []).reduce((t, [film, other]) => t.replace(film, other), text.replaceAll("Radarr", ARR.name));
+const ARR_ADULT = [["Your films are imported", "Your titles are imported"], ["Vos films sont importés", "Vos titres sont importés"], ["Reads films,", "Reads titles,"], ["Lit les films,", "Lit les titres,"]];
+const arrText = (text) => (arrMusic() ? ARR_MUSIC : arrSeries() ? ARR_SERIES : ARR.app === "whisparr" ? ARR_ADULT : []).reduce((t, [film, other]) => t.replace(film, other), text.replaceAll("Radarr", ARR.name));
 const arrSay = (en, fr) => say(arrText(en), arrText(fr));
 const arrNumber = (n) => Number(n).toLocaleString(arrSay("en-GB", "fr-FR"));
 const arrReasons = () => ({
@@ -17,6 +18,11 @@ const arrReasons = () => ({
   read: arrSay("Read from Radarr", "Lu dans Radarr"),
   wanted_film: arrSay("Wanted film followed", "Film voulu suivi"),
   wanted_series: arrSay("Wanted series followed", "Série voulue suivie"),
+  missing_stash_or_tpdb_id: arrSay("No StashDB or TPDB id", "Sans identifiant StashDB ou TPDB"),
+  adult_naming: arrSay("Adult naming skipped", "Le nom des fichiers adultes n’est pas repris"),
+  usenet_client: arrSay("Usenet client connected", "Client Usenet connecté"),
+  connect_usenet_client: arrSay("Connect a Usenet client", "Connectez un client Usenet"),
+  wanted_title: arrSay("Wanted title", "Titre voulu"),
   wanted_artist: arrSay("Monitored artist followed", "Artiste surveillé suivi"),
   wanted_album: arrSay("Wanted album followed", "Album voulu suivi"),
   missing_musicbrainz_id: arrSay("No MusicBrainz id", "Sans identifiant MusicBrainz"),
@@ -85,6 +91,8 @@ function arrControls(onImport) {
     if (takeover === "disable") {
       try {
         const clients = (await request("arr", { action: "download-clients", app: ARR.app })).filter((c) => c.enabled);
+        if (!go.isConnected) return;
+        arrUse(app);
         if (!(await arrConfirmDisable(clients))) return;
       } catch (problem) { TLToast.error(problem); return; }
     }
@@ -279,7 +287,7 @@ function arrBody(imp, onRollback) {
   body.append(arrBuckets(imp));
   if (arrState(imp) === "rolled") body.append(arrKept(imp));
   else body.append(arrTicked(imp));
-  if (imp.profiles?.length) { const p = arrProfiles(imp.profiles); p.classList.add("ai-wide"); body.append(p); }
+  if (imp.profiles?.length) { const p = arrProfiles(imp.profiles, imp.metadata_profiles); p.classList.add("ai-wide"); body.append(p); }
   if (arrState(imp) === "done" && onRollback) { const bar = arrRollbackBar(imp, onRollback); bar.classList.add("ai-wide"); body.append(bar); }
   return body;
 }
@@ -292,6 +300,14 @@ const arrBlank = () => ({
 const arrFields = () => ({ quality: arrSay("Quality", "Qualité"), audio: arrSay("Language", "Langue"), group: arrSay("Release group", "Groupe de release"), size: arrSay("Size", "Taille") });
 const arrGo = (bytes) => `${Math.round(bytes / 1024 ** 3 * 10) / 10}`.replace(".", arrSay(".", ",")) + arrSay(" GB", " Go");
 function arrRulesText(profile) {
+  if (arrMusic()) {
+    const required = profile.rules?.required?.format, preferred = profile.rules?.preferred?.format;
+    const formats = required?.length ? required : preferred;
+    const preference = formats?.length
+      ? (required?.length ? arrSay("Requires ", "Exige ") : arrSay("Prefers ", "Préfère ")) + (formats.includes("FLAC") ? arrSay("lossless", "sans perte") : arrSay("lossy", "avec perte"))
+      : arrSay("Any format", "Tous les formats");
+    return preference + " · " + arrSay("no upgrade", "pas de mise à niveau");
+  }
   const rules = profile.rules || {}, quality = rules.required?.quality || [], parts = [];
   if (quality.length) parts.push(arrSay("Requires ", "Exige ") + quality.join(arrSay(" or ", " ou ")));
   else parts.push(arrSay("Accepts every quality", "Accepte toutes les qualités"));
@@ -345,17 +361,29 @@ function arrProfileRow(profile) {
   }
   return details;
 }
-const arrProfilesTip = () => arrSay("Each Radarr quality profile becomes a ReleaseScore profile: allowed qualities, cutoff and size limits are translated, and so are the custom formats that test resolution, source, language, release group or size.", "Chaque profil de qualité de Radarr devient un profil ReleaseScore : qualités autorisées, seuil et limites de taille sont traduits, tout comme les formats personnalisés qui testent la résolution, la source, la langue, le groupe de release ou la taille.");
-function arrProfiles(profiles) {
+const arrProfilesTip = () => arrMusic() ? arrSay("The follow uses the formats allowed by this Lidarr profile.", "Le suivi reprend les formats autorisés par ce profil Lidarr.") : arrSay("Each Radarr quality profile becomes a ReleaseScore profile: allowed qualities, cutoff and size limits are translated, and so are the custom formats that test resolution, source, language, release group or size.", "Chaque profil de qualité de Radarr devient un profil ReleaseScore : qualités autorisées, seuil et limites de taille sont traduits, tout comme les formats personnalisés qui testent la résolution, la source, la langue, le groupe de release ou la taille.");
+function arrProfiles(profiles, metadata = []) {
   const list = element("div", undefined, "ai-profiles"), wrap = element("div");
   for (const profile of profiles) list.append(arrProfileRow(profile));
   wrap.append(arrHeading(arrSay("Quality profiles", "Profils de qualité") + " · " + profiles.length, arrProfilesTip()), list);
+  if (metadata.length) {
+    wrap.append(arrHeading(arrSay("Metadata profiles", "Profils de métadonnées")));
+    const labels = { album: "Album", ep: "EP", single: "Single", live: "Live", compilation: "Compilation", other: arrSay("Other", "Autre") };
+    for (const profile of metadata) {
+      const row = element("details", undefined, "ai-profile");
+      row.append(element("summary", "Lidarr · " + profile.name),
+        element("p", arrSay("Album types: ", "Types d’albums : ") + profile.types.map(type => labels[type] || type).join(", "), "ai-rules"));
+      wrap.append(row);
+    }
+  }
   return wrap;
 }
 
 // ---- #258: downloads adopted at import, and the rollback ---------------------------------------------------
 const ARR_ADOPTED_SHOWN = 6;
 const arrAdoptReasons = () => ({
+  usenet_missing: arrSay("Usenet download not found", "Téléchargement Usenet introuvable"),
+  adopted: arrSay("Adopted", "Adopté"),
   usenet: arrSay("Usenet: out of scope", "Usenet : hors du périmètre"),
   torrent_missing: arrSay("Torrent not found", "Torrent introuvable"),
   no_follow: arrSay("No follow", "Sans suivi"),
@@ -488,10 +516,11 @@ function arrImportFlow(app) {
   let timer = 0;
   const rollback = async (runId) => {   // the rollback answers with its own result: the sheet shows the run's status
     arrUse(app);
-    await request("arr", { action: "rollback", app: ARR.app, value: { run_id: runId } });
-    render(await request("arr", { action: "import-status", app: ARR.app }));
+    await request("arr", { action: "rollback", app, value: { run_id: runId } });
+    render(await request("arr", { action: "import-status", app }));
   };
   const render = (imp) => {
+    if (!flow.isConnected) return;
     arrUse(app);
     summary.hidden = false;
     content.replaceChildren(arrBody(imp, rollback));
@@ -505,7 +534,7 @@ function arrImportFlow(app) {
     timer = setInterval(async () => {
       if (!flow.isConnected) { clearInterval(timer); timer = 0; return; }
       try {
-        const next = await request("arr", { action: "import-status", app: ARR.app });
+        const next = await request("arr", { action: "import-status", app });
         if (next.status) render(next);
       } catch {}
     }, 2000);
@@ -516,7 +545,7 @@ function arrImportFlow(app) {
     sheet.showModal();
     poll();
     try {
-      render(await request("arr", { action: "import", app: ARR.app, value: confirmed ? { confirm_disable_clients: true } : {} }));
+      render(await request("arr", { action: "import", app, value: confirmed ? { confirm_disable_clients: true } : {} }));
     } catch (error) {
       clearInterval(timer); timer = 0;
       throw error;
@@ -524,7 +553,7 @@ function arrImportFlow(app) {
   };
   controls.hidden = true;
   controls.append(arrControls(start));
-  request("arr", { action: "import-status", app: ARR.app }).then((imp) => {
+  request("arr", { action: "import-status", app }).then((imp) => {
     if (!imp.status) return;
     render(imp);
     if (!["done", "rolled"].includes(arrState(imp))) poll();
@@ -542,7 +571,7 @@ function arrImportFlow(app) {
       const lead = element("p", undefined, "muted");
       lead.append(arrSay("What the import will do. Nothing is written yet.", "Ce que fera l’import. Rien n’est encore écrit."));
       badge.className = "ai-badge"; badge.textContent = arrSay("Dry run", "Simulation");
-      content.replaceChildren(lead, arrProfiles(report.profiles));
+      content.replaceChildren(lead, arrProfiles(report.profiles, report.metadata_profiles));
       sheet.showModal();
     };
     controls.querySelector(".ai-go").append(open);

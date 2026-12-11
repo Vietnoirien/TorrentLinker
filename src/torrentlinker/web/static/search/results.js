@@ -616,6 +616,31 @@ function downloadButton(row) {
   };
   return b;
 }
+// Proposé (#290): a Usenet release is not queued; it is sent to a Usenet client (POST search/workspace/usenet-send).
+function usenetButton(row) {
+  const box = element("div", undefined, "usenet-send");
+  const b = element("button", say("Send to…", "Envoyer à…"), "usenet-send-button");
+  b.type = "button"; b.setAttribute("aria-haspopup", "menu");
+  const menu = element("div", undefined, "usenet-menu"); menu.hidden = true; menu.setAttribute("role", "menu");
+  b.onclick = (event) => {
+    event.stopPropagation();
+    guard(async () => {
+      if (!menu.hidden) { menu.hidden = true; return; }
+      const { clients } = await request("usenet-clients");
+      menu.replaceChildren();
+      if (!clients.length) { menu.append(element("p", say("Connect SABnzbd or NZBGet in the settings first.", "Connectez SABnzbd ou NZBGet dans les réglages d’abord."), "muted")); }
+      for (const c of clients) {
+        const item = element("button", undefined, "usenet-item"); item.type = "button"; item.setAttribute("role", "menuitem");
+        item.append(element("strong", c.kind === "sabnzbd" ? "SABnzbd" : "NZBGet"), element("small", c.category ? `${c.name} · ${say("category", "catégorie")} ${c.category}` : c.name));
+        item.onclick = (e) => { e.stopPropagation(); menu.hidden = true; guard(async () => { await request("usenet-send", { hash: row.hash, usenet_client: c.id }); toast(say(`Sent to ${c.name}.`, `Envoyé à ${c.name}.`)); }); };
+        menu.append(item);
+      }
+      menu.hidden = false;
+    });
+  };
+  box.append(b, menu);
+  return box;
+}
 function cover(row, info) {
   const box = element("div", undefined, "cover");
   const label = (row.native_category_label || "?").split(" / ").pop();
@@ -653,6 +678,7 @@ function richRow(row) {
   const check = document.createElement("input");
   check.type = "checkbox";
   check.checked = state.searchSelected.has(row.hash);
+  check.disabled = row.protocol === "usenet";
   check.setAttribute("aria-label", row.title);
   check.onchange = () => {
     check.checked
@@ -665,6 +691,7 @@ function richRow(row) {
   const main = element("div", undefined, "sr-main");
   const line1 = element("div", undefined, "sr-line");
   if (row.tracker) line1.append(trackerBadge(row));
+  if (row.protocol === "usenet") line1.append(element("span", "NZB", "tag tag-nzb")); // Proposé (#290)
   const badge = (row.native_category_label || "").split(" / ").pop();
   if (badge) {
     const b = element("span", badge, "tag kind");
@@ -708,6 +735,9 @@ function richRow(row) {
     element("span", undefined, "sr-peers"),
     bar,
   );
+  // Proposé (#290): a Usenet release has no seeders or leechers: "NZB" takes their place.
+  if (row.protocol === "usenet") { bar.remove(); stats.querySelector(".sr-peers").append(element("span", "NZB", "nzb-peers")); }
+  else
   stats
     .querySelector(".sr-peers")
     .append(
@@ -761,7 +791,7 @@ function richRow(row) {
     stats,
     when,
     zen,
-    downloadButton(row),
+    row.protocol === "usenet" ? usenetButton(row) : downloadButton(row),
   );
   return el;
 }
@@ -854,16 +884,16 @@ function compactColumns() {
     {
       label: "Seeders",
       sortKey: "seeds",
-      render: (r) => num0(r.seeders, "up"),
+      render: (r) => (r.protocol === "usenet" ? element("span", "NZB", "nzb-peers") : num0(r.seeders, "up")), // Proposé (#290)
     },
     {
       label: "Leechers",
       sortKey: "leech",
-      render: (r) => num0(SS.listing[r.hash]?.leechers ?? r.leechers, "down"),
+      render: (r) => r.protocol === "usenet" ? "" : num0(SS.listing[r.hash]?.leechers ?? r.leechers, "down"),
     },
     { label: "≈ Zen / j", render: (r) => num(r.zen) },
     { label: "≈ Note", render: (r) => num(r.note) },
-    { label: "", render: (r) => downloadButton(r) },
+    { label: "", render: (r) => r.protocol === "usenet" ? usenetButton(r) : downloadButton(r) },
   ];
 }
 

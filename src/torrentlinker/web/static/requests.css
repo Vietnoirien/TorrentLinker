@@ -42,3 +42,15 @@
 #request-storage:empty{display:none}@media(max-width:850px){.request-review-layout{grid-template-columns:minmax(0,1fr)}}
 
 .request-ring.unlimited{background:var(--pf-brand)}
+
+.request-best { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #dcf6e8; color: #11633f; }
+.request-comparison .tag.indexer { background: #e8eef9; color: #2a4a8a; }
+.request-nocatalogue { font-weight: 600; color: var(--muted, #6b7b87); }
+.request-follows { margin: 12px 0; }
+.request-follow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line, #dde3e8); }
+.request-follow small { display: block; opacity: .75; }
+.request-follow-free { color: #11633f; font-weight: 600; }
+.request-follows table { width: 100%; margin-top: 6px; }
+.request-follows td { padding: 6px 8px; vertical-align: top; border-top: 1px solid var(--line, #dde3e8); }
+.request-follows td small { display: block; font-family: ui-monospace, monospace; font-size: 11px; opacity: .75; }
+.request-searching { padding: 18px 4px; font-weight: 600; opacity: .8; }

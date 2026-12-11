@@ -261,6 +261,8 @@ With Members off, the startup password or a trusted proxy still signs in as the 
 
 The Owner opens **Settings → Users** to create a Member, choose their Permissions (features, Library Folders, Content Kinds, adult content, making or accepting Requests, managing Members) and send an invitation link. A Member signs in with their own name and password, sees only what their Permissions allow, and manages their password, Viewers and PINs under **My account**.
 
+To offer **Sign in with Jellyfin**, connect the server in **Settings → Connections → Media servers**, then enable Jellyfin sign-in in **Users**. You can link a Jellyfin user to an existing Member. Members imported from Seerr with a matching Jellyfin identity can sign in without an invitation. A new Jellyfin user waits for your approval. After approving the user, grant Permissions on their Member card.
+
 - **Viewers and Shared Screens.** A Viewer watches under an account without signing in, with their own progress and playlists. A browser marked as a Shared Screen asks who is watching; a less restricted Viewer needs a PIN.
 - **Age Ratings.** Films and series carry a minimum age (All audiences, −10, −12, −16, −18). A Member's age limit hides anything above it, and unrated titles under any limit.
 - **Requests and Wishes.** A Member browses **On the tracker** in Media (see [Media](media.md)) and asks the owner for a film; they never choose the release. An Approver (the Owner, or a Member allowed to) chooses it from the film's releases, the pre-selected one first, and it goes to the Torrent Client at once, or refuses it with a note. Members asking for the same film share one Request and its quota. A Wish asks for a title the tracker does not have; an Approver can match it to a film later.

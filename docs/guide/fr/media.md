@@ -66,6 +66,14 @@ La fiche d'un film montre son synopsis, ses genres, sa durée et sa classificati
 
 Un membre qui a la permission Films voit la même page sans releases, noms, tailles ni sources : seulement les films identifiés qui ne sont pas déjà dans la bibliothèque et, sous une limite d'âge, seulement les films classés à cet âge ou en dessous. Avec la permission de demander, la fiche propose **Demander au propriétaire** et le quota que la taille de la release pré-sélectionnée utiliserait ; le propriétaire choisit la release, et une plus lourde ne coûte jamais plus au membre. Des membres qui demandent le même film pendant qu'il est en attente partagent une demande et son quota. Un spectateur sur un écran partagé voit la page aussi ; si le titulaire du compte l'y autorise, **Demander** envoie le film dans la cloche du titulaire, sous **Demandes de mon foyer**, où il l'accepte en une demande ou la refuse avec un mot.
 
+## Demander un titre ou suivre une série
+
+Dans l’application web, ouvrez la cloche de **Médias → Mes demandes**. Sous **Demander un titre**, cherchez un film ou une série sur TMDb. Pour une série, choisissez les saisons voulues, puis cliquez sur **Demander**. Vous pouvez demander un titre avant son arrivée au Catalogue. Le propriétaire configure la clé TMDb. Vos permissions et votre limite d’âge déterminent les titres visibles.
+
+Sur la fiche d’une série en cours de diffusion, ouvrez **Demander au propriétaire → Suivre la série**. Choisissez **Me prévenir** pour créer une demande à chaque nouveau pack de saison, ou **Suivre avec téléchargement automatique** pour recevoir les saisons complètes après une seule validation. Cochez **Épisodes à la diffusion** pour recevoir les épisodes individuellement. Dans la cloche, **Mes suivis** affiche l’état de validation et permet d’arrêter les prochains téléchargements.
+
+Le validateur approuve ou refuse les suivis dans **Demandes → Suivis de séries**. Chaque téléchargement automatique compte pour sa taille réelle, répartie entre les membres qui suivent la série. Les téléchargements bloqués par un quota attendent ici. **Envoyer quand même** facture les membres, même en cas de dépassement. Pour une demande de titre, comparez les releases du Catalogue et des indexeurs configurés, vérifiez la release et la destination choisies, puis cliquez sur **Accepter**.
+
 ## Prévisualiser un téléchargement
 
 Pour un téléchargement qBittorrent à fichier vidéo unique en mode séquentiel, le bouton **Prévisualiser la partie téléchargée** est directement accessible sur la carte, la fiche principale et les choix d’épisodes ou de versions. Il reste disponible dans les détails. Les autres clients ne proposent pas cette action : le téléchargement séquentiel ne suffit pas à garantir une prévisualisation sûre.

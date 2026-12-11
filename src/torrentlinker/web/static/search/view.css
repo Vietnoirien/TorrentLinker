@@ -1032,3 +1032,13 @@ html[data-theme="dark"] button.release-score-pill.score-red {
 .free-download-choice input[role=switch]:checked { background: var(--accent); border-color: var(--accent); }
 .free-download-choice input[role=switch]:checked::before { transform: translateX(12px); background: var(--accent-text); }
 .free-download-choice input[role=switch]:disabled { opacity: .55; }
+/* Proposé (#290): NZB tag, NZB in place of seeders, "Envoyer à…" menu. */
+.tag-nzb { background: #ece3fb; color: #5b2fa3; border: 1px solid #a98be0; font-weight: 700; }
+.nzb-peers { font-weight: 700; color: #5b2fa3; }
+.usenet-send { position: relative; }
+.usenet-send-button { font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 8px; border: 1px solid #a98be0; background: #ece3fb; color: #5b2fa3; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.usenet-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 230px; padding: 6px; border-radius: 10px; border: 1px solid var(--line, #d3dbe1); background: var(--panel, #fff); box-shadow: 0 8px 24px #0003; display: grid; gap: 4px; }
+.usenet-menu[hidden] { display: none; }
+.usenet-item { text-align: left; display: grid; font: inherit; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+.usenet-item:hover { background: var(--raised, #eef2f5); }
+.usenet-item small { opacity: .7; }

@@ -85,6 +85,14 @@ A film's panel shows its synopsis, genres, duration and Age Rating. As the Owner
 
 A Member with the Films Permission sees the same page without releases, names, sizes or sources: only identified films not already in the Library, and, under an Age Rating limit, only films rated at or under it. With the Request Permission the panel shows **Ask the owner** and the quota the pre-selected release's size would use; the owner chooses the release, and a bigger one never costs the Member more. Members asking for the same film while it is pending share one Request and its quota. A Viewer on a Shared Screen sees the page too; if its account holder allowed it, **Ask** sends the film to the holder's bell, under **My household's asks**, where the holder accepts it into a Request or refuses it with a word.
 
+## Request a title or follow a series
+
+In the web app, open the bell in **Media → My Requests**. Under **Ask for a title**, search TMDb for a film or series. For a series, choose the seasons you want, then select **Ask**. You can request a title before it appears in the Catalogue. The Owner configures the TMDb key, and your account permissions and age limit determine which titles appear.
+
+On an airing series, open **Ask the owner → Follow the series**. Choose **Notify me** for a pending Request when a new season pack appears, or **Follow with automatic download** to get complete seasons after one approval. Turn on **Episodes as they air** for individual episodes. **My follows** in the bell shows the approval status and lets you stop future downloads.
+
+Approvers open **Requests → Series follows** to approve or refuse follows. Automatic downloads split their actual size between the Members following the series. Downloads held for quota wait here. **Send anyway** charges the Members even if they exceed their quota. For a title Request, compare releases from the Catalogue and configured Indexers, check the selected release and destination, then choose **Accept**.
+
 ## Preview a video while it downloads
 
 See the [client compatibility table](clients.md#client-compatibility) for the supported features.

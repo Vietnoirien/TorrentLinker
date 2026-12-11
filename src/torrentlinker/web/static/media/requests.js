@@ -3,7 +3,7 @@
    owner" instead of Download on a tracker film, "Make a wish", and a bell in the Media menu
    whose drawer lists each Request and Wish with its state and the approver's note.
    The server checks the Permissions and caps again; hiding is only presentation. */
-const requests = {rows: [], following: [], household: [], quota: null, unread: 0, loaded: false, timer: 0, sequence: 0};
+const requests = {rows: [], follows: [], following: [], household: [], quota: null, unread: 0, loaded: false, timer: 0, sequence: 0};
 const requestPermission = name => state.setup?.owner === false && (state.setup.permissions || []).includes(name);
 // An account holder (the Owner too, on the Web) also answers the asks of their Viewers.
 const requestsHolder = () => !!state.setup?.web && !state.setup.viewer && (state.setup.owner || requestPermission("request"));
@@ -43,11 +43,13 @@ function requestQuotaLine(size = 0) {
 async function requestsLoad(result) {
   if (!requestsShown()) return;
   const sequence = ++requests.sequence;
-  const found = result || await api("requests");
+  const [found, follows] = await Promise.all([
+    result || api("requests"), requestPermission("request") ? api("member-follows") : {follows: []}
+  ]);
   if (sequence !== requests.sequence) return; // a later answer is on its way
   const before = new Map(requests.rows.map(row => [row.id, row.state]));
   const fresh = found.requests.filter(row => row.unread && requests.loaded && before.get(row.id) !== row.state);
-  Object.assign(requests, {following: found.following || [], rows: found.requests, household: found.household || [], quota: found.quota, unread: found.unread, loaded: true});
+  Object.assign(requests, {follows: follows.follows, following: found.following || [], rows: found.requests, household: found.household || [], quota: found.quota, unread: found.unread, loaded: true});
   // A new answer shows a short notice, then waits in the drawer until it is seen.
   for (const row of fresh) toast(`${row.title} · ${requestState(row)[0]}${row.answer ? ` · « ${row.answer} »` : ""}`);
   requestsBell();
@@ -70,17 +72,23 @@ function requestsDrawer() {
   header.append(element("h2", say("My Requests", "Mes demandes")), button(say("Close", "Fermer"), () => { root.hidden = true; }, "quiet"));
   root.replaceChildren(header);
   if (requestPermission("request")) root.append(requestQuotaLine());
+  if (requestTitleTypes().length) root.append(requestTitleSearch());
+  if (requests.follows.length) root.append(requestMyFollows());
   if (requests.household.length) root.append(householdSection());
-  if (!requests.rows.length && state.setup?.owner === false) root.append(element("p", say("Your Requests and Wishes will appear here.", "Vos demandes et vœux apparaîtront ici."), "media-row-note"));
+  if (!requests.rows.length && state.setup?.owner === false) root.append(element("p", say("Your Requests will appear here.", "Vos demandes apparaîtront ici."), "media-row-note"));
   for (const row of requests.rows) {
     const item = element("div", undefined, `media-request${row.unread ? " unread" : ""}`), copy = element("div");
     const [label] = requestState(row);
     copy.append(element("strong", [row.title, row.year].filter(Boolean).join(" · ")), element("small", `${label} · ${mediaAge(row.updated)}`));
+    if (row.origin === "wish" || row.origin === "follow") {
+      const origin = row.origin === "wish" ? say("Wish", "Souhait") : say("Follow", "Suivi");
+      copy.firstChild.append(" ", element("span", origin, "media-origin-tag"));
+    }
     if (row.answer) copy.append(element("p", `${row.answered_by || say("The owner", "Le propriétaire")} : « ${row.answer} »`, "media-request-note"));
     if (row.state === "pending") copy.append(button(say("Cancel the Request", "Annuler la demande"), () => requestCancel(row), "quiet"));
     item.append(mediaArt({title: row.title}), copy); root.append(item);
   }
-  if (requestPermission("wish")) {
+  if (requestPermission("wish") && !requestTitleTypes().length) {
     const actions = element("div", undefined, "media-feature-actions");
     actions.append(button(say("Make a wish", "Faire un vœu"), requestWishDialog, "media-secondary")); root.append(actions);
   }
@@ -199,7 +207,7 @@ function mediaRequestActions(row, copy, actions) {
       ask.disabled = !!blocked; if (blocked) ask.title = blocked;
       actions.append(ask);
     }
-    if (requestPermission("wish")) actions.append(button(say("Make a wish", "Faire un vœu"), () => requestWishDialog(), "media-secondary"));
+    if (requestPermission("wish") && !requestTitleTypes().length) actions.append(button(say("Make a wish", "Faire un vœu"), () => requestWishDialog(), "media-secondary"));
   }
   copy.append(actions);
 }
@@ -237,3 +245,125 @@ function requestWishDialog() {
   dialog.replaceChildren(form); dialog.showModal(); fields.title.focus();
 }
 $("media-requests-bell").onclick = () => guard(requestsOpen);
+
+const titleSearch = {type: "", query: "", rows: [], pending: false, timer: 0, version: 0, selected: new Map()};
+function requestTitleTypes() {
+  if (!requestPermission("request")) return [];
+  const types = [];
+  if (requestPermission("films")) types.push(["movie", say("Films", "Films")]);
+  if (requestPermission("series") || requestPermission("anime")) types.push(["tv", say("Series", "Séries")]);
+  return types;
+}
+function requestHelp(en, fr) {
+  const box = document.createElement("span");
+  box.innerHTML = TLInfo.html(say(en, fr), say("More info", "Plus d’infos"));
+  return box.firstElementChild;
+}
+function autoFollowHelp() {
+  return requestHelp("After approval each download counts towards your quota at its actual size, shared equally with the other members following the series. Downloads over quota wait for the approver. Stop following to end future downloads.", "Après validation, chaque téléchargement compte sur votre quota pour sa taille réelle, partagée à parts égales avec les autres membres qui suivent la série. Si votre quota ne suffit pas, le téléchargement attend le validateur. Arrêter le suivi arrête les téléchargements suivants.");
+}
+function requestTitleSearch() {
+  const types = requestTitleTypes();
+  if (!types.some(([type]) => type === titleSearch.type)) titleSearch.type = types[0][0];
+  const box = element("section", undefined, "media-titles"), head = element("h3", say("Ask for a title", "Demander un titre"));
+  head.append(" ", requestHelp("The approver chooses a release from the available sources. Its actual size counts towards your quota when approved.", "Le validateur choisit la release parmi les sources disponibles. Sa taille réelle compte sur votre quota à l’acceptation."));
+  const tabs = element("div", undefined, "media-titles-tabs"), input = element("input"), list = element("div", undefined, "media-titles-list");
+  input.type = "search"; input.value = titleSearch.query;
+  input.placeholder = say("Search for a film or series", "Chercher un film ou une série"); input.setAttribute("aria-label", input.placeholder);
+  function search() {
+    clearTimeout(titleSearch.timer);
+    const version = ++titleSearch.version;
+    titleSearch.query = input.value;
+    titleSearch.rows = []; titleSearch.selected.clear();
+    const params = new URLSearchParams({q: input.value.trim(), type: titleSearch.type});
+    titleSearch.pending = params.get("q").length >= 2;
+    drawRequestTitles(list);
+    if (!titleSearch.pending) return;
+    titleSearch.timer = setTimeout(() => guard(async () => {
+      try {
+        const found = await api("requests/titles?" + params);
+        if (version === titleSearch.version) titleSearch.rows = found.titles;
+      } finally {
+        if (version === titleSearch.version) {
+          titleSearch.pending = false;
+          const current = $("media-requests").querySelector(".media-titles-list");
+          if (current) drawRequestTitles(current);
+        }
+      }
+    }), 250);
+  }
+  for (const [type, label] of types) {
+    const tab = button(label, () => {
+      titleSearch.type = type;
+      for (const node of tabs.children) node.setAttribute("aria-pressed", String(node === tab));
+      search();
+    }, "media-titles-tab");
+    tab.setAttribute("aria-pressed", String(type === titleSearch.type)); tabs.append(tab);
+  }
+  input.oninput = search;
+  box.append(head, tabs, input, list); drawRequestTitles(list); return box;
+}
+function drawRequestTitles(list) {
+  list.replaceChildren();
+  if (!titleSearch.rows.length) {
+    if (titleSearch.query.trim().length >= 2) list.append(element("p", titleSearch.pending ? say("Searching…", "Recherche…") : say("No title found.", "Aucun titre trouvé."), "media-row-note"));
+    return;
+  }
+  for (const title of titleSearch.rows) {
+    const item = element("div", undefined, "media-title"), copy = element("div"), actions = element("div", undefined, "media-feature-actions");
+    if (title.poster) {
+      const img = element("img"); img.alt = ""; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+      const url = new URL("api/requests/poster", environment.app_base);
+      url.searchParams.set("path", title.poster); img.src = url.href; item.append(img);
+    }
+    copy.append(element("strong", [title.title, title.year && `(${title.year})`].filter(Boolean).join(" ")), element("p", title.overview, "media-title-overview"));
+    const tv = title.type === "tv", key = tv ? `tv-${title.tmdb_id}` : `tmdb-${title.tmdb_id}`;
+    const chosen = titleSearch.selected.get(key) || new Set();
+    titleSearch.selected.set(key, chosen);
+    const ask = button(say("Ask", "Demander"), async () => {
+      const seasons = [...chosen].sort((a, b) => a - b);
+      await api("requests/title", {tmdb_id: String(title.tmdb_id), type: title.type, seasons});
+      titleSearch.selected.delete(key);
+      toast(say(`Request sent for ${title.title}`, `Demande envoyée pour ${title.title}`));
+      await requestsLoad();
+    }, "media-primary");
+    if (tv) {
+      const chips = element("div", undefined, "media-season-chips");
+      for (const season of title.season_numbers) {
+        const already = !!requestFor(`${key}:${season}`);
+        if (already) chosen.delete(season);
+        const chip = button(say(`Season ${season}`, `Saison ${season}`), () => {
+          if (chosen.has(season)) chosen.delete(season); else chosen.add(season);
+          chip.setAttribute("aria-pressed", String(chosen.has(season)));
+          ask.disabled = !chosen.size || !!requestBlocked();
+        }, "media-season-chip");
+        chip.disabled = already; chip.setAttribute("aria-pressed", String(already || chosen.has(season))); chips.append(chip);
+      }
+      copy.append(chips);
+    }
+    const asked = tv ? title.season_numbers.length > 0 && title.season_numbers.every(n => requestFor(`${key}:${n}`)) : !!requestFor(key);
+    if (asked) ask.textContent = say("Asked", "Demandé");
+    ask.disabled = asked || (tv && !chosen.size) || !!requestBlocked();
+    actions.append(ask); copy.append(actions); item.append(copy); list.append(item);
+  }
+}
+function requestMyFollows() {
+  const box = element("section", undefined, "media-myfollows"), head = element("h3", say("My follows", "Mes suivis"));
+  head.append(" ", autoFollowHelp()); box.append(head);
+  for (const f of requests.follows) {
+    const item = element("div", undefined, "media-request"), copy = element("div");
+    copy.append(element("strong", [f.title, f.year].filter(Boolean).join(" · ")), element("small", f.episodes ? say("Episodes as they air", "Épisodes à la diffusion") : say("Complete seasons", "Saisons complètes")));
+    const line = element("div", undefined, "media-request-state");
+    const states = {pending: [say("Awaiting approval", "En attente de validation"), "wait"], active: [say("Active", "Actif"), ""], refused: [say("Refused", "Refusé"), "no"]};
+    const [label, tone] = states[f.state] || [f.state, ""];
+    line.append(element("span", label, `media-poster-badge ${tone}`));
+    if (f.answer) line.append(element("span", f.answer));
+    copy.append(line);
+    if (f.waiting_for_approver > 0) copy.append(element("p", say(`Waiting for quota approval · ${f.waiting_for_approver}`, `Téléchargements en attente du validateur (quota atteint) · ${f.waiting_for_approver}`), "media-quota full"));
+    if (f.state !== "refused") copy.append(button(say("Stop following", "Arrêter de suivre"), async () => {
+      await api(`member-follows/${encodeURIComponent(f.id)}/stop`, {}); await requestsLoad(); mediaRenderFeature();
+    }, "quiet"));
+    item.append(mediaArt({title: f.title}), copy); box.append(item);
+  }
+  return box;
+}

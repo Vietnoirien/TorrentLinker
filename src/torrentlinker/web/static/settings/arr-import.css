@@ -112,3 +112,6 @@ dialog.ai-confirm .ai-danger { background: var(--danger); color: #fff; }
 .ai-dropped li > span + span { display: block; margin-left: 0; }
 .ai-profile summary { flex-wrap: wrap; }
 .ai-rolled .ai-ok { color: var(--muted); }
+
+.ai-fields { display: grid; gap: 10px; margin: 12px 0; }
+.ai-fields textarea { width: 100%; color: inherit; background: var(--panel); font: inherit; }

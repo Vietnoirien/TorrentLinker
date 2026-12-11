@@ -451,7 +451,8 @@ def test_preview_and_download_same_inventory(tmp_path, monkeypatch):
                 page.locator("#login-form button").click()
                 shell_navigate(page, "setup")
                 panel = page.frame_locator("#settings-frame")
-                panel.get_by_role("tab", name="Sonarr / Radarr", exact=True).click()
+                panel.get_by_role("tab", name="Imports", exact=True).click()
+                panel.get_by_role("tab", name="Radarr", exact=True).click()
                 radarr = panel.locator("section.settings-card").filter(
                     has=panel.get_by_role("heading", name="Radarr")
                 )
