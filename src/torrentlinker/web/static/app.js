@@ -851,9 +851,12 @@ async function enter() {
   $("login-screen").hidden = true;
   $("workspace").hidden = false;
   guard(refreshNotices);
+  // "?mode=center" with no route opens Médias, which a Viewer or Member without it falls back from as usual.
+  if (!location.hash && typeof mediaCenterRequested === "function" && mediaCenterRequested()) history.replaceState(null, "", "#/media");
   const parts = resolveRoute(location.hash);
   writeRoute(parts, true);
   await navigate(...parts);
+  if (parts[0] === "media" && typeof mediaOpenCenterFromUrl === "function") await mediaOpenCenterFromUrl();
   if (signedInMember()) return;
   if (state.setup.configured && parts[0] !== "media") await job({ kind: "refresh" }, loadTorrents);
   await pollJobs();

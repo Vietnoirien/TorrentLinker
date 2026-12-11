@@ -442,17 +442,31 @@ function mediaCenterAppearance(enabled) {
   queueMicrotask(()=>window.dispatchEvent(new Event("media-host-changed")));
   document.body.classList.toggle("media-center-mode", enabled);
 }
+// The layout is separate from real full screen: only a Media Center that took full screen leaves with it.
 async function mediaExitCenter() {
+  media.centerFull = false;
   if (document.fullscreenElement === document.documentElement) await document.exitFullscreen();
   mediaCenterAppearance(false);
 }
 const mediaToggleCenter = () => guard(async () => {
   if (document.body.classList.contains("media-center-mode")) await mediaExitCenter();
   else {
-    if (document.fullscreenEnabled) await document.documentElement.requestFullscreen();
+    if (document.fullscreenEnabled) { await document.documentElement.requestFullscreen(); media.centerFull = true; }
     mediaCenterAppearance(true);
   }
 });
+// "?mode=center" opens Médias in Media Center at load, for a shared screen nobody clicks: the layout stays when
+// the browser refuses full screen (it needs a click), and no saved preference changes. Once per page load.
+const mediaCenterRequested = () => new URLSearchParams(location.search).get("mode") === "center";
+async function mediaOpenCenterFromUrl() {
+  if (!mediaCenterRequested() || media.centerFromUrl) return;
+  media.centerFromUrl = true;
+  media.centerFull = false;
+  mediaCenterAppearance(true);
+  try {
+    if (document.fullscreenEnabled) { await document.documentElement.requestFullscreen(); media.centerFull = true; }
+  } catch { /* the window already fills the screen */ }
+}
 // A video belongs to Médias: elsewhere it pauses and its player waits out of sight. Music keeps its bar.
 function mediaPageChanged(onMedia) {
   const shell = $("media-player-shell"), away = !onMedia && shell.dataset.kind === "video";
@@ -477,7 +491,7 @@ async function mediaToggleFullscreen() {
   if (typeof mediaEnvironment === "function") mediaEnvironment();
 }
 document.addEventListener("fullscreenchange", () => {
-  if (!document.fullscreenElement) { document.body.classList.remove("media-player-full"); media.fullOwned = false; mediaCenterAppearance(false); }
+  if (!document.fullscreenElement) { document.body.classList.remove("media-player-full"); media.fullOwned = false; if (media.centerFull) { media.centerFull = false; mediaCenterAppearance(false); } }
   mediaPlayerEnvironment();
 });
 async function mediaEscapeFullscreen() {
