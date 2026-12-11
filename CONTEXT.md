@@ -169,7 +169,7 @@ The person whose Tracker accounts, passkeys and Torrent Clients TorrentLinker wo
 _Avoid_: Admin, main user, user (when this person is meant)
 
 **Member**:
-A person the Owner gives access to, with an account of their own and only the Permissions granted to them.
+A person the Owner gives access to, with an account of their own and only the Permissions granted to them. When the Owner enables Jellyfin sign-in, a linked Jellyfin identity can open a Member session. An unlinked identity waits for the Owner to approve it.
 _Avoid_: User, guest, friend, family account
 
 **Permission**:

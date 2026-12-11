@@ -24,7 +24,9 @@ class Run(Instance):
 
 
 def seerr_routes(app: FastAPI, directory, accounts, titles) -> None:  # type: ignore[no-untyped-def]
-    importer = app.state.seerr_import = SeerrImport(directory, accounts, titles)
+    importer = app.state.seerr_import = SeerrImport(
+        directory, accounts, titles, getattr(app.state, "jellyfin_members", None)
+    )
 
     def source(body: Instance) -> Source:
         try:

@@ -23,7 +23,9 @@ import httpx
 from torrentlinker import net
 from torrentlinker.accounts import OWNER, Accounts, Actor, Caps, Permission
 from torrentlinker.arr_sources import source_url
+from torrentlinker.jellyfin_members import JellyfinMembers, identifier
 from torrentlinker.member_requests import CapReached
+from torrentlinker.web.security import atomic_private
 
 Kind = Literal["seerr", "ombi"]
 PAGE = 100
@@ -89,7 +91,10 @@ class Source:
         for row in self._pages("user"):
             name = row.get("displayName") or row.get("username") or row.get("jellyfinUsername")
             quota = self.get(f"user/{int(row['id'])}/quota")
-            found.append(user(row.get("id"), name or "", row.get("email"), quota))
+            item = user(row.get("id"), name or "", row.get("email"), quota)
+            if uid := identifier(row.get("jellyfinUserId")):
+                item["jellyfin_user"] = uid
+            found.append(item)
         return found
 
     def requests(self) -> list[dict]:
@@ -161,9 +166,16 @@ class SeerrImport:
     """The mapping of imported users and requests lives beside the accounts, so a second Import
     adds only what is new."""
 
-    def __init__(self, directory: Path, accounts: Accounts, titles: Any) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        accounts: Accounts,
+        titles: Any,
+        jellyfin: JellyfinMembers | None = None,
+    ) -> None:
         self.path = directory / "seerr-import.json"
         self.accounts, self.titles = accounts, titles
+        self.jellyfin = jellyfin
 
     def _state(self) -> dict:
         return json.loads(self.path.read_text()) if self.path.exists() else {}
@@ -205,6 +217,16 @@ class SeerrImport:
         state = self._state()
         done = state.setdefault(self._key(source), {"users": {}, "requests": []})
         proposed = source.users()
+        linked = done.setdefault("jellyfin_checked", [])
+        server = ""
+        if self.jellyfin and any(
+            u.get("jellyfin_user") and u["id"] not in linked for u in proposed
+        ):
+            try:
+                server = identifier(source.get("settings/jellyfin").get("serverId"))
+            except (ValueError, AttributeError):
+                # Older sources or restricted keys can still import by invitation.
+                pass
         wanted = {u["id"] for u in proposed} if users is None else set(users)
         invited: list[dict] = []
         skipped: list[dict] = []
@@ -212,6 +234,16 @@ class SeerrImport:
             if row["id"] not in wanted:
                 continue
             if row["id"] in done["users"]:
+                if (
+                    self.jellyfin
+                    and server
+                    and row.get("jellyfin_user")
+                    and row["id"] not in linked
+                ):
+                    self.jellyfin.import_link(
+                        done["users"][row["id"]], server, row["jellyfin_user"], row["name"]
+                    )
+                    linked.append(row["id"])
                 skipped.append({"user": row["id"], "reason": "already_imported"})
                 continue
             if not row["name"]:
@@ -225,6 +257,9 @@ class SeerrImport:
                 inviter=OWNER,
             )
             done["users"][row["id"]] = account
+            if self.jellyfin and server and row.get("jellyfin_user"):
+                self.jellyfin.import_link(account, server, row["jellyfin_user"], row["name"])
+                linked.append(row["id"])
             invited.append(
                 {
                     "user": row["id"],
@@ -246,8 +281,7 @@ class SeerrImport:
                 if outcome["result"] != "no_member":
                     done["requests"].append(row["id"])
                 asked.append(outcome)
-        self.path.write_text(json.dumps(state))
-        self.path.chmod(0o600)
+        atomic_private(self.path, json.dumps(state).encode())
         return {"invited": invited, "skipped": skipped, "requests": asked}
 
     def _ask(self, row: dict, account: str | None) -> dict:

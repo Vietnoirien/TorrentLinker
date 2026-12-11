@@ -227,3 +227,64 @@ def test_ombi_users_and_pending_films_are_read_the_same_way(house, monkeypatch):
     assert [r["result"] for r in run.json()["requests"]] == ["request"]
     assert SECRETS[0] not in run.text and not ombi.violations
     assert json.loads((app.state.agent_service.setup.path.parent / "seerr-import.json").read_text())
+
+
+def test_jellyfin_imported_member_signs_in_with_the_same_server_and_id(house, monkeypatch):
+    app, owner, seerr = house
+    server = "9fcad10fe4004f1790963173148ea15c"
+    user = "13bc57313c2644558779e86f35fa09df"
+    seerr.users[1]["jellyfinUserId"] = user
+    saved_id = server
+    posts = []
+
+    def answer(request):
+        path = request.url.path
+        if request.url.host == "seerr.test":
+            if path == "/api/v1/settings/jellyfin":
+                return httpx.Response(200, json={"serverId": server, "apiKey": SECRETS[1]})
+            return seerr.handler(request)
+        assert request.url.host == "jellyfin.invalid"
+        if path == "/Users":
+            return httpx.Response(200, json=[{"Id": user, "Name": "Léa"}])
+        if path == "/System/Info/Public":
+            return httpx.Response(200, json={"Id": server})
+        if path == "/Users/AuthenticateByName":
+            assert request.method == "POST"
+            assert json.loads(request.content) == {"Username": "lea", "Pw": "example"}
+            posts.append(path)
+            return httpx.Response(
+                200,
+                json={
+                    "ServerId": saved_id,
+                    "User": {"Id": user, "Name": "lea"},
+                    "AccessToken": SECRETS[1],
+                },
+            )
+        assert path == "/Sessions/Logout"
+        assert request.headers["X-Emby-Token"] == SECRETS[1]
+        return httpx.Response(204)
+
+    monkeypatch.setattr(
+        net, "client", lambda **kw: httpx.Client(transport=httpx.MockTransport(answer))
+    )
+    assert owner.post(
+        "/api/media-servers/jellyfin/connect",
+        json={"url": "http://jellyfin.invalid", "api_key": "test-key"},
+    ).is_success
+    assert owner.post("/api/members/jellyfin/settings", json={"enabled": True}).is_success
+    imported = owner.post(
+        "/api/seerr/import",
+        json={**BODY, "users": ["2"], "base": "http://tl.test", "requests": False},
+    ).json()["invited"][0]
+    member = TestClient(app, headers={"X-TorrentLinker": "1"})
+    login_body = {"provider": "jellyfin", "login": "lea", "password": "example"}
+    saved_id = "95664bd4211c46d29192b40313fe723b"
+    assert member.post("/api/login", json=login_body).status_code == 401
+    saved_id = server
+    assert member.post("/api/login", json=login_body).json() == {"ok": True}
+    assert app.state.accounts.session(member.cookies["tl_session"])[0] == imported["account"]
+    assert (
+        owner.post("/api/links/inspect", json={"token": imported["link"].split("#")[1]}).status_code
+        == 404
+    )
+    assert len(posts) == 2
