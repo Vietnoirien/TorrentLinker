@@ -114,3 +114,41 @@
 /* Why a send failed, under the state. */
 .follow-failed { margin-top: 4px; font-size: 12.5px; color: var(--danger, #b3261e); word-break: break-word; }
 .follow-stall { white-space: nowrap; }
+
+.follow-kindbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.follow-kindtab { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: var(--muted, #98aab7); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.follow-kindtab[aria-selected="true"] { background: var(--accent, #80bdb6); color: var(--accent-text, #102a2b); border-color: var(--accent, #80bdb6); font-weight: 600; }
+.follow-kindcount { font-size: 11px; opacity: .8; }
+.follow-new { margin-left: auto; font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid #80bdb6; background: #80bdb6; color: #102a2b; font-weight: 600; cursor: pointer; }
+.follow-glyph { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 51px; font-weight: 700; color: var(--muted, #98aab7); border: 1px solid var(--line, #33404b); }
+.follow-head .follow-glyph { width: 52px; height: 78px; font-size: 20px; }
+.follow-nzb { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #ece3fb; color: #5b2fa3; border: 1px solid #a98be0; }
+.follow-verified-row { flex-basis: 100%; }
+.follow-verified { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.follow-verified.ok { background: #dcf6e8; color: #11633f; }
+.follow-verified.warn { background: #fff3d6; color: #7a4f00; }
+.follow-dialog-kind { width: min(560px, 94vw); max-height: 94vh; overflow: auto; }
+.follow-note-line .muted { font-size: 13px; }
+.follow-check { display: flex; align-items: center; gap: 8px; margin: 10px 0; cursor: pointer; }
+.follow-types { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.follow-type { display: inline-flex; gap: 5px; align-items: center; }
+.follow-formats { display: grid; gap: 4px; min-width: 220px; }
+.follow-format { display: flex; align-items: center; gap: 8px; padding: 2px 8px; border: 1px solid var(--line, #33404b); border-radius: 8px; }
+.follow-format:not(.on) { opacity: .6; }
+.follow-format-name { flex: 1; font-weight: 600; }
+.follow-format-rank { width: 18px; height: 18px; border-radius: 50%; background: #80bdb6; color: #102a2b; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.follow-format-move { font-size: 10px; padding: 1px 6px; border: 1px solid var(--line, #33404b); border-radius: 6px; background: var(--raised, #26323c); color: inherit; cursor: pointer; }
+.follow-seg { display: inline-flex; border: 1px solid var(--line, #33404b); border-radius: 999px; overflow: hidden; }
+.follow-segbtn { font: inherit; font-size: 13px; padding: 3px 14px; border: 0; background: transparent; color: var(--muted, #98aab7); cursor: pointer; }
+.follow-segbtn[aria-pressed="true"] { background: #80bdb6; color: #102a2b; font-weight: 600; }
+.follow-wide { width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: inherit; font: inherit; }
+.follow-create .follow-field { flex-wrap: wrap; }
+.follow-results { display: grid; gap: 4px; margin: 8px 0; }
+.follow-result { display: flex; align-items: center; gap: 10px; text-align: left; font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line, #33404b); background: var(--raised, #26323c); color: inherit; cursor: pointer; }
+.follow-result[aria-pressed="true"] { border-color: #80bdb6; box-shadow: inset 0 0 0 1px #80bdb6; }
+.follow-result span:nth-child(2) { flex: 1; display: grid; }
+.follow-result small { opacity: .75; }
+.follow-result-glyph { width: 26px; text-align: center; color: var(--muted, #98aab7); }
+#follows-body td:nth-child(3) { max-width: 250px; overflow-wrap: anywhere; }
+#follows-body .follow-target { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#follows-body .follow-state { max-width: 140px; white-space: normal; text-align: center; }

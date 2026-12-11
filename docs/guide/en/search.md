@@ -46,6 +46,12 @@ The page follows c411's torrents page, with TorrentLinker's own colors and extra
 
 Select rows (the selection bar appears at the bottom) and click **Add selected to queue**. Choose a Download Folder in the bar or leave it blank to use the category folders from Settings. **Open in tabs** and **Open on website** work on the selection. After adding on desktop, the queue opens with the number added and already listed. Folder errors stay visible beside the selection controls. A row's own download button queues just that torrent. In the web page, queueing keeps you on Search and the row shows **Queued**.
 
+### Send a Usenet release
+
+Select a **Newznab** Indexer under the search box. Usenet results show **NZB** in place of peer counts. Click **Send to…** on the release and choose an enabled SABnzbd or NZBGet client. The menu shows its configured category when it has one. The client receives the NZB immediately.
+
+To add or enable a client, open **Settings → Connections → Usenet**, then return to the search result.
+
 ### Category filters
 
 For c411, the category tree and available search options come from its native API. Select a category to see its filters. Films & Vidéos adds resolution, source, HDR, codec, audio, channels, language and profile; series also offer season and episode choices. Year, team, uploader, exclusivity and sorting apply across categories. Changing categories clears incompatible filters. Other Indexers keep their Torznab search: a category menu and pills, no native filters.

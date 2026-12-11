@@ -58,6 +58,19 @@ La comparaison reconnaît les infohashes dans les clients configurés et activé
 
 Les critères préférés absents de `priorities` sont ajoutés à la fin, dans leur ordre déclaré : une préférence de format ou de plateforme reste donc effective. Il en va de même pour `size` lorsque `prefer_small` est activé.
 
+## Suivre un titre, un artiste ou un auteur
+
+Avec le compte propriétaire, ouvrez **RSS → Suivis**. Les onglets filtrent les suivis par type. Dans la barre latérale, **À valider** affiche les releases en attente de votre accord. Pour suivre un film ou une série, ouvrez sa fiche dans **Médias**. Pour les autres types, cliquez sur **Suivre…**.
+
+| Onglet | Créer le suivi |
+| --- | --- |
+| Musique | Choisissez **Artiste** ou **Album**, cherchez son nom sur MusicBrainz et sélectionnez un résultat. Pour un artiste, choisissez les types d'albums à suivre et cochez **Les albums déjà sortis** pour les inclure. |
+| Livres | Choisissez **Livre** ou **Auteur** et cherchez son nom dans le catalogue Open Library installé localement. Sélectionnez un résultat et classez les formats souhaités. Pour saisir l'ISBN d'un livre, ouvrez **Avancé**. |
+| Comics | Saisissez l'identifiant ou l'adresse du volume ComicVine. Vous pouvez inclure les numéros déjà parus. |
+| XXX | Après avoir activé le contenu adulte, saisissez un identifiant StashDB ou TPDB. Vous pouvez préciser le titre et le studio si le service est indisponible. |
+
+Dans le menu **⋯ → Modifier…** d'une ligne, vous pouvez changer la bibliothèque, le téléchargement automatique ou le délai avant de choisir une release. Les boutons **Valider** et **Ignorer** apparaissent sur les releases à examiner. Si vous ignorez une release, le suivi continue. Pour un comic ou un titre adulte, une correspondance sur le seul titre demande toujours votre validation.
+
 ## Assistant et MCP
 
 `list_feeds`, `preview_feed`, `refresh_feed`, `feed_inbox` et `compare_feed_clients` permettent l'inspection. `select_feed_items` conserve une sélection exacte et durable ; `get_feed_selections` retrouve son identifiant après une perte de contexte. `process_feed_action` enregistre, modifie, suspend ou supprime les abonnements, marque les lignes, évalue les règles et met une sélection en file selon les permissions existantes. Utilisez des identifiants de requête stables pour les modifications. Les filtres natifs de Recherche ne sont pas des paramètres RSS. L'actualisation et l'envoi automatiques ne font aucun appel à un modèle de langage.

@@ -2,9 +2,9 @@
 /* The Suivis tab of the RSS page, beside Abonnements (#245): one row per followed film, its state, its
    last search, the release found, and Valider / Ignorer / ⋯. The header holds the automatic-download
    default and the daily limits (#246). */
-const feedFollow = { tab: "subs", filter: "all" };
+const feedFollow = { tab: "subs", filter: "all", kind: "all" }; // Proposé: kind = the kind filter (all, films, series, music, books, comics, adult)
 // Proposé (#253-#255): a series follow is listed beside the films; its state is the one of the whole.
-const feedFollowState = (f) => (TLFollow.isSeries(f) ? TLFollow.seriesState(f) : f.state);
+const feedFollowState = (f) => (TLKinds.isKind(f) ? TLKinds.stateOf(f) : TLFollow.isSeries(f) ? TLFollow.seriesState(f) : f.state);
 const feedFollowFilters = () => [
   ["all", feedText("All", "Tous"), () => true],
   ["found", feedText("To review", "À valider"), (f) => feedFollowState(f) === "found"],
@@ -16,7 +16,8 @@ const feedFollowFilters = () => [
 async function feedFollowsHook(sequence) {
   const head = $("feeds-side-head");
   let list = [];
-  try { await TLFollow.load(); list = [...TLFollow.list(), ...TLFollow.seriesList()]; } catch { /* the tab still draws, empty */ }
+  try { await Promise.all([TLFollow.load(), TLKinds.load()]); list = [...TLFollow.list(), ...TLFollow.seriesList(), ...TLKinds.all()]; } // Proposé: the four other kinds
+  catch { /* the tab still draws, empty */ }
   if (sequence !== loadSequence) return true;
   const toValidate = list.filter((f) => feedFollowState(f) === "found").length;
   const tabs = element("div", undefined, "follow-tabs");
@@ -33,33 +34,35 @@ async function feedFollowsHook(sequence) {
   if (feedFollow.tab !== "follows") { $("follows-body")?.remove(); return false; }
   head.lastElementChild.hidden = true; // « Nouvel abonnement » does not apply here
   $("feeds-community").hidden = true; $("feeds-empty").hidden = true; $("feeds-body").hidden = true;
+  if (feedFollow.kind === "adult" && !TLKinds.adultOn()) feedFollow.kind = "all";
+  const kindTest = (f) => feedFollow.kind === "all" || TLKinds.kindOfRow(f) === feedFollow.kind;
   $("feeds-sidebar").replaceChildren(...feedFollowFilters().map(([id, label, test]) => {
     const b = element("button", undefined, "feed-row");
     b.type = "button"; b.setAttribute("aria-current", String(feedFollow.filter === id));
-    const n = list.filter(test).length;
+    const n = list.filter(test).filter(kindTest).length; // Proposé: counts follow the kind filter
     b.append(element("span", label, "feed-row-name"), element("span", "", "feed-row-detail muted"), element("span", n ? String(n) : "", "feed-row-badge" + (id === "found" && n ? " has-unread" : "")));
     b.onclick = () => { feedFollow.filter = id; loadFeeds(); };
     return b;
   }));
-  feedFollowsBody(list, toValidate);
+  feedFollowsBody(list.filter(kindTest), toValidate, list);
   return true;
 }
-function feedFollowsBody(list, toValidate) {
+function feedFollowsBody(list, toValidate, every = list) {
   let body = $("follows-body");
   if (!body) { body = element("div", undefined, "follows-body"); body.id = "follows-body"; document.querySelector(".feed-main").append(body); }
   const [, label, test] = feedFollowFilters().find(([id]) => id === feedFollow.filter), rows = list.filter(test);
   const titles = element("div", undefined, "feed-titles");
   titles.append(
     element("h2", feedFollow.filter === "all" ? feedText("Follows", "Suivis") : label),
-    element("p", (() => { const nf = list.filter((f) => !TLFollow.isSeries(f)).length, ns = list.length - nf; return feedText(`${nf} followed films · ${ns} series${toValidate ? ` · ${toValidate} to review` : ""}`, `${nf} films suivis · ${ns} séries${toValidate ? ` · ${toValidate} à valider` : ""}`); })(), "muted"),
+    element("p", (() => { const n = (k) => every.filter((f) => TLKinds.kindOfRow(f) === k).length, others = n("music") + n("books") + n("comics") + n("adult"); return feedText(`${n("films")} followed films · ${n("series")} series${others ? ` · ${others} others` : ""}${toValidate ? ` · ${toValidate} to review` : ""}`, `${n("films")} films suivis · ${n("series")} séries${others ? ` · ${others} autres` : ""}${toValidate ? ` · ${toValidate} à valider` : ""}`); })(), "muted"),
   );
   const info = element("span");
   info.innerHTML = TLInfo.html(feedText(
     "A follow is the Owner’s wish to have a film or a series: it looks on every Indexer (the c411 Catalogue, RSS, paced searches) and waits for your approval, or sends the best verified release on its own when Download automatically is on. You follow a film or a series from Médias.",
     "Un suivi est la volonté de l’Owner d’avoir un film ou une série : il cherche sur tous les Indexers (Catalogue c411, RSS, recherches espacées) et attend votre validation, ou envoie seul la meilleure release vérifiée si Télécharger automatiquement est actif. On suit un film ou une série depuis Médias."), feedText("More info", "Plus d’infos"));
   const header = element("div", undefined, "feed-header");
-  header.append(titles, info.firstChild);
-  body.replaceChildren(header, TLFollow.globalBar());
+  header.append(titles, info.firstChild, TLKinds.newButton(feedFollow.kind)); // Proposé: Suivre… and the kind filter
+  body.replaceChildren(header, TLKinds.kindBar(every, feedFollow.kind, (id) => { feedFollow.kind = id; loadFeeds(); }), TLFollow.globalBar());
   const wrap = element("div", undefined, "table-wrap"), table = element("table"), thead = element("thead"), hr = element("tr");
   for (const h of [feedText("Title", "Titre"), feedText("State", "État"), feedText("Release found", "Release trouvée"), ""]) hr.append(element("th", h));
   thead.append(hr); table.append(thead);
@@ -68,6 +71,11 @@ function feedFollowsBody(list, toValidate) {
   for (const f of rows) {
     const series = TLFollow.isSeries(f);
     const tr = element("tr"); tr.dataset.follow = f.id;
+    if (TLKinds.isKind(f)) {
+      const cells = { film: element("td"), stateCell: element("td"), releaseCell: element("td"), actions: element("td", undefined, "follow-row-actions") };
+      TLKinds.fillRow(f, cells); cells.actions.append(feedIconMenu(TLKinds.menuItems(f)));
+      tr.append(cells.film, cells.stateCell, cells.releaseCell, cells.actions); tbody.append(tr); continue;
+    }
     const film = element("td"), cell = element("div", undefined, "follow-film"), name = element("div");
     const title = element("strong", f.title); if (series) title.append(element("span", feedText("Series", "Série"), "follow-kind"));
     name.append(title, element("div", `${f.year} · ${TLFollow.libraryName(f.library)}${f.auto ? feedText(" · auto", " · auto") : ""}`, "muted"));

@@ -33,6 +33,14 @@ def follow_routes(app: FastAPI, service):
     def tmdb_search(request: Request):
         return follows.request(["tmdb-search"], {}, "GET", query(request))
 
+    @app.get("/api/follows/music-search")
+    def music_names(request: Request):
+        return follows.request(["music-search"], {}, "GET", query(request))
+
+    @app.get("/api/follows/book-search")
+    def book_names(request: Request):
+        return follows.request(["book-search"], {}, "GET", query(request))
+
     @app.get("/api/follows/poster")
     def poster(path: str):
         try:

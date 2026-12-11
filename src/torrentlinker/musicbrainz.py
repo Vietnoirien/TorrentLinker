@@ -41,6 +41,29 @@ class MusicBrainz:
         answer.raise_for_status()
         return dict(answer.json())
 
+    def search(self, query: str, kind: str) -> list[dict[str, str]]:
+        endpoint = "artist" if kind == "artist" else "release-group"
+        # Quote the search text so names with Lucene operators remain literal.
+        escaped = query.replace("\\", "\\\\").replace('"', '\\"')
+        answer = self._get(endpoint, query=f'"{escaped}"', limit="12")
+        rows = []
+        for match in answer.get(endpoint + "s", []):
+            if kind == "artist":
+                name = match.get("name")
+                artist = ""
+                detail = match.get("disambiguation", "")
+            else:
+                name = match.get("title")
+                artist = "".join(
+                    (credit.get("name") or credit.get("artist", {}).get("name", ""))
+                    + credit.get("joinphrase", "")
+                    for credit in match.get("artist-credit", [])
+                )
+                detail = str(match.get("first-release-date") or "")[:4]
+            if name and match.get("id"):
+                rows.append({"mbid": match["id"], "name": name, "artist": artist, "detail": detail})
+        return rows
+
     def artist(self, mbid: str) -> dict[str, Any]:
         found = self._get(f"artist/{mbid}")
         return {"id": found["id"], "name": found.get("name", "")}

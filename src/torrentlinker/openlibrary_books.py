@@ -46,6 +46,52 @@ class OpenLibrary:
             "isbns": record.get("isbns", []),
         }  # fmt: skip
 
+    def search(self, query: str, kind: str) -> list[dict[str, Any]]:
+        """Return followable books or authors from the installed offline catalogue."""
+
+        def prefix(text: str) -> str:
+            return text.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+        with self._db() as db:
+            if kind == "author":
+                matches = db.execute(
+                    "SELECT id, name FROM book_author WHERE name LIKE ? ESCAPE '!'"
+                    " ORDER BY name COLLATE NOCASE, id LIMIT 12",
+                    ("%" + prefix(query),),
+                )
+                return [
+                    {"name": name, "detail": _short(key), "ref": {"author_key": _short(key)}}
+                    for key, name in matches
+                ]
+            editions = db.execute(
+                "SELECT body FROM edition WHERE provider='openlibrary' AND"
+                " title_key LIKE ? ESCAPE '!'"
+                " ORDER BY title_key COLLATE NOCASE, id",
+                (prefix(query.casefold()),),
+            )
+            rows: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for (body,) in editions:
+                book = self._facts(_record(db, body))
+                if book["works"]:
+                    key, value = "work", book["works"][0]
+                elif book["isbns"]:
+                    key, value = "isbn", book["isbns"][0]
+                else:
+                    continue
+                if value not in seen:
+                    seen.add(value)
+                    detail = " · ".join(
+                        filter(None, [", ".join(book["author_names"]), book["year"]])
+                    )
+                    ref = {key: value}
+                    if book["isbns"]:
+                        ref["isbn"] = book["isbns"][0]
+                    rows.append({"name": book["title"], "detail": detail, "ref": ref})
+                    if len(rows) == 12:
+                        break
+            return rows
+
     def book(self, isbn: str) -> dict[str, Any]:
         """The edition an ISBN belongs to; KeyError when the catalogue does not know it."""
         with self._db() as db:

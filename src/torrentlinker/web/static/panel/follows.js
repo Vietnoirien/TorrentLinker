@@ -318,8 +318,12 @@
     if (!r) return null;
     const line = el("div", undefined, "follow-release");
     const name = el("span", r.name, "follow-release-name"); name.title = r.name;
+    const nzb = r.protocol === "usenet";
+    const destination = r.usenet?.client;
     const where = r.indexer === "c411" ? "c411" : (cache?.indexers?.[r.indexer] || r.indexer);
-    line.append(score(r), name, el("span", `${size(r.size)} · ${say(`${r.seeders} seeders`, `${r.seeders} sources`)} · ${where}`, "follow-release-facts"));
+    line.append(score(r));
+    if (nzb) line.append(el("span", "Usenet", "follow-nzb"));
+    line.append(name, el("span", `${size(r.size)} · ${nzb ? "NZB" : say(`${r.seeders} seeders`, `${r.seeders} sources`)} · ${where}${destination ? say(` · Sent to ${destination}`, ` · Envoyé à ${destination}`) : ""}`, "follow-release-facts"));
     return line;
   };
   // The backend's English failure reasons, said in French.
@@ -373,7 +377,10 @@
   const targetLine = (f, t) => {
     const r = t.release, line = el("div", undefined, "follow-release");
     const name = el("span", r.name, "follow-release-name"); name.title = r.name;
-    line.append(el("span", targetLabel(t), "follow-target"), score(r), name, el("span", `${size(r.size)} · ${say(`${r.seeders} seeders`, `${r.seeders} sources`)} · ${r.indexer}`, "follow-release-facts"));
+    const nzb = r.protocol === "usenet";
+    line.append(el("span", targetLabel(t), "follow-target"), score(r));
+    if (nzb) line.append(el("span", "Usenet", "follow-nzb"));
+    line.append(name, el("span", `${size(r.size)} · ${nzb ? "NZB" : say(`${r.seeders} seeders`, `${r.seeders} sources`)} · ${r.indexer}`, "follow-release-facts"));
     return line;
   };
   const seriesNote = (f) => {

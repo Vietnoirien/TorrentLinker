@@ -481,3 +481,38 @@ def test_release_score_trusts_names_and_the_rule_editor_marks_them(served):
         shot(page, "C-rss-fait-du-nom")
         assert errors == []
         browser.close()
+
+
+def test_follow_by_book_name_in_the_owners_suivis(served):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.test_follows_books import EDITIONS, LIVRE
+
+    _, base, service, _, _, _ = served
+
+    class Catalogue:
+        def search(self, query, kind):
+            assert kind == "book" and query == "Le livre"
+            return [{"name": "Le livre", "detail": "Auteur · 2001", "ref": {"isbn": LIVRE}}]
+
+        def book(self, isbn):
+            return EDITIONS[isbn]
+
+    service.feed_control.follows.books.client = Catalogue
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(locale="fr-FR")
+        rss = open_suivis(page, base)
+        rss.locator(".follow-kindtab[data-kind=books]").click()
+        rss.get_by_role("button", name="Suivre…").click()
+        dialog = rss.locator("dialog.follow-create")
+        expect(dialog.get_by_text("Avancé")).to_be_visible()
+        expect(dialog.get_by_role("textbox", name="ISBN")).to_be_hidden()
+        follow_button = dialog.get_by_role("button", name="Suivre", exact=True)
+        expect(follow_button).to_be_disabled()
+        dialog.get_by_role("textbox", name="Titre du livre").fill("Le livre")
+        dialog.get_by_role("button", name="Le livre", exact=False).click()
+        follow_button.click()
+        expect(rss.locator("#follows-body tbody")).to_contain_text("Le livre")
+        expect(rss.locator(".follow-kindtab[data-kind=adult]")).to_have_count(0)
+        browser.close()

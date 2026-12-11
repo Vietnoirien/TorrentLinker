@@ -190,9 +190,11 @@ function table(
       "aria-label",
       say("Select page", "Sélectionner la page"),
     );
-    input.checked = rows.every((r) => selection.has(r[key]));
+    const selectable = rows.filter(r => r.protocol !== "usenet");
+    input.disabled = !selectable.length;
+    input.checked = !!selectable.length && selectable.every(r => selection.has(r[key]));
     input.onchange = () => {
-      rows.forEach((r) =>
+      selectable.forEach((r) =>
         input.checked ? selection.add(r[key]) : selection.delete(r[key]),
       );
       table(target, rows, columns, selection, key, onChange);
@@ -224,6 +226,7 @@ function table(
       const cell = element("td"),
         input = document.createElement("input");
       input.type = "checkbox";
+      input.disabled = row.protocol === "usenet";
       input.checked = selection.has(row[key]);
       input.setAttribute("aria-label", row.name || row.title || row[key]);
       input.onchange = () => {
