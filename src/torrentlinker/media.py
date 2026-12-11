@@ -9,10 +9,13 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -230,6 +233,65 @@ def bounded_number(value, maximum=8640000):
     if not math.isfinite(number) or not 0 <= number <= maximum:
         raise ValueError("Player value is outside its supported range.")
     return number
+
+
+@cache
+def ffmpeg_available():
+    """Whether ffmpeg is installed; asked once, since every listed item needs the answer."""
+    return shutil.which("ffmpeg") is not None
+
+
+_TEXT_SUBTITLE_FORMATS = {"utf-8", "ascii", "subrip", "ass", "ssa", "webvtt", "timed text"}
+_LANGUAGE_NAMES = {
+    "fr": "Français",
+    "en": "Anglais",
+    "es": "Espagnol",
+    "de": "Allemand",
+    "it": "Italien",
+    "ja": "Japonais",
+    "pt": "Portugais",
+    "ru": "Russe",
+    "zh": "Chinois",
+    "ko": "Coréen",
+    "ar": "Arabe",
+    "hi": "Hindi",
+    "nl": "Néerlandais",
+}
+
+
+def sidecar_language(suffix):
+    """The ISO 639-1 code in `.fr`, `.en.forced`… after a video's name, or ''."""
+    for part in suffix.lower().split("."):
+        code = media_tracks.language(part)
+        if len(code) == 2 and code.isalpha():
+            return code
+    return ""
+
+
+def embedded_subtitle_rows(body):
+    """The text subtitle streams inside the video file, which a browser cannot read from
+    the container. `n` of `embedded-<n>` is the stream's place among the file's subtitle
+    streams (`ffmpeg -map 0:s:<n>`); picture subtitles are skipped but still counted."""
+    if not body.get("embedded_subtitles") or not ffmpeg_available():
+        return []
+    rows = []
+    for number, track in enumerate(body["embedded_subtitles"]):
+        if str(track.get("format", "")).lower() not in _TEXT_SUBTITLE_FORMATS:
+            continue
+        code = media_tracks.language(str(track.get("language", track.get("label", ""))))
+        label = _LANGUAGE_NAMES.get(code) or (code.upper() if code.isalpha() else "Sous-titres")
+        if track.get("sdh"):
+            label += " SDH"
+        if track.get("forced"):
+            label += " forcés"
+        rows.append(
+            {
+                "id": f"embedded-{number}",
+                "label": label,
+                **({"language": code} if len(code) == 2 else {}),
+            }
+        )
+    return rows
 
 
 class UnfinishedMedia(ValueError):
@@ -2168,7 +2230,13 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                     audio_codecs=sorted({a.codec for a in facts.audio if a.codec}),
                     language=", ".join(sorted({a.language for a in facts.audio if a.language})),
                     embedded_subtitles=[
-                        {"label": s.language or "Unknown language", "format": s.format}
+                        {
+                            "label": s.language or "Unknown language",
+                            "format": s.format,
+                            "language": s.language,
+                            "forced": s.forced,
+                            "sdh": s.sdh,
+                        }
                         for s in facts.subtitles
                     ],
                 )
@@ -2223,6 +2291,7 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
                         {
                             "id": identity(subtitle.name),
                             "label": subtitle.stem,
+                            "language": sidecar_language(subtitle.stem[len(path.stem) :]),
                             "path": str(subtitle),
                         }
                     )
@@ -2273,8 +2342,13 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
             and self.setup(record["client"]).settings.client == "qbittorrent"
         )
         public["subtitles"] = [
-            {"id": s["id"], "label": s["label"]} for s in body.get("subtitles", [])
-        ]
+            {
+                "id": s["id"],
+                "label": s["label"],
+                **({"language": s["language"]} if s.get("language") else {}),
+            }
+            for s in body.get("subtitles", [])
+        ] + embedded_subtitle_rows(body)
         if progress is UNREAD:
             with self.lock:
                 progress = self.db.execute(
@@ -3042,7 +3116,9 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
     def subtitle(self, client_id, identifier, subtitle_id):
         row = self.record(client_id, identifier)
-        self.resolve(client_id, identifier)
+        video = self.resolve(client_id, identifier)
+        if subtitle_id.startswith("embedded-"):
+            return self.embedded_subtitle(video, subtitle_id), "text/vtt; charset=utf-8"
         found = next(
             (s for s in json.loads(row["body"]).get("subtitles", []) if s["id"] == subtitle_id),
             None,
@@ -3056,6 +3132,43 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
 
             text = "WEBVTT\n\n" + re.sub(r"(\d\d:\d\d:\d\d),(\d{3})", r"\1.\2", text)
         return text.encode(), "text/vtt; charset=utf-8"
+
+    def embedded_subtitle(self, video, subtitle_id):
+        """One text subtitle stream of the video as WebVTT, read from the file once and kept."""
+        match = re.fullmatch(r"embedded-(\d{1,3})", subtitle_id)
+        if not match or not ffmpeg_available():
+            raise ValueError("Subtitle unavailable.")
+        number = int(match.group(1))
+        stat = video.stat()
+        key = hashlib.sha256(
+            f"{video}\0{stat.st_size}\0{stat.st_mtime_ns}\0{number}".encode()
+        ).hexdigest()
+        cached = self.agent.setup.path.parent / "media-subtitles" / (key + ".vtt")
+        try:
+            return cached.read_bytes()
+        except OSError:
+            pass
+        try:
+            done = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", str(video), "-map", f"0:s:{number}"]
+                + ["-f", "webvtt", "-"],
+                capture_output=True,
+                timeout=120,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError("Subtitle unavailable.") from error
+        if done.returncode or not done.stdout.startswith(b"WEBVTT"):
+            raise ValueError("Subtitle unavailable.")
+        try:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            temporary = cached.with_name(f"{cached.name}.{uuid4().hex}.tmp")
+            temporary.write_bytes(done.stdout)
+            temporary.replace(cached)
+        except OSError:
+            pass
+        return done.stdout
 
     def watched(self, client_id, identifier, watched, *, account=OWNER, viewer=""):
         who = {"account": account, "viewer": viewer}

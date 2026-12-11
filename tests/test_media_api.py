@@ -954,3 +954,79 @@ def test_collection_move_and_existing_index_use_film_title_instead_of_month(tmp_
         )
     media._restore_collection_films()
     assert title() == "First film"
+
+
+def _embedded_mkv(path, *, french=True):
+    import shutil
+    import subprocess
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    srt = path.with_name("cue.srt.txt")
+    srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nBonjour le monde\n")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=2"]
+        + ["-f", "srt", "-i", str(srt), "-map", "0", "-map", "1", "-c:v", "libx264"]
+        + ["-c:s", "srt", "-metadata:s:s:0", "language=fre", str(path)],
+        check=True,
+    )
+    srt.unlink()
+
+
+def test_an_embedded_text_subtitle_is_offered_and_served_as_webvtt(tmp_path):
+    app, root = media_app(tmp_path)
+    _embedded_mkv(root / "Film.2026.mkv")
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        item = browser.get("/api/media?client_id=default&kind=video").json()["rows"][0]
+        assert [(s["id"], s["label"], s["language"]) for s in item["subtitles"]] == [
+            ("embedded-0", "Français", "fr")
+        ]
+        endpoint = f"/api/media/items/{item['id']}/subtitles/embedded-0?client_id=default"
+        response = browser.get(endpoint)
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/vtt")
+        assert response.text.startswith("WEBVTT") and "Bonjour le monde" in response.text
+        assert browser.get(endpoint).content == response.content  # from the disk cache
+        assert any((tmp_path).rglob("media-subtitles/*.vtt"))
+        bad = f"/api/media/items/{item['id']}/subtitles/embedded-7?client_id=default"
+        assert browser.get(bad).status_code == 404
+
+
+def test_picture_subtitles_are_not_offered_but_still_count_in_the_ordinal():
+    from torrentlinker import media
+
+    rows = media.embedded_subtitle_rows(
+        {
+            "embedded_subtitles": [
+                {"label": "fr", "format": "PGS", "language": "fr"},
+                {"label": "en", "format": "UTF-8", "language": "en", "sdh": True},
+                {"label": "fr", "format": "ASS", "language": "fr", "forced": True},
+            ]
+        }
+    )
+    assert rows == [
+        {"id": "embedded-1", "label": "Anglais SDH", "language": "en"},
+        {"id": "embedded-2", "label": "Français forcés", "language": "fr"},
+    ]
+
+
+def test_no_ffmpeg_offers_no_embedded_subtitles(monkeypatch):
+    from torrentlinker import media
+
+    monkeypatch.setattr(media, "ffmpeg_available", lambda: False)
+    assert media.embedded_subtitle_rows({"embedded_subtitles": [{"format": "UTF-8"}]}) == []
+
+
+def test_sidecar_subtitles_keep_their_label_and_gain_a_language(tmp_path):
+    app, root = media_app(tmp_path)
+    (root / "Film.2026.mp4").write_bytes(b"generated-test-video")
+    (root / "Film.2026.fr.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nSalut\n")
+    with TestClient(app) as browser:
+        login(browser)
+        scan(browser)
+        item = browser.get("/api/media?client_id=default&kind=video").json()["rows"][0]
+        assert item["subtitles"] == [
+            {"id": item["subtitles"][0]["id"], "label": "Film.2026.fr", "language": "fr"}
+        ]
