@@ -1477,7 +1477,7 @@ def create_app(
 
     @app.get("/api/arr")
     def arr_state() -> dict:
-        return arr_connections.state()
+        return arr_connections.visible()
 
     @app.post("/api/arr/{source}/test")
     def test_arr(source: ArrApp, body: SourceConnection) -> dict:

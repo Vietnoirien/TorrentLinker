@@ -14,8 +14,11 @@ from pydantic import BaseModel, Field, SecretStr
 from torrentlinker import net
 from torrentlinker.web.security import atomic_private
 
-App = Literal["sonarr", "radarr", "lidarr", "readarr"]
-SUPPORTED = {"sonarr": (4, 5), "radarr": (5, 6, 7), "lidarr": (1, 2, 3), "readarr": (0, 1)}
+App = Literal["sonarr", "radarr", "lidarr", "readarr", "whisparr"]
+SUPPORTED = {
+    "sonarr": (4, 5), "radarr": (5, 6, 7), "lidarr": (1, 2, 3), "readarr": (0, 1),
+    "whisparr": (2, 3),
+}  # fmt: skip
 API = {"lidarr": "v1", "readarr": "v1"}  # Sonarr and Radarr: /api/v3, Lidarr, Readarr: /api/v1
 RESOURCES = frozenset(
     "system/status rootfolder remotepathmapping downloadclient series movie episode episodefile "
@@ -139,7 +142,10 @@ class ArrSource:
         name = row.get("instanceName") or app.title()
         if not isinstance(name, str) or any(self._key in s for s in (name, version)):
             raise ValueError("The instance returned invalid status details.")
-        return {"app": app, "version": version, "instance_name": name, "url": self.base}
+        found = {"app": app, "version": version, "instance_name": name, "url": self.base}
+        if app == "whisparr":  # v2 is Sonarr-based and v3 Radarr-based (#286)
+            found["line"] = "sonarr" if major == 2 else "radarr"
+        return found
 
 
 class ArrConnections:
@@ -157,12 +163,25 @@ class ArrConnections:
         with self.setup.lock:
             return json.loads(self.path.read_text()) if self.path.exists() else {}
 
+    def visible(self) -> dict:
+        """The saved connections the Owner may see: Whisparr's only with adult content on."""
+        state = self.state()
+        if not self.setup.settings.adult_content:
+            state.pop("whisparr", None)
+        return state
+
     @staticmethod
     def _credential(app: App, url: str) -> str:
         # A saved key can only be reused for the same instance and proxy path.
         return f"{app}-key-{hashlib.sha256(url.encode()).hexdigest()}"
 
+    def _adult_only(self, app: App) -> None:
+        """Whisparr is an adult Source: nothing of it exists without adult content enabled."""
+        if app == "whisparr" and not self.setup.settings.adult_content:
+            raise ValueError("Enable adult content in Settings first.")
+
     def connect(self, app: App, body: SourceConnection, *, save: bool) -> dict:
+        self._adult_only(app)
         url = source_url(body.url)
         with self.setup.lock:
             state = self.state()
@@ -193,6 +212,7 @@ class ArrConnections:
         return details
 
     def source(self, app: App) -> ArrSource:
+        self._adult_only(app)
         with self.setup.lock:
             url = self.state().get(app, {}).get("url")
             key = self.setup.secrets.get(self._credential(app, url)) if url else ""

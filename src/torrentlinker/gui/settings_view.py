@@ -192,9 +192,9 @@ class SettingsBridge(ViewBridge):
                     connections = ArrConnections(workspace.setup)
                     operation = body.get("action")
                     if operation == "state":
-                        return connections.state()
+                        return connections.visible()
                     app = body.get("app")
-                    if app not in {"sonarr", "radarr", "lidarr"}:
+                    if app not in {"sonarr", "radarr", "lidarr", "whisparr"}:
                         raise ValueError("Unknown source application.")
                     if operation in {"import", "import-status", "download-clients", "rollback"}:
                         importer = view.arr_importer()

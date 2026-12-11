@@ -221,7 +221,7 @@ class OwnerAdult:
         self.f.service.setup.settings.profile(client)
         known: dict[str, Any] = {}
         for source, ref in (("stash", stash), ("tpdb", tpdb)):
-            if ref and not known:
+            if ref and not known and not str(body.get("title") or "").strip():
                 try:
                     known = dict(self.client().scene(source, ref))
                 except Exception as error:  # noqa: BLE001 - the Owner may give the title

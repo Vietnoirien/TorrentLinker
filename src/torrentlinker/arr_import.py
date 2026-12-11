@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 from torrentlinker.arr_preview import BUCKETS, rows, series_identities
 from torrentlinker.arr_sources import App, ArrConnections, ArrSource
+from torrentlinker.arr_whisparr import identity, readable, split
 from torrentlinker.organisation import template_error
 from torrentlinker.web.security import atomic_private
 
@@ -43,7 +44,7 @@ PROBE_EVERY = 300.0  # seconds between two probes of a Source waiting to be take
 STOPPED_AFTER = 3  # consecutive probes that find the Source gone
 FLUSH_EVERY = 25
 UNFINISHED = ("running", "interrupted")
-APPS: tuple[App, ...] = ("radarr", "sonarr", "lidarr")
+APPS: tuple[App, ...] = ("radarr", "sonarr", "lidarr", "whisparr")
 
 
 class ArrImport:
@@ -134,6 +135,8 @@ class ArrImport:
     def status(self, app: App, run_id: str = "") -> dict[str, Any]:
         if app == "readarr":
             return self.readarr.status()
+        if app == "whisparr" and not self.follows.adult.enabled():
+            return {}  # nothing adult exists without adult content
         found = self._journals(app)
         if run_id:
             found = [j for j in found if j["run_id"] == run_id]
@@ -252,13 +255,15 @@ class ArrImport:
         from torrentlinker.arr_preview import preview
 
         def one(resource: str):
-            result = source.request("GET", resource)
+            result = view.request("GET", resource)
             return result if isinstance(result, dict) else {}
 
+        # A Whisparr v2 answers as a Radarr would (#286).
+        view = readable(source, source.status("whisparr")) if app == "whisparr" else source
         system = one("system/status")
         clients = [
             {k: row.get(k) for k in ("id", "name", "implementation", "protocol", "enable")}
-            for row in rows(source, "downloadclient")
+            for row in rows(view, "downloadclient")
         ]
         snapshot = {
             "run_id": journal["run_id"],
@@ -272,10 +277,10 @@ class ArrImport:
             "mediamanagement": one("config/mediamanagement"),
             "profiles": [
                 {k: p.get(k) for k in ("id", "name", "upgradeAllowed", "cutoff")}
-                for p in rows(source, "qualityprofile")
+                for p in rows(view, "qualityprofile")
             ],
             "exclusions": rows(
-                source, "importlistexclusion" if app in ("sonarr", "lidarr") else "exclusions"
+                view, "importlistexclusion" if app in ("sonarr", "lidarr") else "exclusions"
             ),
             "download_clients": clients,
         }
@@ -305,7 +310,9 @@ class ArrImport:
             "daily_gb": NO_LIMIT_GB,
             "daily_torrents": NO_LIMIT_TORRENTS,
         }
-        if app != "lidarr" and any(profiles.get(i, {}).get("upgradeAllowed") for i in used):
+        if app not in ("lidarr", "whisparr") and any(
+            profiles.get(i, {}).get("upgradeAllowed") for i in used
+        ):
             changes["upgrade"] = True
         if app == "sonarr":
             changes["episodes"] = True  # Sonarr grabs each episode as it airs
@@ -333,7 +340,9 @@ class ArrImport:
             for lib in {lib["path"] for lib in self.follows.libraries()}
         }
         out["setting:naming"] = (
-            self._series_naming(snapshot, movies)
+            ["skipped", "adult_naming"]  # an adult library keeps its own naming (#286)
+            if app == "whisparr"
+            else self._series_naming(snapshot, movies)
             if app == "sonarr"
             else self._music_naming(snapshot, movies)
             if app == "lidarr"
@@ -402,6 +411,8 @@ class ArrImport:
         listed = snapshot["preview"].get("profiles", [])
         journal["profiles"] = listed  # what the sheet lists (#257)
         found = [e for e in listed if e["release_score"]["profile"] is not None]
+        if not found or snapshot["status"]["app"] == "whisparr":  # adult titles have no score
+            return
         if not found:
             return
         with self.setup.lock:
@@ -500,7 +511,7 @@ class ArrImport:
     def _libraries(self, kind: str) -> set[str]:
         """The organised libraries a title of this kind may live in: a films library never
         takes a series, and a library of another kind takes either."""
-        names = {"artist": "music", "music": "music", "series": "series"}
+        names = {"artist": "music", "music": "music", "series": "series", "adult": "adult"}
         fits = (names.get(kind, "films"), "other")
         return {lib["path"] for lib in self.follows.libraries() if lib.get("kind", "other") in fits}
 
@@ -512,7 +523,7 @@ class ArrImport:
         for record in preview["records"]["imported"]:
             if record["kind"] in ("moviefile", "episodefile"):
                 files.setdefault(record["parent_id"], []).append(record)
-        libraries = self._libraries(kind)
+        libraries = self._libraries("adult" if app == "whisparr" else kind)
         out, done = journal["outcomes"], set(journal["done"])
         titles = sorted(
             ((b, r) for b in BUCKETS for r in preview["records"][b] if r["kind"] == kind),
@@ -537,7 +548,9 @@ class ArrImport:
                     "imported",
                     "verified_path"
                     if held
-                    else "wanted_" + ("series" if kind == "series" else "film"),
+                    else "wanted_" + {"series": "series", "movie": "film"}[kind]
+                    if app != "whisparr"
+                    else "wanted_title",
                 ]
             journal["done"].append(key)
             if number % FLUSH_EVERY == 0:
@@ -590,6 +603,8 @@ class ArrImport:
             None,
         )
         ids = {"tmdb": tmdb, "imdb": movie.get("imdb_id") or ""}
+        if app == "whisparr":
+            ids = dict(movie.get("ids") or {})
         plan: dict[str, Any] = {}
         if kind == "series":
             ids = {"tmdb": tmdb, "tvdb": str(movie.get("tvdb_id") or "")}
@@ -601,7 +616,7 @@ class ArrImport:
             "ids": ids,
             **({"plan": plan} if plan else {}),
         }
-        translation = self._translation(snapshot, movie)
+        translation = {} if app == "whisparr" else self._translation(snapshot, movie)
         follows_it = bool(movie.get("monitored")) and (
             kind == "movie" or bool(plan["seasons"] or plan["specials"] or plan["new_seasons"])
         )
@@ -615,7 +630,13 @@ class ArrImport:
             "held": held,
         }
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-        api = self.follows.series if kind == "series" else self.follows
+        api = (
+            self.follows.adult
+            if app == "whisparr"
+            else self.follows.series
+            if kind == "series"
+            else self.follows
+        )
         with self.lock:
             old = self.db.execute(
                 "SELECT digest, follow, follow_made, follow_fp FROM arr_record "
@@ -870,6 +891,8 @@ class ArrImport:
     ) -> tuple[str, bool]:
         """The title's follow and whether this call made it: created once, never duplicated,
         its library kept (#247)."""
+        if app == "whisparr":
+            return self._adult_follow(app, journal, movie, library, held, ours)
         series = app == "sonarr"
         api = self.follows.series if series else self.follows
         existing = api.by_tmdb(tmdb)
@@ -895,6 +918,26 @@ class ArrImport:
             api.update(existing["id"], {"library": library, **translation})
         elif library not in ("", "auto"):
             self.follows.remember_library("series" if series else "film", tmdb, library)
+        return str(existing["id"]), False
+
+    def _adult_follow(self, app, journal, title, library, held, ours) -> tuple[str, bool]:
+        """The follow of an adult title by its StashDB or TPDB id, and whether this call made
+        it. Import brings the title, so StashDB and TPDB are not asked."""
+        api = self.follows.adult
+        found = dict(title.get("ids") or {})
+        existing = api.by_ref(stash=found.get("stash", ""), tpdb=found.get("tpdb", ""))
+        if existing is None:
+            body: dict[str, Any] = {
+                **found, "title": title["title"], "studio": title.get("studio") or "",
+                "year": str(title.get("year") or ""), "library": library,
+            }  # fmt: skip
+            if not self._taken(app):  # the Source still manages the title: inactive until takeover
+                body["held_by"] = f"{app}:{journal['run_id']}"
+            if held:  # the Library has not scanned this title yet: nothing is downloaded for it
+                body["auto"] = False
+            return str(api.create(body)["id"]), True
+        if ours and existing["library"] != library:
+            api.update(existing["id"], {"library": library})
         return str(existing["id"]), False
 
     # -- Adoption of the queue (#258) -------------------------------------------------------
@@ -946,6 +989,8 @@ class ArrImport:
                         follow, download, entry["title"], [albums.get(entry.get("album_id"), "")]
                     )
                     if music
+                    else self.follows.adult.adopt(follow, download, entry["title"])
+                    if app == "whisparr"
                     else self.follows.adopt(follow, download, entry["title"])
                 )
             ranges = bool(follow and entry["client_id"])
@@ -1053,6 +1098,8 @@ class ArrImport:
             raise ValueError(
                 "A Readarr import has no run to undo: remove its follows and Library Folders."
             )
+        if app == "whisparr":
+            self.follows.adult._require()  # its follows are hidden while adult content is off
         if not self._running.acquire(blocking=False):
             raise ValueError("An import is running.")
         try:
@@ -1107,7 +1154,16 @@ class ArrImport:
             follow = row["follow"]
             series = row["kind"] == "series"
             music = row["kind"] in ("artist", "album")
-            api = self.follows.series if series else self.follows.music if music else self.follows
+            adult = app == "whisparr"
+            api = (
+                self.follows.adult
+                if adult
+                else self.follows.series
+                if series
+                else self.follows.music
+                if music
+                else self.follows
+            )
             if follow and row["follow_made"]:
                 try:
                     current = api.follow(follow)
@@ -1117,7 +1173,9 @@ class ArrImport:
                     again = None
                     if taken and row["tmdb"]:
                         again = (
-                            self.follows.series.by_tmdb(row["tmdb"])
+                            self.follows.adult.by_ref(**split(row["tmdb"]))
+                            if adult
+                            else self.follows.series.by_tmdb(row["tmdb"])
                             if series
                             else self.follows.music.by_mbid(
                                 **{("group" if row["kind"] == "album" else "artist"): row["tmdb"]}
@@ -1136,7 +1194,7 @@ class ArrImport:
                         kept_follows.add(current["profile"])
                         continue
                     api.remove(follow)
-                    if not music:
+                    if not music and not adult:
                         self.follows.remember_library(
                             "series" if series else "film", row["tmdb"], "auto"
                         )
@@ -1168,7 +1226,10 @@ class ArrImport:
             ).fetchall()
         for row in rows:
             if row["marked"] and row["follow"]:
-                self.follows.unadopt(row["follow"], row["download_id"])
+                if app == "whisparr":
+                    self.follows.adult.unadopt(row["follow"], row["download_id"])
+                else:
+                    self.follows.unadopt(row["follow"], row["download_id"])
             with self.lock, self.db:
                 self.db.execute(
                     "DELETE FROM arr_adoption WHERE source=? AND download_id=?",
@@ -1223,6 +1284,8 @@ class ArrImport:
         ids: dict[Any, Any] = {r["id"]: r.get("tmdbId") for r in found}
         if app == "lidarr":  # Lidarr names an artist by its MusicBrainz id
             ids = {r["id"]: str(r.get("foreignId") or "").lower() for r in found}
+        if app == "whisparr":  # Whisparr names a title by its StashDB or TPDB id
+            ids = {r["id"]: identity(r) for r in found}
         if (
             app == "sonarr"
         ):  # Sonarr names a series by TVDB: TMDb translates it, or it is conflicted
@@ -1238,9 +1301,11 @@ class ArrImport:
             if not tmdb:
                 journal["outcomes"][key] = [
                     "conflicted",
-                    {"sonarr": "untranslated_tvdb_id", "lidarr": "missing_musicbrainz_id"}.get(
-                        app, "missing_tmdb_id"
-                    ),
+                    {
+                        "sonarr": "untranslated_tvdb_id",
+                        "lidarr": "missing_musicbrainz_id",
+                        "whisparr": "missing_stash_or_tpdb_id",
+                    }.get(app, "missing_tmdb_id"),
                 ]  # fmt: skip
                 continue
             name = str(row.get("movieTitle") or row.get("title") or row.get("artistName") or "")
@@ -1253,12 +1318,23 @@ class ArrImport:
             journal["outcomes"][key] = ["imported", "never_propose"]
         self._save(journal)
 
-    def never_proposed(self, tmdb: str, *, series: bool = False, music: bool = False) -> bool:
+    def never_proposed(
+        self, tmdb: str, *, series: bool = False, music: bool = False, adult: bool = False
+    ) -> bool:
         with self.lock:
             return (
                 self.db.execute(
                     "SELECT 1 FROM arr_never_propose WHERE tmdb=? AND source=?",
-                    (str(tmdb), "lidarr" if music else "sonarr" if series else "radarr"),
+                    (
+                        str(tmdb),
+                        "whisparr"
+                        if adult
+                        else "lidarr"
+                        if music
+                        else "sonarr"
+                        if series
+                        else "radarr",
+                    ),
                 ).fetchone()
                 is not None
             )

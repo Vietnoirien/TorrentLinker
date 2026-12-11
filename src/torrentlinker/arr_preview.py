@@ -9,6 +9,7 @@ import httpx
 
 from torrentlinker import net
 from torrentlinker.arr_profiles import metadata_types, translate
+from torrentlinker.arr_whisparr import identities, identity, readable
 from torrentlinker.paths import PathMapper
 from torrentlinker.ranger import same_media
 from torrentlinker.tmdb import Tmdb
@@ -245,6 +246,9 @@ def preview(setup, source, app):
             "counts": {b: 0 for b in BUCKETS}, "records": {b: [] for b in BUCKETS},
             "profiles": [], "metadata_profiles": [], "adoption": [],
         }  # fmt: skip
+    adult = app == "whisparr"  # a title is a scene or a film, by its StashDB or TPDB id (#286)
+    if adult:
+        source = readable(source, status)  # a v2 is read as the movies of a Radarr
     series = app == "sonarr"
     music = app == "lidarr"
     kind = "series" if series else "artist" if music else "movie"
@@ -258,7 +262,9 @@ def preview(setup, source, app):
     candidates = [*setup.roots, *(folder.path for folder in setup.settings.library_folders)]
     mappings = {r: source_mapping(r, candidates) for r in roots}
     titles = rows(source, kind)
-    if music:  # an artist is identified by its MusicBrainz id, never by its name
+    if adult:  # a scene is identified by its StashDB or TPDB id, never by its name
+        ids = {t["id"]: identity(t) for t in titles}
+    elif music:  # an artist is identified by its MusicBrainz id, never by its name
         ids = {t["id"]: str(t.get("foreignArtistId") or "").lower() for t in titles}
     elif series:
         ids = series_identities(setup, titles)
@@ -361,24 +367,28 @@ def preview(setup, source, app):
         for r in inventory[exclusion_kind]
         if r.get(exclusion_key)
     }
-    identities = Counter(ids.values())
+    if adult:
+        excluded = {identity(r) for r in inventory[exclusion_kind]} - {""}
+    identity_counts = Counter(ids.values())
     title_issues = {}
     for title in titles:
-        identity = ids[title["id"]]
+        identified = ids[title["id"]]
         if series and title.get("seriesType") == "daily":
             title_issues[title["id"]] = ("unsupported", "daily_series")
-        elif not identity:
+        elif not identified:
             title_issues[title["id"]] = (
                 "conflicted",
                 "untranslated_tvdb_id"
                 if series
                 else "missing_musicbrainz_id"
                 if music
+                else "missing_stash_or_tpdb_id"
+                if adult
                 else "missing_tmdb_id",
             )
-        elif identities[identity] > 1:
+        elif identity_counts[identified] > 1:
             title_issues[title["id"]] = ("conflicted", "duplicate_tmdb_id")
-        elif (identity if music else title.get(exclusion_key)) in excluded:
+        elif (identified if music or adult else title.get(exclusion_key)) in excluded:
             title_issues[title["id"]] = ("skipped", "excluded")
     file_results = {}
     by_title = defaultdict(list)
@@ -424,6 +434,8 @@ def preview(setup, source, app):
             if series
             else dict(mbid=ids[parent], new_items=title.get("monitorNewItems"))
             if music
+            else dict(ids=identities(title), studio=title.get("studio") or "")
+            if adult
             else {}
         )
         add(
