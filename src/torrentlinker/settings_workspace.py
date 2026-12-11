@@ -63,6 +63,8 @@ class Connections(BaseModel):
     indexer: IndexerConnection
     proxy: ProxySetup
     tmdb_api_key: str | None = Field(default=None, max_length=4096)
+    stashdb_api_key: str | None = Field(default=None, max_length=4096)
+    tpdb_api_key: str | None = Field(default=None, max_length=4096)
     announce_url: str | None = Field(default=None, max_length=4096)
     announce_hosts: list[str] | None = Field(default=None, max_length=16)
 
@@ -111,6 +113,8 @@ class SettingsWorkspace:
         fixed = {
             "indexer-api-key": "indexer-api-key",
             "tmdb-api-key": "tmdb-api-key",
+            "stashdb-api-key": "stashdb-api-key",
+            "tpdb-api-key": "tpdb-api-key",
             "announce-url": "announce-url",
             "proxy-password": "proxy-password",
             "hub-key": HUB_SECRET,
@@ -430,6 +434,8 @@ class SettingsWorkspace:
                             i for i in range(1, 5) if setup.secrets.get(f"indexer-extra-key-{i}")
                         ],
                         "tmdb_api_key": bool(setup.secrets.get("tmdb-api-key")),
+                        "stashdb_api_key": bool(setup.secrets.get("stashdb-api-key")),
+                        "tpdb_api_key": bool(setup.secrets.get("tpdb-api-key")),
                         "announce_url": bool(setup.secrets.get("announce-url")),
                         "proxy_password": bool(setup.secrets.get("proxy-password")),
                     },
@@ -550,6 +556,8 @@ class SettingsWorkspace:
                 draft.secret_name(CLIENT_FIELDS[draft.client] + "-password"): value.client.password,
                 "indexer-api-key": value.indexer.api_key,
                 "tmdb-api-key": value.tmdb_api_key,
+                "stashdb-api-key": value.stashdb_api_key,
+                "tpdb-api-key": value.tpdb_api_key,
                 "announce-url": value.announce_url,
                 "proxy-password": value.proxy.password,
             }

@@ -148,6 +148,9 @@ class Follows:
         from torrentlinker.owner_books import OwnerBooks
 
         self.books = OwnerBooks(self)  # the Owner's follows of books and authors (#269)
+        from torrentlinker.owner_adult import OwnerAdult
+
+        self.adult = OwnerAdult(self)  # the Owner's follows of adult titles (#285)
 
     # -- Settings ---------------------------------------------------------------------------
 
@@ -242,6 +245,19 @@ class Follows:
                 return (
                     str(album["library"])
                     if album["keep_library"] and album["library"] != "auto"
+                    else ""
+                )
+        if title is None:  # an adult follow keeps its own library
+            with self.lock:
+                scene = self.db.execute(
+                    "SELECT o.library, o.keep_library FROM owner_adult_sent s"
+                    " JOIN owner_adult o ON o.id=s.follow WHERE s.hash=?",
+                    (key,),
+                ).fetchone()
+            if scene is not None:
+                return (
+                    str(scene["library"])
+                    if scene["keep_library"] and scene["library"] != "auto"
                     else ""
                 )
         if title is None:  # a book follow keeps its own library
@@ -728,6 +744,7 @@ class Follows:
             self.series.release_holds(source)
             + self.music.release_holds(source)
             + self.books.release_holds(source)
+            + self.adult.release_holds(source)
         )
 
     def validate(self, identifier: str) -> dict[str, Any]:
@@ -1229,6 +1246,7 @@ class Follows:
         self.series.tick()
         self.music.tick()
         self.books.tick()
+        self.adult.tick()
         return searched
 
     # -- Upgrade automatically (#250) -------------------------------------------------------
@@ -1372,6 +1390,8 @@ class Follows:
             return self.music.request(parts[1:], body, method)
         if parts and parts[0] == "books":
             return self.books.request(parts[1:], body, method)
+        if parts and parts[0] == "adult":
+            return self.adult.request(parts[1:], body, method)
         if not parts:
             if method == "GET":
                 return self.listing()

@@ -130,6 +130,35 @@ def follow_routes(app: FastAPI, service):
     def books_search(identifier: str):
         return follows.books.search_now(identifier)
 
+    @app.get("/api/follows/adult")
+    def adult_listing():
+        return follows.adult.listing()
+
+    @app.post("/api/follows/adult")
+    def adult_create(body: dict):
+        return follows.adult.create(body)
+
+    @app.patch("/api/follows/adult/{identifier}")
+    def adult_update(identifier: str, body: dict):
+        return follows.adult.update(identifier, body)
+
+    @app.delete("/api/follows/adult/{identifier}")
+    def adult_delete(identifier: str):
+        follows.adult.remove(identifier)
+        return {"deleted": identifier}
+
+    @app.post("/api/follows/adult/{identifier}/validate")
+    def adult_validate(identifier: str, body: dict):
+        return follows.adult.validate(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/adult/{identifier}/ignore")
+    def adult_ignore(identifier: str, body: dict):
+        return follows.adult.ignore(identifier, str(body.get("target") or ""))
+
+    @app.post("/api/follows/adult/{identifier}/search")
+    def adult_search(identifier: str):
+        return follows.adult.search_now(identifier)
+
     @app.patch("/api/follows/{identifier}")
     def update(identifier: str, body: dict):
         return follows.update(identifier, body)
