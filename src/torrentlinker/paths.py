@@ -110,6 +110,16 @@ class MappedQbit:
         check = getattr(self._inner, "tracker_updates_supported", None)
         return check() if check else True
 
+    @property
+    def reports_tracker_messages(self) -> bool:
+        return hasattr(self._inner, "tracker_messages")
+
+    def tracker_messages(self) -> dict[str, list[str]]:
+        read = getattr(self._inner, "tracker_messages", None)
+        if read is None:
+            raise ValueError("This client does not report tracker messages.")
+        return dict(read())
+
     def announce_entries(self, hash: str):
         read = getattr(self._inner, "announce_entries", None)
         if read is None:

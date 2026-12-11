@@ -200,6 +200,20 @@ class TransmissionApi:
                 return []
         return self._get(ids, with_files)
 
+    def tracker_messages(self) -> dict[str, list[str]]:
+        """What each tracker last said about each torrent (#264), in one request."""
+        found: dict[str, list[str]] = {}
+        for t in self._call("torrent-get", fields=["hashString", "trackerStats"])["torrents"]:
+            said = [
+                str(stat.get(key) or "")
+                for stat in t.get("trackerStats") or []
+                for key in ("lastAnnounceResult", "lastScrapeResult")
+            ]
+            said = [m for m in said if m]
+            if said:
+                found[str(t["hashString"]).lower()] = said
+        return found
+
     def torrent(self, hash: str, with_files: bool = True) -> Torrent | None:
         found = self._get([hash], with_files)
         return found[0] if found else None

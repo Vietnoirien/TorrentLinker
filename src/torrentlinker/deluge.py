@@ -254,6 +254,15 @@ class DelugeApi:
         found = self._call("core.get_torrents_status", where, keys) or {}
         return [self._torrent(h, s) for h, s in found.items()]
 
+    def tracker_messages(self) -> dict[str, list[str]]:
+        """What each tracker last said about each torrent (#264): Deluge's tracker status."""
+        found = self._call("core.get_torrents_status", {}, ["tracker_status"]) or {}
+        return {
+            str(h).lower(): [str(s["tracker_status"])]
+            for h, s in found.items()
+            if s.get("tracker_status")
+        }
+
     def torrent(self, hash: str, with_files: bool = True) -> Torrent | None:
         s = self._call("core.get_torrent_status", hash, [*KEYS, "files"] if with_files else KEYS)
         return self._torrent(hash, s) if s else None

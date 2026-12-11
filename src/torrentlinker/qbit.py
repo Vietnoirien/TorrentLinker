@@ -236,6 +236,23 @@ class QbitApi:
     def reannounce(self, hash: str) -> None:
         self._client.torrents_reannounce(torrent_hashes=hash)
 
+    def tracker_messages(self) -> dict[str, list[str]]:
+        """What each tracker last said about each torrent (#264), one call per torrent that
+        is not paused: qBittorrent keeps the message per tracker, not in its torrent list."""
+        found: dict[str, list[str]] = {}
+        for t in self._synced():
+            if str(t.get("state", "")).startswith(("paused", "stopped", "missingFiles")):
+                continue
+            rows = self._client.torrents_trackers(t["hash"])
+            said = [
+                str(r.get("msg") or "")
+                for r in rows
+                if not str(r.get("url", "")).startswith("**") and r.get("msg")
+            ]
+            if said:
+                found[str(t["hash"]).lower()] = said
+        return found
+
     def manage_control(self, hash: str, action: str, values: dict) -> None:
         """Explicit owner controls. Paths are already in the client's namespace."""
         if action == "reannounce":

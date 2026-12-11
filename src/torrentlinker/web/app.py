@@ -2130,6 +2130,26 @@ def create_app(
             },
         }
 
+    @app.get("/api/torrents/unregistered")
+    def unregistered_torrents(client_id: str = "all") -> dict:
+        """The torrents a tracker calls unregistered (#264); only a list, nothing is removed."""
+        from torrentlinker.unregistered import unregistered
+
+        profiles = [
+            p for p in service.settings.client_profiles if p.enabled and client_id in {"all", p.id}
+        ]
+        if not profiles:
+            raise HTTPException(404, "Unknown client.")
+        clients, down = [], []
+        for p in profiles:
+            try:
+                clients.append((p.id, p.name, for_client(p.id).setup.client()))
+            except Exception as error:  # noqa: BLE001 - one client not set up hides no other
+                down.append({"client_id": p.id, "name": p.name, "message": str(error)})
+        found = unregistered(clients)
+        found["errors"] += down
+        return found
+
     @app.get("/api/torrents/{infohash}/files")
     def torrent_files(infohash: str, client_id: str = "") -> list:
         """The file list of one torrent, for the Files tab under the Torrents table."""
