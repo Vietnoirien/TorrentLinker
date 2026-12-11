@@ -1053,3 +1053,15 @@ html[data-theme] #view-media .media-volume {background:transparent;border:0;box-
 .media-timeline .media-scrub::-webkit-slider-runnable-track {background:transparent}
 .media-timeline .media-scrub::-moz-range-track,
 .media-timeline .media-scrub::-moz-range-progress {background:transparent}
+
+/* Subtitles of an item. */
+.media-sub-tools { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line, #33404b); display: grid; gap: 8px; }
+.media-sub-tools h3 { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.media-sub-track { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--line, #33404b); border-radius: 9px; }
+.media-sub-track.image { opacity: .6; background: transparent; }
+.media-sub-track .grow { flex: 1; }
+.media-sub-tag { font-size: 11px; padding: 1px 7px; border-radius: 5px; background: #80bdb626; color: var(--accent, #45bdb2); }
+.media-sub-result { display: grid; gap: 4px; padding: 8px 10px; border-radius: 9px; background: #4ad39414; font-size: 13px; }
+.media-sub-result .bad { color: #c0392b; }
+.media-sub-quota { font-size: 12px; color: var(--muted, #91a0a6); }
+.media-sub-track { margin-bottom: 6px; }

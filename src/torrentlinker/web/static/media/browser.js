@@ -719,6 +719,7 @@ async function mediaDetails(id) {
       subtitles.append(embedded, element("p", say("These embedded tracks are file metadata. They may not appear in this browser’s subtitle controls. Use an external player for tracks the browser does not expose.", "Ces pistes intégrées sont des métadonnées du fichier. Elles peuvent ne pas apparaître dans les commandes de sous-titres de ce navigateur. Utilisez un lecteur externe pour les pistes non proposées.")));
     } else subtitles.append(element("p", say("Embedded subtitle tracks may also be available during playback, depending on the file and player.", "Des pistes de sous-titres intégrées peuvent aussi être disponibles pendant la lecture, selon le fichier et le lecteur.")));
     root.append(subtitles);
+    if (state.setup?.owner) await mediaSubtitleTools(root, id);
     if (row.language) root.append(element("p", say(`Audio languages from file metadata: ${row.language}. Playback support depends on the selected player.`, `Langues audio d’après les métadonnées du fichier : ${row.language}. La prise en charge dépend du lecteur choisi.`)));
     if (row.available !== false && !(typeof environment !== "undefined" && environment.mode === "desktop")) {
       const external = element("a", say("Open / download the original for an external player", "Ouvrir / télécharger l’original pour un lecteur externe"));
@@ -784,3 +785,53 @@ function mediaClock() {
   clock.dateTime = now.toISOString();
 }
 mediaClock(); setInterval(mediaClock, 15000);
+
+// The Owner's subtitle tools of an item. « Pistes intégrées » lists the tracks inside the
+// video with « Extraire en .srt » for a text one; « Chercher des sous-titres » asks the providers on demand.
+const mediaTip = (en, french) => { const holder = element("span"); holder.innerHTML = TLInfo.html(say(en, french), say("More info", "Plus d’infos")); return holder; };
+const mediaLanguageName = code => ({fr: "Français", en: "Anglais", es: "Espagnol", de: "Allemand", it: "Italien", ja: "Japonais"})[code] || code || say("Unknown language", "Langue inconnue");
+async function mediaSubtitleTools(root, id) {
+  const box = element("section", undefined, "media-sub-tools"), client = encodeURIComponent(mediaClient());
+  const head = element("h3", say("Embedded tracks", "Pistes intégrées"));
+  head.append(mediaTip("The .srt file is written beside the video. The video is not modified and the .srt is not added to the torrent. An existing file is never overwritten: the next one is called Name.fr.2.srt.", "Le fichier .srt est écrit à côté de la vidéo. La vidéo n’est pas modifiée et le .srt n’est pas ajouté au torrent. Un fichier existant n’est jamais écrasé : le suivant s’appelle Nom.fr.2.srt."));
+  const list = element("div"), result = element("p", undefined, "media-sub-result"); result.hidden = true;
+  const draw = async () => {
+    const {tracks} = await api(`media/items/${encodeURIComponent(id)}/embedded-subtitles?client_id=${client}`);
+    list.replaceChildren();
+    if (!tracks.length) list.append(element("p", say("No subtitle track inside this video.", "Aucune piste de sous-titres dans cette vidéo."), "muted"));
+    for (const track of tracks) {
+      const line = element("div", undefined, `media-sub-track ${track.extractable ? "" : "image"}`);
+      line.append(element("span", `${mediaLanguageName(track.language)}${track.language ? ` (${track.language})` : ""} · ${track.format}`, "grow"));
+      if (track.forced) line.append(element("span", say("forced", "forcé"), "media-sub-tag"));
+      if (track.sdh) line.append(element("span", "SDH", "media-sub-tag"));
+      if (track.extractable) line.append(button(say("Extract as .srt", "Extraire en .srt"), () => guard(async () => {
+        const done = await api(`media/items/${encodeURIComponent(id)}/embedded-subtitles/${track.number}/extract`, {client_id: mediaClient()});
+        result.hidden = false; result.textContent = say(`Written: ${done.path}`, `Écrit : ${done.path}`); await draw();
+      })));
+      else line.append(element("small", say("Image (PGS/VobSub): cannot be extracted", "Image (PGS/VobSub) : non extractible"), "muted"));
+      list.append(line);
+    }
+  };
+  try { await draw(); } catch (error) { list.append(element("p", error.message, "muted")); }
+  const find = element("div", undefined, "media-sub-search"), output = element("div"), search = button(say("Search for subtitles", "Chercher des sous-titres"), () => guard(async () => {
+    search.disabled = true; output.replaceChildren(element("p", say("Searching…", "Recherche…"), "muted"));
+    try {
+      const found = await api(`media/items/${encodeURIComponent(id)}/subtitles/search`, {client_id: mediaClient()});
+      const lines = element("div", undefined, "media-sub-result");
+      for (const added of found.added) lines.append(element("span", `${say("Added", "Ajouté")} : ${mediaLanguageName(added.language)} · ${added.provider}${added.hash_match ? say(" · by file fingerprint", " · par empreinte du fichier") : ""} (${added.file})`));
+      if (found.missing.length) lines.append(element("span", `${say("Missing", "Manquant")} : ${found.missing.map(mediaLanguageName).join(", ")}`));
+      for (const failure of found.errors) lines.append(element("span", `${failure.provider || "—"} : ${failure.message}`, "bad"));
+      const quotas = element("div", undefined, "media-sub-quota");
+      for (const provider of found.providers.filter(p => p.configured)) {
+        const parts = [provider.label];
+        if (provider.quota_remaining != null) parts.push(say(`Downloads left: ${provider.quota_remaining} of ${provider.quota_allowed}, reset on ${isNaN(Date.parse(provider.quota_reset)) ? provider.quota_reset : new Date(provider.quota_reset).toLocaleDateString("en-GB", {day: "numeric", month: "long"})}`, `Téléchargements restants : ${provider.quota_remaining} sur ${provider.quota_allowed}, remise à zéro le ${isNaN(Date.parse(provider.quota_reset)) ? provider.quota_reset : new Date(provider.quota_reset).toLocaleDateString("fr-FR", {day: "numeric", month: "long"})}`));
+        if (provider.rate_limited_for) parts.push(say(`Rate limit: wait ${provider.rate_limited_for} s`, `Limite de débit : attendre ${provider.rate_limited_for} s`));
+        quotas.append(element("div", parts.join(" · ")));
+      }
+      output.replaceChildren(lines, quotas);
+    } catch (error) { output.replaceChildren(element("p", error.message, "media-sub-result")); }
+    finally { search.disabled = false; }
+  }));
+  find.append(search, " ", mediaTip("Subtitles are searched first by the file’s fingerprint, then by TMDb number and episode. Your key stays in the server’s credentials.", "Les sous-titres sont cherchés d’abord par empreinte du fichier, puis par numéro TMDb et épisode. Ta clé reste dans les identifiants du serveur."), output);
+  box.append(head, list, result, find); root.append(box);
+}
