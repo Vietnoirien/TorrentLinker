@@ -361,7 +361,9 @@ def test_the_three_switches_in_the_header_and_the_sheet_of_a_follow(served):
         retry = defaults.get_by_role("switch", name="Essayer une autre release")
         for switch in (keep, upgrade, retry):
             expect(switch).to_have_attribute("aria-checked", "false")
-        assert defaults.get_by_role("button", name="Plus d’infos").count() == 4
+        assert (
+            defaults.get_by_role("button", name="Plus d’infos").count() == 5
+        )  # the stall delay has its own (#262)
         keep.click()
         until(lambda: follows.settings()["keep_library"] is True)
         upgrade.click()
