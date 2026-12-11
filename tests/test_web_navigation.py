@@ -54,6 +54,7 @@ async function loadAssistantConnections() {}
 async function loadZenProfile() {}
 async function loadAssistant() { loaded.push('assistant'); }
 async function loadMedia() { loaded.push('media'); }
+const readingRoom = {load: async () => loaded.push('reading'), leave: async () => {}};
 function mediaViews() {
   rememberTab('media',media.kind,media.view===(media.kind==='music'?'albums':'recent')?undefined:media.view);
 }
@@ -137,9 +138,10 @@ eval(process.argv[1] + process.argv[2] + process.argv[3] + process.argv[4] + `
     }
   }
   state.setup.members_enabled=false;
-  for(const tab of ['users','account','notifications']){
+  for(const tab of ['users','account']){
     assert.deepEqual(resolveRoute('#/setup/'+tab),['torrents']);
   }
+  assert.deepEqual(resolveRoute('#/setup/notifications'),['setup','notifications']);
   state.setup.members_enabled=true;
   for(const [kind,views] of Object.entries(mediaViewsByKind)){
     for(const view of views.filter(value=>value!=='adult')){
@@ -171,7 +173,7 @@ eval(process.argv[1] + process.argv[2] + process.argv[3] + process.argv[4] + `
   // or review saved Upload drafts before connecting a Torrent Client.
   for(const [view,tab,loader] of [
     ['assistant',undefined,'assistant'], ['upload','local','upload/local'],
-    ['library','activity','library/activity'],
+    ['library','activity','library/activity'], ['reading',undefined,'reading'],
   ]){
     const count=loaded.filter(value=>value===loader).length;
     await navigate(view,tab);await settle();
@@ -182,18 +184,22 @@ eval(process.argv[1] + process.argv[2] + process.argv[3] + process.argv[4] + `
   }
   // A stale setup response cannot overwrite a newer navigation.
   state.setup.configured=true;
-  let finish;
-  refreshSetup=()=>new Promise(resolve=>{finish=resolve;});
+  let finish, started;
+  const refreshing=new Promise(resolve=>{started=resolve;});
+  refreshSetup=()=>new Promise(resolve=>{finish=resolve;started();});
   const pending=navigate('setup','agents');
+  await refreshing;
   await navigate('jobs');finish();await pending;await settle();
   assert.equal(state.view,'jobs');assert.equal(location.hash,'#/jobs');
+  console.log('Navigation checks complete');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 `);
 """
-    subprocess.run(
+    result = subprocess.run(
         [node, "-e", script, routing, enter, library, zen],
         check=True,
         capture_output=True,
         text=True,
         timeout=30,
     )
+    assert result.stdout.strip() == "Navigation checks complete"

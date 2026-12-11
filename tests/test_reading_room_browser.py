@@ -139,4 +139,18 @@ def test_audiobook_playback_and_resume_after_reloading(library):
         book.get_by_role("button", name="Reprendre à", exact=False).click()
         expect(room.get_by_role("combobox", name="Chapitre")).to_have_value("1")
         page.wait_for_function("document.querySelector('#view-reading audio')?.currentTime >= 30")
+        player.evaluate("audio => audio.play()")
+        reports = []
+        page.on(
+            "response", lambda r: reports.append(r) if "/api/media/sessions/" in r.url else None
+        )
+        shell_navigate(page, "documentation")
+        final = reports[-1]
+        assert final.json()["state"]["paused"] is True
+        # A report already on the wire when the page closed arrives after its final keepalive.
+        old = final.request.post_data_json
+        report = {**old["report"], "position": 5, "paused": False}
+        report["report_sequence"] -= 1
+        replay = api.post(final.url, json={**old, "report": report}).json()["state"]
+        assert replay["paused"] is True and replay["position"] >= 30
         browser.close()

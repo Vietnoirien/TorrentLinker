@@ -19,10 +19,12 @@ series metadata themselves when a title is added.
         -e PGID=$(id -g) -v $base/config/transmission:/config \\
         -v $base/extdrivemovies:/client/extdrivemovies -v $base/extdrive:/client/extdrive \\
         lscr.io/linuxserver/transmission:latest
+    bridge_ip='{{.NetworkSettings.Networks.bridge.IPAddress}}'
     key() { sed -n 's:.*<ApiKey>\\(.*\\)</ApiKey>.*:\\1:p' $base/config/$1/config.xml; }
     TL_ARR_DATA=$base TL_ARR_RADARR=http://127.0.0.1:17878 TL_ARR_RADARR_KEY=$(key radarr) \\
     TL_ARR_SONARR=http://127.0.0.1:18989 TL_ARR_SONARR_KEY=$(key sonarr) \\
     TL_ARR_TRANSMISSION=http://127.0.0.1:19091 \\
+    TL_ARR_TRANSMISSION_HOST=$(docker inspect -f "$bridge_ip" tl-transmission) \\
         .venv/bin/pytest tests/test_arr_live_docker.py
     docker stop tl-radarr tl-sonarr tl-transmission
 
@@ -30,9 +32,9 @@ The ports (17878, 18989, 19091) never collide with the usual 7878, 8989 and 9091
 folder $base is a place of the folder's owner to delete: the test only adds, to the throwaway
 containers, titles, files and torrents, and removes its torrents (data kept) at the end. The
 Sonarr and Radarr containers see the disks at /data/..., Transmission at /client/..., the way a
-NAS or Docker volumes would. Without TL_ARR_DATA, TL_ARR_RADARR(_KEY), TL_ARR_SONARR(_KEY) and
-TL_ARR_TRANSMISSION the live test is skipped; the fake twin below, which pins the same counts, runs
-as any test. Nothing here reaches the user's own clients (8080, 8112, 9091).
+NAS or Docker volumes would. The live test uses TL_ARR_DATA, TL_ARR_RADARR(_KEY),
+TL_ARR_SONARR(_KEY), TL_ARR_TRANSMISSION and TL_ARR_TRANSMISSION_HOST. With those unset,
+only the fake twin runs. Nothing here reaches the user's own clients (8080, 8112, 9091).
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ ENV = {
         "TL_ARR_SONARR",
         "TL_ARR_SONARR_KEY",
         "TL_ARR_TRANSMISSION",
+        "TL_ARR_TRANSMISSION_HOST",
     )
 }
 LIVE = all(ENV.values())
@@ -261,14 +264,49 @@ def seed(live: Live, app: str, data: Path, transmission: TransmissionApi) -> Non
     app, by hardlink or by copy, into its library: what Sonarr and Radarr do for a user."""
     profile = live.call("GET", "qualityprofile")[0]["id"]
     movies = app == "radarr"
+    # Manual imports retain the hash only when the app has tracked this torrent.
+    # Disable automatic imports so this test chooses the title and copy settings.
+    host = ENV["TL_ARR_TRANSMISSION_HOST"]
+    config = live.call("GET", "config/downloadclient")
+    live.call(
+        "PUT",
+        f"config/downloadclient/{config['id']}",
+        json={**config, "enableCompletedDownloadHandling": False},
+    )
+    schema = next(
+        entry
+        for entry in live.call("GET", "downloadclient/schema")
+        if entry["implementation"] == "Transmission"
+    )
+    fields = {field["name"]: field for field in schema["fields"]}
+    fields["host"]["value"] = host
+    fields["movieCategory" if movies else "tvCategory"]["value"] = "tl-arr-live"
+    live.call(
+        "POST",
+        "downloadclient",
+        json={
+            **schema,
+            "name": "Fixture Transmission",
+            "enable": True,
+            "removeCompletedDownloads": False,
+            "removeFailedDownloads": False,
+        },
+    )
+    live.call(
+        "POST",
+        "remotepathmapping",
+        json={
+            "host": host,
+            "remotePath": "/client/",
+            "localPath": "/data/",
+        },
+    )
     for number, (kind, disk, library, category, linked, title, ident) in enumerate(TOPOLOGY, 1):
         if kind != app:
             continue
         root = f"/data/{disk}/{library}"
-        try:
-            live.call("POST", "rootfolder", json={"path": root})
-        except httpx.HTTPStatusError:
-            pass  # added for an earlier title
+        (data / disk / library).mkdir(parents=True, exist_ok=True)
+        live.call("POST", "rootfolder", json={"path": root})
         config = live.call("GET", "config/mediamanagement")
         live.call(
             "PUT",
@@ -293,6 +331,7 @@ def seed(live: Live, app: str, data: Path, transmission: TransmissionApi) -> Non
                 False,
             ),
         )
+        live.command(name="RefreshMonitoredDownloads")
         download = f"/data/{disk}/complete/{category}/{folder.name}/{name}"
         if movies:
             movie = live.call(
@@ -306,7 +345,7 @@ def seed(live: Live, app: str, data: Path, transmission: TransmissionApi) -> Non
             )  # fmt: skip
             live.command(
                 name="ManualImport",
-                importMode="auto",
+                importMode="copy",
                 files=[
                     {"path": download, "movieId": movie["id"], "quality": QUALITY,
                      "languages": [{"id": 1, "name": "English"}], "downloadId": hash_.upper()}
@@ -332,7 +371,7 @@ def seed(live: Live, app: str, data: Path, transmission: TransmissionApi) -> Non
             )
             live.command(
                 name="ManualImport",
-                importMode="auto",
+                importMode="copy",
                 files=[
                     {"path": download, "seriesId": series["id"], "episodeIds": [episode["id"]],
                      "quality": QUALITY, "languages": [{"id": 1, "name": "English"}],

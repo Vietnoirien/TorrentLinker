@@ -1,6 +1,8 @@
 """Owner-defined music and audiobook naming templates through the Files panel."""
 
+import asyncio
 import os
+from threading import Event
 
 import pytest
 
@@ -64,6 +66,16 @@ def test_folder_has_its_own_audio_template(
     app = create_app(
         config, password="test-password-long", roots=(root,), monitor_verifications=False
     )
+    delay_folders, waiting, release = Event(), Event(), Event()
+
+    @app.middleware("http")
+    async def delay_folder_response(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/api/files/organisation/folders" and delay_folders.is_set():
+            waiting.set()
+            await asyncio.to_thread(release.wait, 15)
+        return response
+
     with Served(app) as url, sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(locale=locale)
@@ -84,8 +96,11 @@ def test_folder_has_its_own_audio_template(
         for folder in (first, second):
             selector = dialog.locator(f'select[data-f="{folder}"]')
             expect(selector.locator(f'option[value="{kind}"]')).to_have_text(label)
+            if folder == second:
+                delay_folders.set()
             with page.expect_response(lambda r: r.url.endswith("/organisation/role") and r.ok):
                 selector.select_option(label=label)
+        assert waiting.wait(8), "The folder list was never requested"
         dialog.locator('[data-o="close"]').last.click()
         panel.locator('[data-o="settings"]').click()
         field = dialog.locator(f'input[data-f="{first}"]')
@@ -94,6 +109,21 @@ def test_folder_has_its_own_audio_template(
         expect(field).to_have_value(default)
         expect(section.get_by_role("button", name=foreign, exact=True)).to_have_count(0)
         field.fill(custom.removesuffix(token))
+        # Observe when the Files frame has processed the delayed response, including its redraw.
+        field.evaluate("""() => {
+            const done = event => {
+                if (event.data?.type !== "files-response" || !event.data.value?.folders) return;
+                removeEventListener("message", done);
+                setTimeout(() => { document.documentElement.dataset.foldersReceived = "yes"; }, 0);
+            };
+            addEventListener("message", done);
+        }""")
+        release.set()
+        expect(panel.locator("html")).to_have_attribute(
+            "data-folders-received", "yes", timeout=8000
+        )
+        expect(field).to_be_focused()
+        expect(field).to_have_value(custom.removesuffix(token))
         section.get_by_role("button", name=token, exact=True).click()
         expect(field).to_have_value(custom)
         expect(section.locator(".example")).to_contain_text(example)

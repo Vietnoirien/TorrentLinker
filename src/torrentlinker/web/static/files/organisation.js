@@ -199,10 +199,31 @@ const pinSheet = (path) => () => `${sheetHead(`${say("Pin", "Fixer")} ${esc(osho
   <div class="dialog-foot"><button type="button" data-o="close">${say("Cancel", "Annuler")}</button></div>`;
 
 // ---- Actions ------------------------------------------------------------------------------------
-async function reload() { try { S.org = await api("organisation"); S.autoResults = (await api("organisation/auto-results")).results;  } catch (e) { ofail(e); } sheetRedraw(); if (!$("dialog").open) render(); }
-async function post(path, body, done) { try { await api(`organisation/${path}`, body); if (done) TLToast.show(done); } catch (e) { ofail(e); } await reload(); }
+async function reload(origin) {
+  try {
+    S.org = await api("organisation");
+    S.autoResults = (await api("organisation/auto-results")).results;
+  } catch (error) { ofail(error); }
+  if (!$("dialog").open) render();
+  else if (origin && O.fn === origin && origin !== settingsSheet) sheetRedraw();
+}
+async function post(path, body, done) {
+  const origin = $("dialog").open ? O.fn : null;
+  try { await api(`organisation/${path}`, body); if (done) TLToast.show(done); } catch (e) { ofail(e); }
+  await reload(origin);
+}
 const link = (path, to) => post("link", { path, to }, to ? say("Pinned.", "Fixé.") : say("Back to Automatic.", "De nouveau en Automatique."));
-async function loadFolders() { try { O.folders = await api("organisation/folders"); } catch (e) { ofail(e); } sheetRedraw(); }
+async function loadFolders() { try { O.folders = await api("organisation/folders"); } catch (e) { ofail(e); } if (O.fn === foldersSheet) sheetRedraw(); }
+
+// Settings needs the updated library kinds. A slower folder-list refresh belongs to its own sheet.
+let roleChanges = Promise.resolve();
+function changeRole(path, role, kind) {
+  roleChanges = roleChanges.then(async () => {
+    try { await api("organisation/role", {path, role, kind}); } catch (error) { ofail(error); }
+    await reload(foldersSheet);
+  });
+  return roleChanges.then(loadFolders);
+}
 
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-o]");
@@ -210,7 +231,10 @@ document.addEventListener("click", async (e) => {
   const k = el.dataset.o, p = el.dataset.p;
   if (k === "close") $("dialog").close();
   else if (k === "folders") { O.folders = null; openSheet(foldersSheet); loadFolders(); }
-  else if (k === "settings") openSheet(settingsSheet);
+  else if (k === "settings") {
+    await roleChanges;
+    if (S.tab === "organisation" && !$("dialog").open) openSheet(settingsSheet);
+  }
   else if (k === "settingsgo") parent.location.hash = "#/setup";
   else if (k === "totasks") { S.tab = "tasks"; render(); load(); }
   else if (k === "linklib") post("link-into-library", { on: el.getAttribute("aria-checked") !== "true" });
@@ -238,7 +262,7 @@ document.addEventListener("click", async (e) => {
     if (!v) { input.focus(); return TLToast.show(say("Write a title first.", "Écrivez d'abord un titre."), "bad"); }
     post("review", { path: el.dataset.i, title: v }, say(`“${v}” is ready to tidy.`, `« ${v} » est prêt à ranger.`));
   } else if (k === "keep") post("review", { path: el.dataset.i, keep: true }, say("It stays as it is.", "Il reste tel quel."));
-  else if (k === "role") { try { await api("organisation/role", { path: el.dataset.f, role: el.dataset.r, kind: "" }); } catch (x) { ofail(x); } await Promise.all([loadFolders(), reload()]); }
+  else if (k === "role") await changeRole(el.dataset.f, el.dataset.r, "");
   else if (k === "token") {
     const input = document.querySelector(`input[data-o="tpl"][data-f="${CSS.escape(el.dataset.f)}"][data-kind="${el.dataset.kind}"]`), a = input.selectionStart ?? input.value.length, b = input.selectionEnd ?? a;
     input.value = input.value.slice(0, a) + el.dataset.t + input.value.slice(b);
@@ -252,7 +276,7 @@ document.addEventListener("click", async (e) => {
 document.addEventListener("change", async (e) => {
   const el = e.target, k = el.dataset?.o;
   if (k === "dest") link(el.dataset.p, el.value);
-  else if (k === "kind") { try { await api("organisation/role", { path: el.dataset.f, role: "lib", kind: el.value }); } catch (x) { ofail(x); } await Promise.all([loadFolders(), reload()]); }
+  else if (k === "kind") await changeRole(el.dataset.f, "lib", el.value);
 });
 // What is typed asks the indexes again; the picks under the field follow it.
 let titleAsk = 0;

@@ -3550,6 +3550,15 @@ class MediaLibrary(TrackerFilms, TrackerSeries):
         with self.lock, self.db:
             row = self.session_record(identifier, token)
             state, commands = json.loads(row["body"]), json.loads(row["commands"])
+            # A final browser keepalive may reach us before earlier playback reports.
+            if isinstance(report, dict) and "report_sequence" in report:
+                sequence = report["report_sequence"]
+                if type(sequence) is not int or sequence < 0:
+                    raise ValueError("Invalid playback report sequence.")
+                if sequence <= state.get("report_sequence", -1):
+                    report = None
+                else:
+                    state["report_sequence"] = sequence
             if report is not None:
                 if not isinstance(report, dict):
                     raise ValueError("Invalid player report.")

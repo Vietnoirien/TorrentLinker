@@ -14,7 +14,8 @@ const readingAudio = (() => {
     row.watched = row.watched || row.position >= audio.duration * 0.95;
     const body = {
       token: session.token,
-      report: {queue: [row.id], current_id: row.id, index: 0, position: row.position,
+      report: {report_sequence: ++player.reportSequence, queue: [row.id], current_id: row.id,
+        index: 0, position: row.position,
         duration: audio.duration, paused: audio.paused || closing, command_ack: player.sequence},
     };
     const path = "media/sessions/" + session.id;
@@ -32,8 +33,8 @@ const readingAudio = (() => {
     const player = active;
     active = null;
     if (player) {
-      report(player);
       player.audio.pause();
+      report(player);
       player.audio.removeAttribute("src");
       player.audio.load();
       player.host.replaceChildren();
@@ -59,7 +60,7 @@ const readingAudio = (() => {
     $("media-video").pause();
     const audio = element("audio");
     audio.controls = true;
-    const player = {host, audio, row, session, started: false, sequence: result.commands[0].sequence};
+    const player = {host, audio, row, session, started: false, reportSequence: 0, sequence: result.commands[0].sequence};
     active = player;
     const title = element("h3", book.title);
     const choose = element("select");

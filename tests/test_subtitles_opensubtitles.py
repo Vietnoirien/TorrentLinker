@@ -81,21 +81,29 @@ def opensubtitles(*, quota=2, limited=False, known_hash=True):
 
 
 @pytest.fixture
-def house(tmp_path):
+def house(tmp_path, monkeypatch):
     app, root = media_app(tmp_path)
     video = root / "Film.2026.mkv"
     big_video(video)
     stubs: list[Stub] = []
     with TestClient(app) as browser:
         login(browser)
-        scan(browser)
+        # Index the fixture before the test installs its subtitle provider.
+        with monkeypatch.context() as indexing:
+            indexing.setattr(app.state.agent_service.media, "arrived", None)
+            scan(browser)
         item = browser.get("/api/media?client_id=default&kind=video").json()["rows"][0]
 
         def configure(stub, **extra):
             stubs.append(stub)
             return browser.post(
                 "/api/subtitles/settings",
-                json={"urls": {"opensubtitles": stub.url}, "opensubtitles_api_key": KEY, **extra},
+                json={
+                    "urls": {"opensubtitles": stub.url},
+                    "opensubtitles_api_key": KEY,
+                    "disabled": ["podnapisi", "subdl", "gestdown"],
+                    **extra,
+                },
             )
 
         yield browser, root, video, item["id"], configure, app
